@@ -35,6 +35,8 @@ use pulsescribe_platform::{
     get_autostart_status, set_autostart_enabled, ArboardClipboard, AutostartStatus,
     ClipboardBackend, PermissionKind, PermissionSnapshot, PlatformKind,
 };
+use pulsescribe_providers::openai_compatible::API_KEY_ENV_VAR as OPENAI_COMPATIBLE_API_KEY_ENV_VAR;
+use pulsescribe_providers::{list_server_models, DEFAULT_LIST_MODELS_TIMEOUT};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tauri::{AppHandle, Manager, State};
@@ -719,6 +721,58 @@ pub async fn save_settings(
     })
     .await
     .map_err(|err| format!("Settings save task failed: {err}"))?
+}
+
+/// Resolve the effective `OPENAI_COMPATIBLE_API_KEY` for `/models` discovery without ever
+/// exposing saved credentials to the WebView.
+pub fn resolve_openai_compatible_api_key(
+    cfg: &DaemonConfig,
+    api_key_override: Option<&str>,
+    clear_saved_api_key: bool,
+) -> Option<String> {
+    if let Some(key) = api_key_override.map(str::trim).filter(|k| !k.is_empty()) {
+        return Some(key.to_owned());
+    }
+    if clear_saved_api_key {
+        return None;
+    }
+    cfg.provider_env
+        .get(OPENAI_COMPATIBLE_API_KEY_ENV_VAR)
+        .map(str::trim)
+        .filter(|k| !k.is_empty())
+        .map(ToOwned::to_owned)
+}
+
+#[tauri::command]
+pub async fn list_openai_compatible_models(
+    state: State<'_, DesktopState>,
+    base_url: String,
+    api_key_override: Option<String>,
+    clear_saved_api_key: Option<bool>,
+) -> Result<Vec<String>, String> {
+    let trimmed_url = base_url.trim();
+    if trimmed_url.is_empty() {
+        return Ok(Vec::new());
+    }
+    let cfg = state.daemon.config();
+    let api_key = resolve_openai_compatible_api_key(
+        &cfg,
+        api_key_override.as_deref(),
+        clear_saved_api_key.unwrap_or(false),
+    );
+    let client = reqwest::Client::builder()
+        .connect_timeout(DEFAULT_LIST_MODELS_TIMEOUT)
+        .timeout(DEFAULT_LIST_MODELS_TIMEOUT)
+        .build()
+        .map_err(|err| format!("Failed to initialize HTTP client: {err}"))?;
+    list_server_models(
+        &client,
+        trimmed_url,
+        api_key.as_deref(),
+        DEFAULT_LIST_MODELS_TIMEOUT,
+    )
+    .await
+    .map_err(|err| err.to_string())
 }
 
 #[tauri::command]
@@ -1574,5 +1628,29 @@ mod tests {
             validate_release_url("https://user@github.com/KLIEBHAN/pulsescribe/releases").is_err()
         );
         assert!(validate_release_url("file:///Applications/Calculator.app").is_err());
+    }
+
+    #[test]
+    fn resolve_openai_compatible_api_key_honors_override_clear_and_saved_env() {
+        let cfg =
+            DaemonConfig::default().with_provider_env("OPENAI_COMPATIBLE_API_KEY", "saved-secret");
+
+        assert_eq!(
+            resolve_openai_compatible_api_key(&cfg, None, false).as_deref(),
+            Some("saved-secret")
+        );
+        assert_eq!(
+            resolve_openai_compatible_api_key(&cfg, Some("  draft-key "), false).as_deref(),
+            Some("draft-key")
+        );
+        assert_eq!(
+            resolve_openai_compatible_api_key(&cfg, Some("  draft-key "), true).as_deref(),
+            Some("draft-key")
+        );
+        assert_eq!(resolve_openai_compatible_api_key(&cfg, None, true), None);
+        assert_eq!(
+            resolve_openai_compatible_api_key(&cfg, Some("   "), false).as_deref(),
+            Some("saved-secret")
+        );
     }
 }
