@@ -640,6 +640,7 @@ async function saveSettingsAction() {
     context: submittedDraft.context,
     voice_commands: submittedDraft.voice_commands,
     streaming: submittedDraft.streaming,
+    local_preview: submittedDraft.local_preview,
     deepgram_warm_websocket: submittedDraft.deepgram_warm_websocket,
     overlay_enabled: submittedDraft.overlay_enabled,
     sound_enabled: submittedDraft.sound_enabled,
@@ -996,6 +997,23 @@ function renderGeneralView() {
 
   if (d.mode === "local") {
     const offlineModels = (state.models?.models || []).filter((m) => m.engine !== STREAMING_PREVIEW_ENGINE);
+    const nemotronInstalled = Boolean(
+      (state.models?.models || []).find((m) => m.engine === STREAMING_PREVIEW_ENGINE)?.installed,
+    );
+    const previewMode = ["true", "streaming", "false"].includes(d.local_preview)
+      ? d.local_preview
+      : "true";
+    const localPreviewHintText = (modeVal) => {
+      if (modeVal === "streaming") {
+        return nemotronInstalled
+          ? t("general.localPreviewDescStreaming")
+          : t("general.localPreviewDescStreamingMissing");
+      }
+      if (modeVal === "false") {
+        return t("general.localPreviewDescOff");
+      }
+      return t("general.localPreviewDescActive");
+    };
     providerPanel.append(
       el("div", { className: "panel-row" }, [
         el("div", { className: "row-copy" }, [
@@ -1011,6 +1029,32 @@ function renderGeneralView() {
             el("option", { value: m.id, text: `${m.display_name || m.id}${m.installed ? t("general.installedSuffix") : ""}`, selected: d.local_model === m.id }),
           )),
           el("button", { type: "button", className: "btn btn-sm", text: t("common.manage"), onClick: () => navigate("models") }),
+        ]),
+      ]),
+      el("div", { className: "panel-row" }, [
+        el("div", { className: "row-copy" }, [
+          el("div", { className: "row-title", text: t("general.localPreviewTitle") }),
+          el("div", {
+            className: "row-sub",
+            id: "local-preview-hint",
+            text: localPreviewHintText(previewMode),
+          }),
+        ]),
+        el("div", { className: "row-ctrl" }, [
+          el("select", {
+            className: "select",
+            id: "setting-local-preview",
+            "aria-label": t("general.localPreviewTitle"),
+            onChange: (e) => {
+              setDraftField("local_preview", e.target.value);
+              const hint = document.getElementById("local-preview-hint");
+              if (hint) hint.textContent = localPreviewHintText(e.target.value);
+            },
+          }, [
+            el("option", { value: "true", text: t("general.localPreviewActive"), selected: previewMode === "true" }),
+            el("option", { value: "streaming", text: t("general.localPreviewStreaming"), selected: previewMode === "streaming" }),
+            el("option", { value: "false", text: t("general.localPreviewOff"), selected: previewMode === "false" }),
+          ]),
         ]),
       ]),
     );
