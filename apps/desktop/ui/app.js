@@ -833,7 +833,8 @@ function renderServerModelRowContent(rowNode) {
           text: t("general.customModelPickList", { count: models.length }),
           onClick: () => {
             state.serverModels.customInput = false;
-            if (current && !models.includes(current)) {
+            const latest = (state.draft?.openai_compatible_model || "").trim();
+            if (latest && !models.includes(latest)) {
               setDraftField("openai_compatible_model", models[0]);
             }
             updateServerModelRow();
