@@ -69,8 +69,10 @@ pub struct PreviewPlanner {
     window_max_samples: usize,
     window_keep_samples: usize,
     window_search_samples: usize,
-    ends: Vec<usize>,
-    levels: Vec<f32>,
+    base_chunk: usize,
+    base_sample: usize,
+    ends: VecDeque<usize>,
+    levels: VecDeque<f32>,
     max_level: f32,
     speech_start: Option<usize>,
     speech_end: usize,
@@ -94,8 +96,10 @@ impl PreviewPlanner {
             window_max_samples: (WINDOW_MAX_SECS * rate as f64) as usize,
             window_keep_samples: (WINDOW_KEEP_SECS * rate as f64) as usize,
             window_search_samples: (WINDOW_SEARCH_SECS * rate as f64) as usize,
-            ends: Vec::new(),
-            levels: Vec::new(),
+            base_chunk: 0,
+            base_sample: 0,
+            ends: VecDeque::new(),
+            levels: VecDeque::new(),
             max_level: 0.0,
             speech_start: None,
             speech_end: 0,
@@ -108,20 +112,25 @@ impl PreviewPlanner {
         }
     }
 
+    /// Logical index of the earliest chunk still required by the active preview window.
+    pub fn anchor(&self) -> usize {
+        self.anchor
+    }
+
     /// Record one newly captured chunk's sample count and normalized RMS level.
     pub fn observe(&mut self, chunk_samples: usize, rms: f32) {
         if chunk_samples == 0 {
             return;
         }
-        let start = self.ends.last().copied().unwrap_or(0);
+        let start = self.ends.back().copied().unwrap_or(self.base_sample);
         let total = start.saturating_add(chunk_samples);
         let level = if rms.is_finite() && rms > 0.0 {
             rms
         } else {
             0.0
         };
-        self.ends.push(total);
-        self.levels.push(level);
+        self.ends.push_back(total);
+        self.levels.push_back(level);
         if level > self.max_level {
             self.max_level = level;
         }
@@ -136,6 +145,8 @@ impl PreviewPlanner {
             self.speech_end = total;
             self.speech_samples = self.speech_samples.saturating_add(chunk_samples);
         }
+        // Keep the sliding anchor and metadata bounded even during long silence or model loading.
+        self.move_anchor();
     }
 
     /// Plan the next pass at monotonic time `now_secs`, if one is due.
@@ -144,7 +155,7 @@ impl PreviewPlanner {
         if self.speech_samples < self.min_speech_samples {
             return None;
         }
-        let total = *self.ends.last()?;
+        let total = *self.ends.back()?;
         if total.saturating_sub(self.sound_end) >= self.pause_samples {
             if self.sound_end > self.covered_end || self.covered_by_draft {
                 return Some(self.plan(false));
@@ -173,18 +184,18 @@ impl PreviewPlanner {
     }
 
     fn plan(&mut self, draft: bool) -> PreviewPass {
-        self.covered_end = self.ends.last().copied().unwrap_or(0);
+        self.covered_end = self.ends.back().copied().unwrap_or(self.base_sample);
         self.covered_by_draft = draft;
         self.move_anchor();
         PreviewPass {
             start_chunk: self.anchor,
-            end_chunk: self.ends.len(),
+            end_chunk: self.base_chunk + self.ends.len(),
             draft,
         }
     }
 
     fn move_anchor(&mut self) {
-        let Some(&total) = self.ends.last() else {
+        let Some(&total) = self.ends.back() else {
             return;
         };
         if total.saturating_sub(self.chunk_start(self.anchor)) <= self.window_max_samples {
@@ -193,34 +204,47 @@ impl PreviewPlanner {
         let search_start_sample =
             total.saturating_sub(self.window_keep_samples + self.window_search_samples);
         let search_end_sample = total.saturating_sub(self.window_keep_samples);
-        let first = self.chunk_at(search_start_sample);
-        let last = self
-            .chunk_at(search_end_sample)
-            .max(first + 1)
+        let first_rel = self.chunk_at_rel(search_start_sample);
+        let last_rel = self
+            .chunk_at_rel(search_end_sample)
+            .max(first_rel + 1)
             .min(self.levels.len());
-        if first >= last {
+        if first_rel >= last_rel {
             return;
         }
-        let mut best_idx = first;
-        let mut best_level = self.levels[first];
-        for (idx, &lvl) in self.levels[first..last].iter().enumerate() {
+        let mut best_rel = first_rel;
+        let mut best_level = self.levels[first_rel];
+        for rel in (first_rel + 1)..last_rel {
+            let lvl = self.levels[rel];
             if lvl < best_level {
                 best_level = lvl;
-                best_idx = first + idx;
+                best_rel = rel;
             }
         }
-        self.anchor = best_idx;
+        self.anchor = self.base_chunk + best_rel;
+        self.prune_before_anchor();
     }
 
-    fn chunk_start(&self, index: usize) -> usize {
-        if index > 0 {
-            self.ends[index - 1]
-        } else {
-            0
+    fn prune_before_anchor(&mut self) {
+        while self.base_chunk < self.anchor {
+            let Some(dropped_end) = self.ends.pop_front() else {
+                break;
+            };
+            self.levels.pop_front();
+            self.base_sample = dropped_end;
+            self.base_chunk += 1;
         }
     }
 
-    fn chunk_at(&self, sample: usize) -> usize {
+    fn chunk_start(&self, logical_index: usize) -> usize {
+        if logical_index <= self.base_chunk {
+            return self.base_sample;
+        }
+        let rel = logical_index - self.base_chunk;
+        self.ends.get(rel - 1).copied().unwrap_or(self.base_sample)
+    }
+
+    fn chunk_at_rel(&self, sample: usize) -> usize {
         if self.ends.is_empty() {
             return 0;
         }
@@ -229,11 +253,21 @@ impl PreviewPlanner {
     }
 }
 
-/// Format draft preview text while speaking: drop the unstable trailing word and never shrink
-/// an already-shown prefix (e.g. right after a settled pause revealed the full sentence).
+/// Format draft preview text while speaking: drop the unstable trailing word (or trailing
+/// character for spaceless CJK scripts) and never shrink an already-shown prefix (e.g. right
+/// after a settled pause revealed the full sentence).
 pub fn draft_display_text(text: &str, shown: &str) -> String {
-    let all_words: Vec<&str> = text.split_whitespace().collect();
+    let trimmed = text.trim();
+    let all_words: Vec<&str> = trimmed.split_whitespace().collect();
     if all_words.len() <= 1 {
+        let chars: Vec<char> = trimmed.chars().collect();
+        if chars.len() > 2 && chars.iter().any(|&c| is_spaceless_script_char(c)) {
+            let prefix: String = chars[..chars.len() - 1].iter().collect();
+            if shown.starts_with(&prefix) {
+                return shown.to_owned();
+            }
+            return prefix;
+        }
         return shown.to_owned();
     }
     let words = &all_words[..all_words.len() - 1];
@@ -242,6 +276,17 @@ pub fn draft_display_text(text: &str, shown: &str) -> String {
         return shown.to_owned();
     }
     words.join(" ")
+}
+
+fn is_spaceless_script_char(c: char) -> bool {
+    matches!(
+        c as u32,
+        0x3040..=0x30FF // Hiragana & Katakana
+        | 0x3400..=0x4DBF // CJK Extension A
+        | 0x4E00..=0x9FFF // CJK Unified Ideographs
+        | 0xF900..=0xFAFF // CJK Compatibility Ideographs
+        | 0x0E00..=0x0E7F // Thai
+    )
 }
 
 fn chunk_rms(samples: &[f32]) -> f32 {
@@ -314,6 +359,14 @@ pub fn run_active_model_preview_worker(params: ActiveModelPreviewParams<'_>) {
 
         if cancel_flag.load(Ordering::Acquire) {
             break;
+        }
+        // Always prune chunks older than the sliding anchor, even while waiting for speech or
+        // model load, so unattended long recordings never grow preview RAM unboundedly.
+        while base_chunk < planner.anchor() {
+            if chunks.pop_front().is_none() {
+                break;
+            }
+            base_chunk += 1;
         }
         // Never trigger a blocking cold load or compete with auto-download from the preview loop.
         if !local.is_model_loaded(model.as_deref(), language.as_deref()) {
@@ -446,8 +499,8 @@ mod tests {
         assert!(!settled.draft);
         assert_eq!(planner.next_pass(1.2), None);
 
-        // Grow beyond 20 s (220 chunks * 0.1 s = 22 s) with a quiet dip at chunk index 95
-        for idx in 14..220 {
+        // Grow to 20.1 s (201 chunks * 0.1 s) with a quiet dip at chunk index 95 inside [6.1s..10.1s]
+        for idx in 14..201 {
             let level = if idx == 95 { 0.0001 } else { 0.04 };
             planner.observe(1_600, level);
         }
@@ -455,6 +508,25 @@ mod tests {
         assert_eq!(
             sliding.start_chunk, 95,
             "anchor should move to the quietest chunk in the 10-14 s search band"
+        );
+    }
+
+    #[test]
+    fn planner_bounds_retained_metadata_during_long_silence_without_any_pass() {
+        let mut planner = PreviewPlanner::new(16_000, 0.002);
+        // Simulate 120 seconds of silence (1,200 * 0.1 s chunks) with zero passes scheduled.
+        for _ in 0..1_200 {
+            planner.observe(1_600, 0.0);
+        }
+        assert!(
+            planner.anchor() > 1_000,
+            "anchor must advance during long silence (got {})",
+            planner.anchor()
+        );
+        assert!(
+            planner.ends.len() <= 201,
+            "retained chunk metadata must stay bounded at <= 20s (got {})",
+            planner.ends.len()
         );
     }
 
@@ -472,6 +544,12 @@ mod tests {
         assert_eq!(
             draft_display_text("Hallo Welt heute Abend", "Hallo Welt"),
             "Hallo Welt heute"
+        );
+        // Spaceless CJK scripts hold back only the trailing character instead of hiding all text.
+        assert_eq!(draft_display_text("今日は良い天気", ""), "今日は良い天");
+        assert_eq!(
+            draft_display_text("今日は良い天", "今日は良い天気"),
+            "今日は良い天気"
         );
     }
 }
