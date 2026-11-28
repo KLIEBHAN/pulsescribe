@@ -183,6 +183,34 @@ impl LocalAsrManager {
         guard.slot.as_ref().map(|slot| slot.key.model_id.clone())
     }
 
+    /// Return `true` when the offline engine for `(model_name, language_hint)` is already cached
+    /// in RAM (non-blocking, zero disk I/O).
+    pub fn is_model_loaded(&self, model_name: Option<&str>, language_hint: Option<&str>) -> bool {
+        let key = if let Some(spec) = resolve_model_spec(model_name) {
+            if spec.engine.is_streaming_preview() {
+                return false;
+            }
+            let language_tag = match spec.engine {
+                LocalEngineKind::SherpaOfflineCanary => {
+                    Some(resolve_canary_language(language_hint))
+                }
+                _ => None,
+            };
+            LoadedEngineKey {
+                model_id: spec.id.to_owned(),
+                language_tag,
+            }
+        } else if let Some(raw_path) = model_name.map(str::trim).filter(|s| !s.is_empty()) {
+            LoadedEngineKey {
+                model_id: raw_path.to_owned(),
+                language_tag: None,
+            }
+        } else {
+            return false;
+        };
+        self.cached_engine_or_gen(&key).is_ok()
+    }
+
     /// Warm up (load and cache) the configured offline local ASR engine without running inference.
     ///
     /// Never downloads missing model files: returns [`LocalAsrError::ModelNotDownloaded`] if not

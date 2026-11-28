@@ -9,14 +9,16 @@ pub mod config;
 pub mod events;
 pub mod ipc;
 pub mod live_backend;
+pub mod local_preview;
 pub mod platform_bundle;
 pub mod runtime;
 pub mod state_machine;
 
 pub use config::{
-    DaemonConfig, DaemonMode, DaemonTimings, RedactedEnv, ReloadTracker, DEFAULT_DONE_DISPLAY_HOLD,
-    DEFAULT_MACOS_HOLD_HOTKEY, DEFAULT_NO_SPEECH_RESET_DELAY, DEFAULT_TRANSCRIBING_TIMEOUT,
-    DEFAULT_WINDOWS_HOLD_HOTKEY, DEFAULT_WINDOWS_TOGGLE_HOTKEY, RELOAD_SIGNAL_FILENAME,
+    DaemonConfig, DaemonMode, DaemonTimings, LocalPreviewMode, RedactedEnv, ReloadTracker,
+    DEFAULT_DONE_DISPLAY_HOLD, DEFAULT_MACOS_HOLD_HOTKEY, DEFAULT_NO_SPEECH_RESET_DELAY,
+    DEFAULT_TRANSCRIBING_TIMEOUT, DEFAULT_WINDOWS_HOLD_HOTKEY, DEFAULT_WINDOWS_TOGGLE_HOTKEY,
+    RELOAD_SIGNAL_FILENAME,
 };
 pub use events::{DaemonEvent, DaemonEventBus, DEFAULT_EVENT_BUS_CAPACITY};
 pub use ipc::{

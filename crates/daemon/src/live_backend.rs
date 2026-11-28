@@ -23,8 +23,9 @@ use pulsescribe_core::{
     apply_vocabulary_corrections, DaemonErrorCode, DaemonStatusError, PromptsStore, VocabularyStore,
 };
 use pulsescribe_local_asr::{
-    resolve_model_spec, DownloadProgress, LocalAsrError, LocalAsrManager, LocalAsrRequest,
-    LocalStreamingSession, ModelCache, ModelDownloader, ModelSpec,
+    model_supports_active_preview, resolve_model_spec, DownloadProgress, LocalAsrError,
+    LocalAsrManager, LocalAsrRequest, LocalStreamingSession, ModelCache, ModelDownloader,
+    ModelSpec,
 };
 use pulsescribe_platform::{
     is_permission_related_message, AppDetector, MicrophonePermissionStatus, PermissionsChecker,
@@ -41,7 +42,8 @@ use reqwest::Client;
 use tokio::sync::{mpsc, oneshot, watch, Mutex as AsyncMutex};
 use tokio::task::JoinHandle;
 
-use crate::config::{DaemonConfig, DaemonMode};
+use crate::config::{DaemonConfig, DaemonMode, LocalPreviewMode};
+use crate::local_preview::{run_active_model_preview_worker, ActiveModelPreviewParams};
 use crate::runtime::{ActiveSession, DaemonHandle, DictationBackend, PipelineEvent};
 
 /// Normalized RMS threshold triggering `Listening -> Recording` VAD transition.
@@ -60,7 +62,7 @@ pub const MAX_BATCH_CAPTURE_SAMPLES: usize = (TARGET_SAMPLE_RATE as usize) * 60 
 
 const STREAM_AUDIO_CHANNEL_CAPACITY: usize = 64;
 const STREAM_EVENT_CHANNEL_CAPACITY: usize = 32;
-const LOCAL_PREVIEW_CHANNEL_CAPACITY: usize = 16;
+const LOCAL_PREVIEW_CHANNEL_CAPACITY: usize = 64;
 
 static TEMP_WAV_SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -188,6 +190,18 @@ pub trait LocalTranscriber: Send + Sync {
         Ok(false)
     }
 
+    /// Return `true` when the offline model for `(model, language)` is already loaded in RAM
+    /// without triggering a blocking load or download.
+    fn is_model_loaded(&self, _model: Option<&str>, _language: Option<&str>) -> bool {
+        true
+    }
+
+    /// Return `true` when `model` is fast or mid-decode-cancellable enough to run periodic
+    /// active-model live preview without blocking final transcript delivery on stop.
+    fn supports_active_model_preview(&self, _model: Option<&str>) -> bool {
+        true
+    }
+
     /// Open a live local streaming preview session (e.g., Nemotron 3.5) for one dictation run.
     ///
     /// Returns `Ok(None)` when live local preview is unavailable or not downloaded; errors are
@@ -290,6 +304,14 @@ impl LocalTranscriber for LocalAsrManagerTranscriber {
             ) => Ok(false),
             Err(err) => Err(map_local_asr_error(&err)),
         }
+    }
+
+    fn is_model_loaded(&self, model: Option<&str>, language: Option<&str>) -> bool {
+        self.manager.is_model_loaded(model, language)
+    }
+
+    fn supports_active_model_preview(&self, model: Option<&str>) -> bool {
+        model_supports_active_preview(model)
     }
 
     fn open_streaming_preview(
@@ -812,7 +834,7 @@ impl LiveDictationBackend {
             self.unload_local_model();
             return;
         }
-        if !config.streaming {
+        if config.local_preview != LocalPreviewMode::Streaming {
             local.unload_streaming_preview();
         }
 
@@ -2287,26 +2309,55 @@ async fn run_batch_session(
     let capture_events = event_tx.clone();
 
     let (preview_tx, mut preview_session) = match &backend {
-        BatchBackend::Local(local) if config.streaming => {
-            let (tx, rx) =
-                std::sync::mpsc::sync_channel::<Vec<f32>>(LOCAL_PREVIEW_CHANNEL_CAPACITY);
-            let cancel = Arc::new(AtomicBool::new(false));
-            let local_clone = Arc::clone(local);
-            let language = config.language.clone();
-            let preview_events = event_tx.clone();
-            let cancel_worker = Arc::clone(&cancel);
-            let handle = tokio::task::spawn_blocking(move || {
-                run_local_preview_worker(
-                    local_clone.as_ref(),
-                    language.as_deref(),
-                    rx,
-                    run_id,
-                    &cancel_worker,
-                    &preview_events,
-                );
-            });
-            (Some(tx), Some((cancel, handle)))
-        }
+        BatchBackend::Local(local) => match config.local_preview {
+            LocalPreviewMode::Streaming => {
+                let (tx, rx) =
+                    std::sync::mpsc::sync_channel::<Vec<f32>>(LOCAL_PREVIEW_CHANNEL_CAPACITY);
+                let cancel = Arc::new(AtomicBool::new(false));
+                let local_clone = Arc::clone(local);
+                let language = config.language.clone();
+                let preview_events = event_tx.clone();
+                let cancel_worker = Arc::clone(&cancel);
+                let handle = tokio::task::spawn_blocking(move || {
+                    run_local_preview_worker(
+                        local_clone.as_ref(),
+                        language.as_deref(),
+                        rx,
+                        run_id,
+                        &cancel_worker,
+                        &preview_events,
+                    );
+                });
+                (Some(tx), Some((cancel, handle)))
+            }
+            LocalPreviewMode::ActiveModel
+                if local.supports_active_model_preview(config.model.as_deref()) =>
+            {
+                let (tx, rx) =
+                    std::sync::mpsc::sync_channel::<Vec<f32>>(LOCAL_PREVIEW_CHANNEL_CAPACITY);
+                let cancel = Arc::new(AtomicBool::new(false));
+                let local_clone = Arc::clone(local);
+                let model = config.model.clone();
+                let language = config.language.clone();
+                let preview_keywords = keywords.clone();
+                let preview_events = event_tx.clone();
+                let cancel_worker = Arc::clone(&cancel);
+                let handle = tokio::task::spawn_blocking(move || {
+                    run_active_model_preview_worker(ActiveModelPreviewParams {
+                        local: local_clone.as_ref(),
+                        model,
+                        language,
+                        keywords: preview_keywords,
+                        rx,
+                        run_id,
+                        cancel_flag: cancel_worker,
+                        event_tx: &preview_events,
+                    });
+                });
+                (Some(tx), Some((cancel, handle)))
+            }
+            LocalPreviewMode::ActiveModel | LocalPreviewMode::Off => (None, None),
+        },
         _ => (None, None),
     };
 

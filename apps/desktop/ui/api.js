@@ -36,6 +36,7 @@ function createPreviewStore() {
     context: "",
     voice_commands: true,
     streaming: true,
+    local_preview: "true",
     deepgram_warm_websocket: true,
     overlay_enabled: true,
     sound_enabled: true,

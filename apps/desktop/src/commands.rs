@@ -27,7 +27,7 @@ use pulsescribe_core::{
     AppState, DaemonStatusError, HotkeyKind, HotkeyValidationContext, HotkeyValidationLevel,
     HotkeyValidationResult, PreferencesStore, TranscriptEntry,
 };
-use pulsescribe_daemon::DaemonConfig;
+use pulsescribe_daemon::{DaemonConfig, LocalPreviewMode};
 use pulsescribe_local_asr::{
     resolve_model_spec, LocalRuntimeCapabilities, ModelSpec, ModelStatus, DEFAULT_LOCAL_MODEL_ID,
 };
@@ -102,6 +102,7 @@ pub struct SettingsPayload {
     pub context: String,
     pub voice_commands: bool,
     pub streaming: bool,
+    pub local_preview: String,
     pub deepgram_warm_websocket: bool,
     pub overlay_enabled: bool,
     pub sound_enabled: bool,
@@ -132,6 +133,7 @@ pub struct SaveSettingsInput {
     pub context: Option<String>,
     pub voice_commands: Option<bool>,
     pub streaming: Option<bool>,
+    pub local_preview: Option<String>,
     pub deepgram_warm_websocket: Option<bool>,
     pub overlay_enabled: Option<bool>,
     pub sound_enabled: Option<bool>,
@@ -363,6 +365,7 @@ pub fn build_settings_payload(store: &PreferencesStore, cfg: &DaemonConfig) -> S
         context: cfg.context.clone().unwrap_or_default(),
         voice_commands,
         streaming: cfg.streaming,
+        local_preview: cfg.local_preview.as_env_str().to_owned(),
         deepgram_warm_websocket: cfg.deepgram_warm_websocket,
         overlay_enabled: cfg.overlay_enabled,
         sound_enabled: cfg.sound_enabled,
@@ -447,6 +450,14 @@ pub fn build_env_updates(
     }
     if let Some(val) = patch.streaming {
         push_bool(&mut updates, "PULSESCRIBE_STREAMING", val);
+    }
+    if let Some(ref val) = patch.local_preview {
+        let normalized = LocalPreviewMode::parse(val)
+            .ok_or_else(|| format!("Unsupported local_preview setting: {val}"))?;
+        updates.push((
+            "PULSESCRIBE_LOCAL_PREVIEW".to_owned(),
+            Some(normalized.as_env_str().to_owned()),
+        ));
     }
     if let Some(val) = patch.deepgram_warm_websocket {
         push_bool(&mut updates, "PULSESCRIBE_DEEPGRAM_WARM_WEBSOCKET", val);
@@ -1652,5 +1663,39 @@ mod tests {
             resolve_openai_compatible_api_key(&cfg, Some("   "), false).as_deref(),
             Some("saved-secret")
         );
+    }
+
+    #[test]
+    fn build_env_updates_validates_and_normalizes_local_preview_mode() {
+        let ok_patch = SaveSettingsInput {
+            local_preview: Some("streaming".to_owned()),
+            ..SaveSettingsInput::default()
+        };
+        let updates = build_env_updates(&ok_patch).unwrap();
+        assert_eq!(
+            updates,
+            vec![(
+                "PULSESCRIBE_LOCAL_PREVIEW".to_owned(),
+                Some("streaming".to_owned())
+            )]
+        );
+
+        let active_patch = SaveSettingsInput {
+            local_preview: Some("on".to_owned()),
+            ..SaveSettingsInput::default()
+        };
+        assert_eq!(
+            build_env_updates(&active_patch).unwrap(),
+            vec![(
+                "PULSESCRIBE_LOCAL_PREVIEW".to_owned(),
+                Some("true".to_owned())
+            )]
+        );
+
+        let bad_patch = SaveSettingsInput {
+            local_preview: Some("invalid-mode".to_owned()),
+            ..SaveSettingsInput::default()
+        };
+        assert!(build_env_updates(&bad_patch).is_err());
     }
 }

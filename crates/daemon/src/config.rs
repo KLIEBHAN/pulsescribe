@@ -152,6 +152,40 @@ impl DaemonMode {
     }
 }
 
+/// Live-preview strategy during local offline dictation (`PULSESCRIBE_LOCAL_PREVIEW`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum LocalPreviewMode {
+    /// Periodically transcribe the running recording with the active local model (no second
+    /// model loaded in RAM).
+    #[default]
+    ActiveModel,
+    /// Use the dedicated Nemotron streaming preview model (`nemotron-streaming`).
+    Streaming,
+    /// Disable live preview text while recording locally.
+    Off,
+}
+
+impl LocalPreviewMode {
+    /// Parse `PULSESCRIBE_LOCAL_PREVIEW` (`true`/`on`, `streaming`/`nemotron`, `false`/`off`).
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "true" | "on" | "1" | "yes" | "active" | "model" => Some(Self::ActiveModel),
+            "streaming" | "nemotron" => Some(Self::Streaming),
+            "false" | "off" | "0" | "no" => Some(Self::Off),
+            _ => None,
+        }
+    }
+
+    /// Canonical `.env` representation matching Python v1 (`true`, `streaming`, `false`).
+    pub const fn as_env_str(self) -> &'static str {
+        match self {
+            Self::ActiveModel => "true",
+            Self::Streaming => "streaming",
+            Self::Off => "false",
+        }
+    }
+}
+
 /// Configurable lifecycle durations used by the daemon state machine.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DaemonTimings {
@@ -186,6 +220,7 @@ pub struct DaemonConfig {
     pub refine_model: Option<String>,
     pub context: Option<String>,
     pub streaming: bool,
+    pub local_preview: LocalPreviewMode,
     pub deepgram_warm_websocket: bool,
     pub overlay_enabled: bool,
     pub sound_enabled: bool,
@@ -209,6 +244,7 @@ impl Default for DaemonConfig {
             refine_model: None,
             context: None,
             streaming: true,
+            local_preview: LocalPreviewMode::default(),
             deepgram_warm_websocket: true,
             overlay_enabled: true,
             sound_enabled: true,
@@ -259,6 +295,9 @@ impl DaemonConfig {
         let context = get_trimmed(env, "PULSESCRIBE_CONTEXT");
 
         let streaming = get_bool(env, "PULSESCRIBE_STREAMING", true);
+        let local_preview = get_trimmed(env, "PULSESCRIBE_LOCAL_PREVIEW")
+            .and_then(|raw| LocalPreviewMode::parse(&raw))
+            .unwrap_or_default();
         let deepgram_warm_websocket = get_bool(env, "PULSESCRIBE_DEEPGRAM_WARM_WEBSOCKET", true);
         let overlay_enabled = get_bool(env, "PULSESCRIBE_OVERLAY", true);
         let sound_enabled = get_bool(env, "PULSESCRIBE_SOUND", true);
@@ -291,6 +330,7 @@ impl DaemonConfig {
             refine_model,
             context,
             streaming,
+            local_preview,
             deepgram_warm_websocket,
             overlay_enabled,
             sound_enabled,
@@ -653,5 +693,33 @@ mod tests {
         let compat_cfg = DaemonConfig::from_env_map(&compat);
         assert_eq!(compat_cfg.mode, DaemonMode::OpenAiCompatible);
         assert_eq!(compat_cfg.model.as_deref(), Some("faster-whisper"));
+    }
+
+    #[test]
+    fn local_preview_mode_parses_all_modes_and_defaults_to_active_model() {
+        let empty = BTreeMap::new();
+        assert_eq!(
+            DaemonConfig::from_env_map(&empty).local_preview,
+            LocalPreviewMode::ActiveModel
+        );
+
+        for (raw, expected) in [
+            ("true", LocalPreviewMode::ActiveModel),
+            ("on", LocalPreviewMode::ActiveModel),
+            ("active", LocalPreviewMode::ActiveModel),
+            ("streaming", LocalPreviewMode::Streaming),
+            ("nemotron", LocalPreviewMode::Streaming),
+            ("false", LocalPreviewMode::Off),
+            ("off", LocalPreviewMode::Off),
+            ("0", LocalPreviewMode::Off),
+        ] {
+            let mut env = BTreeMap::new();
+            env.insert("PULSESCRIBE_LOCAL_PREVIEW".into(), raw.into());
+            assert_eq!(DaemonConfig::from_env_map(&env).local_preview, expected);
+        }
+
+        assert_eq!(LocalPreviewMode::ActiveModel.as_env_str(), "true");
+        assert_eq!(LocalPreviewMode::Streaming.as_env_str(), "streaming");
+        assert_eq!(LocalPreviewMode::Off.as_env_str(), "false");
     }
 }

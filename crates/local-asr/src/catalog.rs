@@ -187,6 +187,31 @@ impl LocalEngineKind {
     pub const fn is_streaming_preview(self) -> bool {
         matches!(self, Self::SherpaOnlineTransducer)
     }
+
+    /// Returns `true` when this offline engine is fast or mid-decode-cancellable enough to run
+    /// periodic live-preview passes without blocking final transcript delivery on stop.
+    ///
+    /// Slow non-cancellable `sherpa-onnx` encoder-decoder models (Canary, Cohere, Qwen3-ASR) can
+    /// hold the recognizer mutex for seconds per decode and are gated off from active-model preview.
+    pub const fn supports_active_model_preview(self) -> bool {
+        matches!(
+            self,
+            Self::CoreMlParakeet | Self::Whisper | Self::SherpaOfflineTransducer
+        )
+    }
+}
+
+/// Returns `true` when `model_name` supports periodic live preview with the active local model.
+///
+/// Curated slow encoder-decoder CPU models (`canary-1b-v2`, `cohere-transcribe`, `qwen3-asr-0.6b`)
+/// and the streaming-only Nemotron model return `false`; Parakeet, Whisper, and custom Whisper
+/// `.bin` file paths return `true`.
+pub fn model_supports_active_preview(model_name: Option<&str>) -> bool {
+    match resolve_model_spec(model_name) {
+        Some(spec) => spec.engine.supports_active_model_preview(),
+        // Non-catalog names refer to custom Whisper GGML files, which support abort callbacks.
+        None => true,
+    }
 }
 
 /// Immutable specification of a downloadable local ASR model.
@@ -863,5 +888,19 @@ mod tests {
         assert_eq!(resolve_qwen3_language(Some("en_US")), Some("English"));
         assert_eq!(resolve_qwen3_language(Some("auto")), None);
         assert_eq!(resolve_qwen3_language(Some("xx")), None);
+    }
+
+    #[test]
+    fn active_model_preview_allows_fast_and_cancellable_models_and_gates_slow_sherpa_models() {
+        assert!(model_supports_active_preview(None));
+        assert!(model_supports_active_preview(Some("large-v3-turbo")));
+        assert!(model_supports_active_preview(Some("parakeet-ultra")));
+        assert!(model_supports_active_preview(Some("parakeet-v3")));
+        assert!(model_supports_active_preview(Some("/custom/model.bin")));
+
+        assert!(!model_supports_active_preview(Some("canary-1b-v2")));
+        assert!(!model_supports_active_preview(Some("cohere-transcribe")));
+        assert!(!model_supports_active_preview(Some("qwen3-asr-0.6b")));
+        assert!(!model_supports_active_preview(Some("nemotron-streaming")));
     }
 }

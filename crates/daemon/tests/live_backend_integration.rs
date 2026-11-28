@@ -1282,7 +1282,7 @@ async fn local_preload_coalesces_cancels_on_switch_and_unloads_on_cloud_mode() {
         mode: DaemonMode::Local,
         model: Some("parakeet-v3".to_owned()),
         language: Some("de".to_owned()),
-        streaming: true,
+        local_preview: pulsescribe_daemon::LocalPreviewMode::Streaming,
         ..DaemonConfig::default()
     };
     backend.sync_local_preload_state(&parakeet_cfg);
@@ -1303,9 +1303,10 @@ async fn local_preload_coalesces_cancels_on_switch_and_unloads_on_cloud_mode() {
     );
     assert_eq!(preview_unloads.load(Ordering::SeqCst), 0);
 
-    // 2. Disabling streaming unloads only the streaming preview without reloading offline weights.
+    // 2. Switching preview off Nemotron (`ActiveModel` or `Off`) unloads only the streaming
+    // preview without reloading offline weights.
     let mut no_streaming_cfg = parakeet_cfg.clone();
-    no_streaming_cfg.streaming = false;
+    no_streaming_cfg.local_preview = pulsescribe_daemon::LocalPreviewMode::ActiveModel;
     backend.sync_local_preload_state(&no_streaming_cfg);
     assert_eq!(preview_unloads.load(Ordering::SeqCst), 1);
     assert_eq!(preloads.lock().unwrap().len(), 1);
@@ -1444,7 +1445,7 @@ impl LocalTranscriber for PreviewCapableLocalEngine {
 async fn local_mode_streaming_preview_emits_interim_text_and_final_offline_transcript() {
     let dir = TempDir::new("local-live-preview");
 
-    // 1. Local mode with `streaming = true`: emits live `InterimText` during capture, then final offline transcript.
+    // 1. Local mode with `local_preview = Streaming`: emits live Nemotron `InterimText`, then final offline transcript.
     {
         let store = Arc::new(PreferencesStore::new(dir.path()));
         let (pasted, clipboard) = RecordingClipboard::create();
@@ -1472,7 +1473,7 @@ async fn local_mode_streaming_preview_emits_interim_text_and_final_offline_trans
             store,
             DaemonConfig {
                 mode: DaemonMode::Local,
-                streaming: true,
+                local_preview: pulsescribe_daemon::LocalPreviewMode::Streaming,
                 ..DaemonConfig::default()
             },
             platform,
@@ -1511,7 +1512,7 @@ async fn local_mode_streaming_preview_emits_interim_text_and_final_offline_trans
         backend.shutdown().await;
     }
 
-    // 2. Local mode with `streaming = false` skips opening preview completely.
+    // 2. Local mode with `local_preview = Off` skips opening preview completely.
     {
         let store = Arc::new(PreferencesStore::new(dir.path()));
         let (_, clipboard) = RecordingClipboard::create();
@@ -1539,7 +1540,7 @@ async fn local_mode_streaming_preview_emits_interim_text_and_final_offline_trans
             store,
             DaemonConfig {
                 mode: DaemonMode::Local,
-                streaming: false,
+                local_preview: pulsescribe_daemon::LocalPreviewMode::Off,
                 ..DaemonConfig::default()
             },
             platform,
@@ -1608,7 +1609,7 @@ async fn local_mode_streaming_preview_emits_interim_text_and_final_offline_trans
             store,
             DaemonConfig {
                 mode: DaemonMode::Local,
-                streaming: true,
+                local_preview: pulsescribe_daemon::LocalPreviewMode::Streaming,
                 ..DaemonConfig::default()
             },
             platform,
@@ -1644,6 +1645,85 @@ async fn local_mode_streaming_preview_emits_interim_text_and_final_offline_trans
             other => panic!("unexpected event: {other:?}"),
         }
         assert_eq!(preview_opens.load(Ordering::SeqCst), 1);
+
+        runtime.shutdown().await;
+        backend.shutdown().await;
+    }
+
+    // 4. Local mode with `local_preview = ActiveModel` previews via the active local model without
+    // ever opening Nemotron.
+    {
+        let store = Arc::new(PreferencesStore::new(dir.path()));
+        let (pasted, clipboard) = RecordingClipboard::create();
+        let preview_opens = Arc::new(AtomicUsize::new(0));
+        let permissions = Arc::new(StaticPermissions {
+            mic: MicrophonePermissionStatus::Authorized,
+        });
+        let platform = DaemonPlatform {
+            permissions: Arc::clone(&permissions) as Arc<dyn PermissionsChecker>,
+            ..DaemonPlatform::noop(clipboard)
+        };
+        // 12 chunks of 1,600 samples @ 16 kHz = 1.2 s of speech (> 1.0 s first-draft threshold).
+        let backend = LiveDictationBackend::with_components(
+            dir.path(),
+            permissions,
+            Arc::new(SyntheticAudioFactory::new(16_000, 1_600, 12)),
+            Some(Arc::new(PreviewCapableLocalEngine {
+                preview_opens: Arc::clone(&preview_opens),
+                preview_mode: PreviewMode::Live,
+                final_transcript: "Hallo aktive Vorschau".to_owned(),
+            })),
+            ProviderEndpoints::default(),
+        )
+        .unwrap();
+        let runtime = DaemonRuntime::spawn(
+            store,
+            DaemonConfig {
+                mode: DaemonMode::Local,
+                local_preview: pulsescribe_daemon::LocalPreviewMode::ActiveModel,
+                ..DaemonConfig::default()
+            },
+            platform,
+            Arc::new(backend.clone()),
+            DaemonRuntimeOptions {
+                enable_ipc: false,
+                enable_reload_watcher: false,
+                ..DaemonRuntimeOptions::default()
+            },
+        )
+        .await;
+        let handle = runtime.handle();
+        let mut events = handle.subscribe();
+
+        handle.start_recording();
+        // Draft pass holds back the trailing word ("Vorschau") while speaking.
+        let interim = next_matching_event(
+            &mut events,
+            |e| matches!(e, DaemonEvent::InterimText { text, .. } if text == "Hallo aktive"),
+        )
+        .await;
+        assert!(matches!(interim, DaemonEvent::InterimText { .. }));
+        assert_eq!(
+            preview_opens.load(Ordering::SeqCst),
+            0,
+            "ActiveModel preview must never open Nemotron"
+        );
+
+        handle.stop_recording();
+        let delivered = next_matching_event(&mut events, |e| {
+            matches!(e, DaemonEvent::TranscriptDelivered { .. })
+        })
+        .await;
+        match delivered {
+            DaemonEvent::TranscriptDelivered { text, .. } => {
+                assert_eq!(text, "Hallo aktive Vorschau");
+            }
+            other => panic!("unexpected event: {other:?}"),
+        }
+        assert_eq!(
+            *pasted.lock().unwrap(),
+            vec!["Hallo aktive Vorschau".to_owned()]
+        );
 
         runtime.shutdown().await;
         backend.shutdown().await;
