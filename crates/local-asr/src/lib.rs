@@ -25,9 +25,10 @@ use thiserror::Error;
 pub use cache::{InstalledModel, ModelCache, ModelInstallSource, ModelStatus};
 pub use catalog::{
     build_hf_resolve_url, build_model_file_url, catalog_models, is_canary_language,
-    is_cohere_language, resolve_canary_language, resolve_cohere_language, resolve_model_spec,
-    resolve_qwen3_language, LocalEngineKind, ModelSpec, CANARY_LANGUAGES, COHERE_LANGUAGES,
-    DEFAULT_HF_BASE_URL, DEFAULT_LOCAL_MODEL_ID, STREAMING_PREVIEW_MODEL_ID,
+    is_cohere_language, model_supports_active_preview, resolve_canary_language,
+    resolve_cohere_language, resolve_model_spec, resolve_qwen3_language, LocalEngineKind,
+    ModelSpec, CANARY_LANGUAGES, COHERE_LANGUAGES, DEFAULT_HF_BASE_URL, DEFAULT_LOCAL_MODEL_ID,
+    STREAMING_PREVIEW_MODEL_ID,
 };
 #[cfg(all(target_os = "macos", target_arch = "aarch64", feature = "local-coreml"))]
 pub use coreml_backend::CoreMlParakeetEngine;

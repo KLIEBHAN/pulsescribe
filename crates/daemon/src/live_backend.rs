@@ -23,8 +23,9 @@ use pulsescribe_core::{
     apply_vocabulary_corrections, DaemonErrorCode, DaemonStatusError, PromptsStore, VocabularyStore,
 };
 use pulsescribe_local_asr::{
-    resolve_model_spec, DownloadProgress, LocalAsrError, LocalAsrManager, LocalAsrRequest,
-    LocalStreamingSession, ModelCache, ModelDownloader, ModelSpec,
+    model_supports_active_preview, resolve_model_spec, DownloadProgress, LocalAsrError,
+    LocalAsrManager, LocalAsrRequest, LocalStreamingSession, ModelCache, ModelDownloader,
+    ModelSpec,
 };
 use pulsescribe_platform::{
     is_permission_related_message, AppDetector, MicrophonePermissionStatus, PermissionsChecker,
@@ -195,6 +196,12 @@ pub trait LocalTranscriber: Send + Sync {
         true
     }
 
+    /// Return `true` when `model` is fast or mid-decode-cancellable enough to run periodic
+    /// active-model live preview without blocking final transcript delivery on stop.
+    fn supports_active_model_preview(&self, _model: Option<&str>) -> bool {
+        true
+    }
+
     /// Open a live local streaming preview session (e.g., Nemotron 3.5) for one dictation run.
     ///
     /// Returns `Ok(None)` when live local preview is unavailable or not downloaded; errors are
@@ -301,6 +308,10 @@ impl LocalTranscriber for LocalAsrManagerTranscriber {
 
     fn is_model_loaded(&self, model: Option<&str>, language: Option<&str>) -> bool {
         self.manager.is_model_loaded(model, language)
+    }
+
+    fn supports_active_model_preview(&self, model: Option<&str>) -> bool {
+        model_supports_active_preview(model)
     }
 
     fn open_streaming_preview(
@@ -2319,7 +2330,9 @@ async fn run_batch_session(
                 });
                 (Some(tx), Some((cancel, handle)))
             }
-            LocalPreviewMode::ActiveModel => {
+            LocalPreviewMode::ActiveModel
+                if local.supports_active_model_preview(config.model.as_deref()) =>
+            {
                 let (tx, rx) =
                     std::sync::mpsc::sync_channel::<Vec<f32>>(LOCAL_PREVIEW_CHANNEL_CAPACITY);
                 let cancel = Arc::new(AtomicBool::new(false));
@@ -2343,7 +2356,7 @@ async fn run_batch_session(
                 });
                 (Some(tx), Some((cancel, handle)))
             }
-            LocalPreviewMode::Off => (None, None),
+            LocalPreviewMode::ActiveModel | LocalPreviewMode::Off => (None, None),
         },
         _ => (None, None),
     };

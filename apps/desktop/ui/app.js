@@ -1000,10 +1000,15 @@ function renderGeneralView() {
     const nemotronInstalled = Boolean(
       (state.models?.models || []).find((m) => m.engine === STREAMING_PREVIEW_ENGINE)?.installed,
     );
+    const ACTIVE_PREVIEW_UNSUPPORTED_ENGINES = new Set([
+      "sherpa_offline_canary",
+      "sherpa_offline_cohere",
+      "sherpa_offline_qwen3_asr",
+    ]);
     const previewMode = ["true", "streaming", "false"].includes(d.local_preview)
       ? d.local_preview
       : "true";
-    const localPreviewHintText = (modeVal) => {
+    const localPreviewHintText = (modeVal, modelId = state.draft?.local_model) => {
       if (modeVal === "streaming") {
         return nemotronInstalled
           ? t("general.localPreviewDescStreaming")
@@ -1011,6 +1016,10 @@ function renderGeneralView() {
       }
       if (modeVal === "false") {
         return t("general.localPreviewDescOff");
+      }
+      const selectedModel = offlineModels.find((m) => m.id === modelId);
+      if (selectedModel && ACTIVE_PREVIEW_UNSUPPORTED_ENGINES.has(selectedModel.engine)) {
+        return t("general.localPreviewDescActiveUnsupported");
       }
       return t("general.localPreviewDescActive");
     };
@@ -1023,8 +1032,18 @@ function renderGeneralView() {
         el("div", { className: "row-ctrl" }, [
           el("select", {
             className: "select",
+            id: "setting-local-model",
             "aria-label": t("general.localModelTitle"),
-            onChange: (e) => setDraftField("local_model", e.target.value),
+            onChange: (e) => {
+              setDraftField("local_model", e.target.value);
+              const hint = document.getElementById("local-preview-hint");
+              if (hint) {
+                hint.textContent = localPreviewHintText(
+                  state.draft?.local_preview || "true",
+                  e.target.value,
+                );
+              }
+            },
           }, (offlineModels.length > 0 ? offlineModels : [{ id: d.local_model || "large-v3-turbo", display_name: d.local_model || "large-v3-turbo" }]).map((m) =>
             el("option", { value: m.id, text: `${m.display_name || m.id}${m.installed ? t("general.installedSuffix") : ""}`, selected: d.local_model === m.id }),
           )),
@@ -1037,7 +1056,7 @@ function renderGeneralView() {
           el("div", {
             className: "row-sub",
             id: "local-preview-hint",
-            text: localPreviewHintText(previewMode),
+            text: localPreviewHintText(previewMode, d.local_model),
           }),
         ]),
         el("div", { className: "row-ctrl" }, [
