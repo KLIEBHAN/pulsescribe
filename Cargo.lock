@@ -3262,6 +3262,7 @@ dependencies = [
  "pulsescribe-local-asr",
  "pulsescribe-overlay",
  "pulsescribe-platform",
+ "pulsescribe-providers",
  "reqwest",
  "serde",
  "serde_json",

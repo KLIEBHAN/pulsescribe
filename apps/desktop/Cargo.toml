@@ -30,6 +30,7 @@ pulsescribe-daemon = { path = "../../crates/daemon" }
 pulsescribe-local-asr = { path = "../../crates/local-asr" }
 pulsescribe-overlay = { path = "../../crates/overlay" }
 pulsescribe-platform = { path = "../../crates/platform" }
+pulsescribe-providers = { path = "../../crates/providers" }
 reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true

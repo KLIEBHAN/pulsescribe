@@ -261,6 +261,7 @@ pub fn run() -> i32 {
             commands::get_app_state,
             commands::get_settings,
             commands::save_settings,
+            commands::list_openai_compatible_models,
             commands::validate_hotkey,
             commands::check_permissions,
             commands::request_permission,

@@ -51,6 +51,16 @@ const state = {
   apiKeyDrafts: {},
   apiKeyClears: new Set(),
   hotkeyValidation: { toggle: null, hold: null },
+  serverModels: {
+    seq: 0,
+    lastUrl: null,
+    loading: false,
+    loaded: false,
+    models: [],
+    error: null,
+    customInput: false,
+    debounceTimer: null,
+  },
   devices: [],
   autostart: null,
   autostartPending: null,
@@ -321,6 +331,9 @@ async function loadRouteData(route, seq) {
       if (models) {
         reconcileDownloadProgress(models);
         state.models = models;
+      }
+      if (state.draft?.mode === "openai_compatible") {
+        requestServerModels();
       }
     } else if (route === "models") {
       const [models, settings] = await Promise.all([
@@ -742,6 +755,211 @@ function applyUiLanguageChange(nextPref) {
   return enqueueUiLanguageSave({ pref, resolved, silent: false });
 }
 
+const CUSTOM_SERVER_MODEL_SENTINEL = "__pulsescribe_custom_model__";
+
+function renderServerModelRowContent(rowNode) {
+  const d = state.draft;
+  if (!rowNode || !d) return;
+  const sm = state.serverModels;
+  const current = (d.openai_compatible_model || "").trim();
+  const hasUrl = Boolean((d.openai_compatible_base_url || "").trim());
+  const models = sm.models;
+  const matchesList = current === "" || models.includes(current);
+  const showSelect = models.length > 0 && !sm.customInput && matchesList;
+
+  let statusText = t("general.customModelDesc");
+  let statusClass = "row-sub";
+  if (sm.loading) {
+    statusText = t("general.customModelLoading");
+  } else if (sm.error) {
+    statusText = t("general.customModelError", { error: sm.error });
+    statusClass = "row-sub row-sub-error";
+  } else if (sm.loaded && models.length > 0) {
+    statusText = models.length === 1
+      ? t("general.customModelLoadedOne")
+      : t("general.customModelLoaded", { count: models.length });
+  } else if (sm.loaded && models.length === 0) {
+    statusText = t("general.customModelEmpty");
+  }
+
+  const ctrlChildren = [];
+  if (showSelect) {
+    const options = [
+      el("option", {
+        value: "",
+        text: t("general.customModelDefault"),
+        selected: current === "",
+      }),
+      ...models.map((id) => el("option", { value: id, text: id, selected: current === id })),
+      el("option", {
+        value: CUSTOM_SERVER_MODEL_SENTINEL,
+        text: t("general.customModelCustomOption"),
+      }),
+    ];
+    ctrlChildren.push(
+      el("select", {
+        className: "select",
+        id: "setting-openai-compatible-model",
+        "aria-label": t("general.customModelTitle"),
+        onChange: (e) => {
+          if (e.target.value === CUSTOM_SERVER_MODEL_SENTINEL) {
+            state.serverModels.customInput = true;
+            updateServerModelRow();
+            document.getElementById("setting-openai-compatible-model-input")?.focus();
+            return;
+          }
+          setDraftField("openai_compatible_model", e.target.value);
+        },
+      }, options),
+    );
+  } else {
+    ctrlChildren.push(
+      el("input", {
+        className: "input",
+        id: "setting-openai-compatible-model-input",
+        type: "text",
+        "aria-label": t("general.customModelTitle"),
+        value: d.openai_compatible_model,
+        placeholder: "whisper-1",
+        onInput: (e) => setDraftField("openai_compatible_model", e.target.value),
+      }),
+    );
+    if (models.length > 0) {
+      ctrlChildren.push(
+        el("button", {
+          type: "button",
+          id: "btn-server-models-list",
+          className: "btn btn-sm",
+          text: t("general.customModelPickList", { count: models.length }),
+          onClick: () => {
+            state.serverModels.customInput = false;
+            const latest = (state.draft?.openai_compatible_model || "").trim();
+            if (latest && !models.includes(latest)) {
+              setDraftField("openai_compatible_model", models[0]);
+            }
+            updateServerModelRow();
+          },
+        }),
+      );
+    }
+  }
+
+  ctrlChildren.push(
+    el("button", {
+      type: "button",
+      id: "btn-refresh-server-models",
+      className: "btn btn-sm",
+      disabled: sm.loading || !hasUrl,
+      "aria-label": t("general.customModelRefreshAria"),
+      title: t("general.customModelRefreshAria"),
+      onClick: () => requestServerModels({ force: true }),
+    }, [icon("ic-refresh", "ic ic-sm"), el("span", { text: t("general.customModelRefresh") })]),
+  );
+
+  rowNode.replaceChildren(
+    el("div", { className: "row-copy" }, [
+      el("div", { className: "row-title", text: t("general.customModelTitle") }),
+      el("div", { className: statusClass, id: "server-models-status", text: statusText }),
+    ]),
+    el("div", { className: "row-ctrl" }, ctrlChildren),
+  );
+}
+
+function updateServerModelRow() {
+  const rowNode = document.getElementById("openai-compatible-model-row");
+  if (!rowNode) return;
+  const active = document.activeElement;
+  const inputFocused = active?.id === "setting-openai-compatible-model-input";
+  const selectionStart = inputFocused ? active.selectionStart : null;
+  const selectionEnd = inputFocused ? active.selectionEnd : null;
+  if (inputFocused) {
+    // Keep manual input open while the user is actively typing so a late /models response
+    // never swaps the focused text field out from under their cursor.
+    state.serverModels.customInput = true;
+  }
+  renderServerModelRowContent(rowNode);
+  if (inputFocused) {
+    const nextInput = document.getElementById("setting-openai-compatible-model-input");
+    if (nextInput) {
+      nextInput.focus();
+      if (selectionStart !== null && selectionEnd !== null) {
+        try {
+          nextInput.setSelectionRange(selectionStart, selectionEnd);
+        } catch { /* ignore unsupported selectionRange */ }
+      }
+    }
+  }
+}
+
+function requestServerModels({ force = false, debounceMs = 0 } = {}) {
+  const sm = state.serverModels;
+  if (sm.debounceTimer) {
+    clearTimeout(sm.debounceTimer);
+    sm.debounceTimer = null;
+  }
+  const d = state.draft;
+  if (!d || d.mode !== "openai_compatible") return;
+
+  const url = (d.openai_compatible_base_url || "").trim();
+  if (!url) {
+    sm.seq += 1;
+    sm.lastUrl = null;
+    sm.loading = false;
+    sm.loaded = false;
+    sm.models = [];
+    sm.error = null;
+    sm.customInput = false;
+    updateServerModelRow();
+    return;
+  }
+
+  if (!force && url === sm.lastUrl && (sm.loading || sm.loaded || sm.error)) {
+    return;
+  }
+
+  if (debounceMs > 0) {
+    sm.debounceTimer = setTimeout(() => {
+      sm.debounceTimer = null;
+      requestServerModels({ force, debounceMs: 0 });
+    }, debounceMs);
+    return;
+  }
+
+  const reqSeq = ++sm.seq;
+  sm.lastUrl = url;
+  sm.loading = true;
+  sm.error = null;
+  updateServerModelRow();
+
+  const apiKeyDraft = (state.apiKeyDrafts.OPENAI_COMPATIBLE_API_KEY || "").trim();
+  const clearSavedApiKey = state.apiKeyClears.has("OPENAI_COMPATIBLE_API_KEY");
+
+  invoke("list_openai_compatible_models", {
+    baseUrl: url,
+    apiKeyOverride: apiKeyDraft || null,
+    clearSavedApiKey,
+  })
+    .then((models) => {
+      if (reqSeq !== state.serverModels.seq) return;
+      state.serverModels.loading = false;
+      state.serverModels.loaded = true;
+      state.serverModels.models = Array.isArray(models) ? models : [];
+      state.serverModels.error = null;
+      if (state.serverModels.models.length === 0) {
+        state.serverModels.customInput = false;
+      }
+      updateServerModelRow();
+    })
+    .catch((err) => {
+      if (reqSeq !== state.serverModels.seq) return;
+      state.serverModels.loading = false;
+      state.serverModels.loaded = false;
+      state.serverModels.models = [];
+      state.serverModels.error = String(err?.message || err);
+      updateServerModelRow();
+    });
+}
+
 function renderGeneralView() {
   const d = state.draft;
   if (!d) return el("p", { className: "muted", text: t("general.loading") });
@@ -760,7 +978,17 @@ function renderGeneralView() {
           className: "select",
           id: "setting-mode",
           "aria-label": t("general.providerTitle"),
-          onChange: (e) => { setDraftField("mode", e.target.value); render(); },
+          onChange: (e) => {
+            setDraftField("mode", e.target.value);
+            if (e.target.value !== "openai_compatible" && state.serverModels.debounceTimer) {
+              clearTimeout(state.serverModels.debounceTimer);
+              state.serverModels.debounceTimer = null;
+            }
+            render();
+            if (e.target.value === "openai_compatible") {
+              requestServerModels();
+            }
+          },
         }, PROVIDER_IDS.map((id) => el("option", { value: id, text: t(`provider.${id}`), selected: d.mode === id }))),
       ]),
     ]),
@@ -787,6 +1015,8 @@ function renderGeneralView() {
       ]),
     );
   } else if (d.mode === "openai_compatible") {
+    const modelRow = el("div", { className: "panel-row", id: "openai-compatible-model-row" });
+    renderServerModelRowContent(modelRow);
     providerPanel.append(
       el("div", { className: "panel-row" }, [
         el("div", { className: "row-copy" }, [
@@ -796,29 +1026,24 @@ function renderGeneralView() {
         el("div", { className: "row-ctrl" }, [
           el("input", {
             className: "input",
+            id: "setting-openai-compatible-url",
             type: "url",
             "aria-label": t("general.endpointUrlTitle"),
             value: d.openai_compatible_base_url,
             placeholder: "http://localhost:8000/v1",
-            onInput: (e) => setDraftField("openai_compatible_base_url", e.target.value),
+            onInput: (e) => {
+              setDraftField("openai_compatible_base_url", e.target.value);
+              const refreshBtn = document.getElementById("btn-refresh-server-models");
+              if (refreshBtn) {
+                refreshBtn.disabled = state.serverModels.loading || !e.target.value.trim();
+              }
+              requestServerModels({ debounceMs: 450 });
+            },
+            onBlur: () => requestServerModels(),
           }),
         ]),
       ]),
-      el("div", { className: "panel-row" }, [
-        el("div", { className: "row-copy" }, [
-          el("div", { className: "row-title", text: t("general.customModelTitle") }),
-        ]),
-        el("div", { className: "row-ctrl" }, [
-          el("input", {
-            className: "input",
-            type: "text",
-            "aria-label": t("general.customModelTitle"),
-            value: d.openai_compatible_model,
-            placeholder: "whisper-1",
-            onInput: (e) => setDraftField("openai_compatible_model", e.target.value),
-          }),
-        ]),
-      ]),
+      modelRow,
     );
   } else {
     providerPanel.append(
@@ -2409,9 +2634,13 @@ async function bootstrap() {
     state.apiKeyDrafts = {};
     state.apiKeyClears.clear();
     state.hotkeyValidation = { toggle: null, hold: null };
+    state.serverModels.customInput = false;
     state.dirtySettings = false;
     updateDirtyBar();
     render();
+    if (state.draft?.mode === "openai_compatible") {
+      requestServerModels();
+    }
   });
 
   for (const btn of document.querySelectorAll("[data-theme-choice]")) {

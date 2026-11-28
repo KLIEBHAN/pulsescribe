@@ -290,6 +290,26 @@ function createPreviewStore() {
         }
         return structuredClone(settings);
       }
+      case "list_openai_compatible_models": {
+        const rawUrl = String(args?.baseUrl ?? args?.base_url ?? "").trim();
+        if (!rawUrl) return [];
+        let parsed;
+        try {
+          parsed = new URL(rawUrl);
+        } catch {
+          throw new Error("Invalid endpoint URL");
+        }
+        if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+          throw new Error("Endpoint URL must start with http:// or https://");
+        }
+        if (parsed.hostname === "unreachable.test") {
+          throw new Error("Connection refused");
+        }
+        if (parsed.hostname === "empty.test") {
+          return [];
+        }
+        return ["whisper-1", "large-v3-turbo", "parakeet-tdt-0.6b-v3"];
+      }
       case "validate_hotkey": {
         const norm = (args.value || "").trim().toLowerCase();
         if (!norm) return { normalized: "", level: "error", message: "The hotkey is empty." };
