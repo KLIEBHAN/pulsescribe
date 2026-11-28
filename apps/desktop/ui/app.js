@@ -867,7 +867,28 @@ function renderServerModelRowContent(rowNode) {
 
 function updateServerModelRow() {
   const rowNode = document.getElementById("openai-compatible-model-row");
-  if (rowNode) renderServerModelRowContent(rowNode);
+  if (!rowNode) return;
+  const active = document.activeElement;
+  const inputFocused = active?.id === "setting-openai-compatible-model-input";
+  const selectionStart = inputFocused ? active.selectionStart : null;
+  const selectionEnd = inputFocused ? active.selectionEnd : null;
+  if (inputFocused) {
+    // Keep manual input open while the user is actively typing so a late /models response
+    // never swaps the focused text field out from under their cursor.
+    state.serverModels.customInput = true;
+  }
+  renderServerModelRowContent(rowNode);
+  if (inputFocused) {
+    const nextInput = document.getElementById("setting-openai-compatible-model-input");
+    if (nextInput) {
+      nextInput.focus();
+      if (selectionStart !== null && selectionEnd !== null) {
+        try {
+          nextInput.setSelectionRange(selectionStart, selectionEnd);
+        } catch { /* ignore unsupported selectionRange */ }
+      }
+    }
+  }
 }
 
 function requestServerModels({ force = false, debounceMs = 0 } = {}) {
