@@ -214,8 +214,13 @@ impl PreviewPlanner {
         }
         let mut best_rel = first_rel;
         let mut best_level = self.levels[first_rel];
-        for rel in (first_rel + 1)..last_rel {
-            let lvl = self.levels[rel];
+        for (rel, &lvl) in self
+            .levels
+            .iter()
+            .enumerate()
+            .take(last_rel)
+            .skip(first_rel + 1)
+        {
             if lvl < best_level {
                 best_level = lvl;
                 best_rel = rel;
