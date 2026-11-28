@@ -21,12 +21,27 @@ private final class LockedResult<T: Sendable>: @unchecked Sendable {
     }
 }
 
-private func runBlocking<T: Sendable>(
+/// Polling interval while waiting on an in-flight Swift `Task` so Rust's `AtomicBool`
+/// cancellation flag reaches FluidAudio's cooperative `Task.checkCancellation()` checkpoints
+/// promptly with negligible overhead on normal dictations.
+private let cancelPollInterval: DispatchTimeInterval = .milliseconds(10)
+
+/// Dedicated C-ABI return code signaling cooperative cancellation (no `errOut` allocated).
+private let psFluidCancelled: Int32 = -3
+
+/// C callback invoked synchronously on the calling thread to poll Rust's `AtomicBool` cancel flag.
+public typealias PsFluidCancelCallback = @convention(c) (UnsafeMutableRawPointer?) -> Bool
+
+internal func runBlocking<T: Sendable>(
+    isCancelled: (() -> Bool)? = nil,
     _ operation: @escaping @Sendable () async throws -> T
 ) throws -> T {
+    if isCancelled?() == true {
+        throw CancellationError()
+    }
     let semaphore = DispatchSemaphore(value: 0)
     let box = LockedResult<T>()
-    Task.detached(priority: .userInitiated) {
+    let task = Task.detached(priority: .userInitiated) {
         do {
             let value = try await operation()
             box.store(.success(value))
@@ -35,7 +50,19 @@ private func runBlocking<T: Sendable>(
         }
         semaphore.signal()
     }
-    semaphore.wait()
+    if let isCancelled {
+        while semaphore.wait(timeout: .now() + cancelPollInterval) == .timedOut {
+            if isCancelled() {
+                task.cancel()
+                // Wait for the cancelled task to unwind and release FluidAudio state before
+                // returning so the caller's mutex / engine handle never races with teardown.
+                semaphore.wait()
+                break
+            }
+        }
+    } else {
+        semaphore.wait()
+    }
     return try box.take().get()
 }
 
@@ -69,13 +96,17 @@ private final class FluidParakeetBox: @unchecked Sendable {
         self.decoderLayers = version.decoderLayers
     }
 
-    func transcribe(samples: [Float]) throws -> String {
+    func transcribe(samples: [Float], isCancelled: (() -> Bool)? = nil) throws -> String {
+        if isCancelled?() == true {
+            throw CancellationError()
+        }
         if samples.isEmpty {
             return ""
         }
         let mgr = self.manager
         let layers = self.decoderLayers
-        return try runBlocking {
+        return try runBlocking(isCancelled: isCancelled) {
+            try Task.checkCancellation()
             var state = TdtDecoderState.make(decoderLayers: layers)
             let result = try await mgr.transcribe(samples, decoderState: &state)
             return result.text
@@ -134,13 +165,20 @@ public func ps_fluid_init_parakeet(
 
 /// Transcribe mono 16 kHz `f32` audio samples with a loaded CoreML/ANE Parakeet handle.
 ///
+/// When `cancelCb` is non-null, it is polled synchronously on the calling thread while decoding
+/// and cancels the active FluidAudio Swift `Task` as soon as it returns `true`. `cancelCtx` is
+/// never accessed after this function returns.
+///
 /// Returns `0` on success with a `strdup`-allocated UTF-8 string in `textOut` (free via
-/// `ps_fluid_free_string`), or non-zero with an error message in `errOut`.
+/// `ps_fluid_free_string`), `-3` when cancelled, or another non-zero code with an error message
+/// in `errOut`.
 @_cdecl("ps_fluid_transcribe")
 public func ps_fluid_transcribe(
     _ handle: UnsafeMutableRawPointer?,
     _ samplesPtr: UnsafePointer<Float>?,
     _ sampleCount: Int32,
+    _ cancelCb: PsFluidCancelCallback?,
+    _ cancelCtx: UnsafeMutableRawPointer?,
     _ textOut: UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>?,
     _ errOut: UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>?
 ) -> Int32 {
@@ -151,6 +189,12 @@ public func ps_fluid_transcribe(
     if sampleCount < 0 {
         writeError(errOut, "negative sample count: \(sampleCount)")
         return -1
+    }
+    let isCancelled: (() -> Bool)? = cancelCb.map { cb in
+        { cb(cancelCtx) }
+    }
+    if isCancelled?() == true {
+        return psFluidCancelled
     }
     let samples: [Float]
     if sampleCount == 0 {
@@ -165,10 +209,18 @@ public func ps_fluid_transcribe(
 
     let box = Unmanaged<FluidParakeetBox>.fromOpaque(handle).takeUnretainedValue()
     do {
-        let text = try box.transcribe(samples: samples)
+        let text = try box.transcribe(samples: samples, isCancelled: isCancelled)
+        if isCancelled?() == true {
+            return psFluidCancelled
+        }
         textOut.pointee = strdup(text)
         return 0
+    } catch is CancellationError {
+        return psFluidCancelled
     } catch {
+        if isCancelled?() == true {
+            return psFluidCancelled
+        }
         writeError(errOut, "FluidAudio transcription failed: \(error.localizedDescription)")
         return -2
     }

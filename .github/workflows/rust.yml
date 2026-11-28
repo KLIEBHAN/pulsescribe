@@ -85,3 +85,8 @@ jobs:
 
       - name: Run tests (local ASR backends)
         run: cargo test -p pulsescribe-local-asr -p pulsescribe-daemon -p pulsescribe-cli -p pulsescribe-desktop --features all-local
+
+      - name: Run Swift bridge tests (macOS)
+        if: runner.os == 'macOS'
+        working-directory: crates/local-asr/swift
+        run: swift test --scratch-path "$PULSESCRIBE_SWIFT_SCRATCH_DIR"
