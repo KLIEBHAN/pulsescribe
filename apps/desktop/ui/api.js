@@ -156,7 +156,7 @@ function createPreviewStore() {
       id: "nemotron-streaming",
       display_name: "Nemotron Streaming Preview",
       engine: "sherpa_online_transducer",
-      approx_size_mb: 310,
+      approx_size_mb: 682,
       installed: false,
       source: null,
       installed_bytes: null,
@@ -244,7 +244,7 @@ function createPreviewStore() {
     switch (cmd) {
       case "get_app_state":
         return {
-          version: "2.4.0",
+          version: "2.4.1",
           platform: "macos",
           paste_shortcut: "⌘V",
           config_dir: "~/.pulsescribe",
@@ -487,7 +487,7 @@ function createPreviewStore() {
           path: "~/.pulsescribe/diagnostics-preview.json",
           preview: JSON.stringify(
             {
-              version: "2.4.0",
+              version: "2.4.1",
               os: "macos",
               mode: settings.mode,
               permissions,
@@ -499,7 +499,7 @@ function createPreviewStore() {
         };
       case "get_update_state":
         return {
-          current_version: "2.4.0",
+          current_version: "2.4.1",
           status: "idle",
           latest_version: null,
           release_url: null,
@@ -515,9 +515,9 @@ function createPreviewStore() {
         };
       case "check_for_updates":
         return {
-          current_version: "2.4.0",
+          current_version: "2.4.1",
           status: "idle",
-          latest_version: "2.4.0",
+          latest_version: "2.4.1",
           release_url: "https://github.com/KLIEBHAN/pulsescribe/releases",
           release_notes: null,
           asset_name: null,
@@ -531,7 +531,7 @@ function createPreviewStore() {
         };
       case "download_update":
         return {
-          current_version: "2.4.0",
+          current_version: "2.4.1",
           status: "ready",
           latest_version: "2.5.0",
           release_url: "https://github.com/KLIEBHAN/pulsescribe/releases/tag/v2.5.0",
@@ -547,7 +547,7 @@ function createPreviewStore() {
         };
       case "install_update":
         return {
-          current_version: "2.4.0",
+          current_version: "2.4.1",
           status: "ready",
           latest_version: "2.5.0",
           release_url: "https://github.com/KLIEBHAN/pulsescribe/releases/tag/v2.5.0",

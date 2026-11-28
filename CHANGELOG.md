@@ -7,6 +7,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.4.1] - 2026-11-29
+
+### Added
+
+- **Active-model local live preview & Nemotron toggle (`PULSESCRIBE_LOCAL_PREVIEW`)** –
+  Settings → General now offers a 3-way **Live Preview** selector (`Active model` [default],
+  `Streaming model (Nemotron)`, `Off`) for local offline dictation. The active local model
+  (CoreML/ANE Parakeet, Whisper, or fast sherpa Parakeet) periodically previews while you speak
+  without loading Nemotron (~1.9 GB RAM); switching off `streaming` unloads cached Nemotron
+  weights immediately, and slow non-cancellable Sherpa encoder-decoder models (Canary, Cohere,
+  Qwen3-ASR) are gated off to avoid blocking final delivery (#241).
+- **OpenAI-compatible server model picker (`GET /models`)** – Settings now automatically fetches
+  available models from the configured OpenAI-compatible endpoint (on open, mode switch, URL
+  edit, discard, or via **Refresh**) and offers a model dropdown with a custom-name fallback and
+  inline error display (#240).
+
+### Fixed
+
+- **Mid-decode cancellation for FluidAudio CoreML/ANE** – Cooperative `cancel_flag` updates now
+  propagate into in-flight FluidAudio Swift `Task` decoding via a C callback and cancel active
+  `ChunkProcessor`/`TdtDecoderV3` work within ~60 ms instead of running long clips to completion
+  (#239).
+
 ## [2.4.0] - 2026-11-28
 
 ### Added
