@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.4.0] - 2026-11-28
+
+### Added
+
+- **Native Apple Neural Engine (CoreML / FluidAudio) backend for Parakeet on Apple Silicon** –
+  Full macOS builds (`local-coreml` / `all-local`) now execute `parakeet-ultra` (632 MB) and
+  `parakeet-v3` (`Encoder_v2`, 633 MB) directly on the Apple Neural Engine via a statically
+  linked Swift `@_cdecl` bridge around `FluidAudio 0.18.4`, cutting Apple M6 inference latency
+  by 2.7–3.8× (28–81 ms, up to 282× RTF) while lowering process memory footprint (~78 MB app
+  footprint / 682 MB peak vs. 1.51 GB CPU ONNX) with only ~1.6 MB DMG overhead (#237).
+
+### Changed
+
+- **Automatic ONNX → CoreML cache migration & macOS 14.0+ minimum** – existing managed
+  `parakeet-ultra` / `parakeet-v3` ONNX installs on Apple Silicon automatically migrate to
+  CoreML `.mlmodelc` weights and delete obsolete ONNX files on upgrade. macOS minimum version
+  is now `14.0` (Sonoma); Windows and non-CoreML builds remain unchanged on `sherpa-onnx` CPU
+  (#237).
+
 ## [2.3.2] - 2026-11-28
 
 ### Added
