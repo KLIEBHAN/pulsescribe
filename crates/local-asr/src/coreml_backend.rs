@@ -9,6 +9,8 @@
 mod ffi {
     use std::ffi::{c_char, c_void};
 
+    pub(super) type FluidCancelCallback = unsafe extern "C" fn(*mut c_void) -> bool;
+
     extern "C" {
         pub(super) fn ps_fluid_init_parakeet(
             model_dir: *const c_char,
@@ -20,6 +22,8 @@ mod ffi {
             handle: *mut c_void,
             samples: *const f32,
             sample_count: i32,
+            cancel_cb: Option<FluidCancelCallback>,
+            cancel_ctx: *mut c_void,
             text_out: *mut *mut c_char,
             err_out: *mut *mut c_char,
         ) -> i32;
@@ -32,7 +36,7 @@ mod ffi {
 
 use std::ffi::{c_char, c_void, CStr, CString};
 use std::ptr::{self, NonNull};
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
 use crate::cache::InstalledModel;
@@ -45,6 +49,20 @@ use crate::{
 /// Version code matching `ps_fluid_init_parakeet` in `FluidBridge.swift`.
 const VERSION_CODE_V3: i32 = 0;
 const VERSION_CODE_ULTRA: i32 = 1;
+
+/// Return code matching `psFluidCancelled` in `FluidBridge.swift`.
+const PS_FLUID_CANCELLED: i32 = -3;
+
+#[allow(unsafe_code)]
+unsafe extern "C" fn fluid_cancel_cb(user_data: *mut c_void) -> bool {
+    if user_data.is_null() {
+        return false;
+    }
+    // SAFETY: `user_data` points to `request.cancel_flag` (`AtomicBool`), which remains alive at
+    // a fixed address for the entire synchronous duration of `ps_fluid_transcribe`, and Swift only
+    // invokes this callback synchronously on the calling thread before returning.
+    unsafe { (*(user_data as *const AtomicBool)).load(Ordering::Acquire) }
+}
 
 /// Owned opaque pointer to `FluidParakeetBox` on the Swift side.
 struct FluidHandle(NonNull<c_void>);
@@ -170,11 +188,14 @@ impl LocalAsrEngine for CoreMlParakeetEngine {
 
         let mut text_ptr: *mut c_char = ptr::null_mut();
         let mut err_ptr: *mut c_char = ptr::null_mut();
+        let cancel_ctx = std::ptr::from_ref(request.cancel_flag.as_ref()) as *mut c_void;
         let rc = unsafe {
             ffi::ps_fluid_transcribe(
                 guard.0.as_ptr(),
                 trimmed.as_ptr(),
                 sample_count,
+                Some(fluid_cancel_cb),
+                cancel_ctx,
                 &mut text_ptr,
                 &mut err_ptr,
             )
@@ -182,7 +203,7 @@ impl LocalAsrEngine for CoreMlParakeetEngine {
         let text = take_bridge_string(text_ptr);
         let err_msg = take_bridge_string(err_ptr);
 
-        if request.cancel_flag.load(Ordering::Acquire) {
+        if rc == PS_FLUID_CANCELLED || request.cancel_flag.load(Ordering::Acquire) {
             return Err(LocalAsrError::Cancelled);
         }
         if rc != 0 {
@@ -220,5 +241,16 @@ mod tests {
             matches!(err, LocalAsrError::Inference(_)),
             "expected Inference error, got {err:?}"
         );
+    }
+
+    #[test]
+    #[allow(unsafe_code)]
+    fn cancel_callback_reads_atomic_flag_and_ignores_null() {
+        assert!(!unsafe { fluid_cancel_cb(ptr::null_mut()) });
+        let flag = AtomicBool::new(false);
+        let ctx = std::ptr::from_ref(&flag) as *mut c_void;
+        assert!(!unsafe { fluid_cancel_cb(ctx) });
+        flag.store(true, Ordering::Release);
+        assert!(unsafe { fluid_cancel_cb(ctx) });
     }
 }
