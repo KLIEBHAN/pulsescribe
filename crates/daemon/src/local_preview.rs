@@ -15,9 +15,10 @@
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use pulsescribe_local_asr::trim_leading_trailing_silence;
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::live_backend::{LocalTranscriber, LocalTranscriptionRequest, SPEECH_VAD_THRESHOLD_RMS};
@@ -25,12 +26,16 @@ use crate::runtime::PipelineEvent;
 
 /// Audio sample rate expected by local ASR engines (16 kHz mono).
 const PREVIEW_SAMPLE_RATE: usize = 16_000;
-/// Minimum elapsed audio after speech onset before the first draft pass (avoids hallucinations).
+/// Standard minimum elapsed audio after speech onset before the first draft pass.
 const SPEECH_BEFORE_FIRST_DRAFT_SECS: f64 = 1.0;
+/// Tighter initial wait for ultra-fast Apple Neural Engine CoreML models (~30–80 ms/pass).
+const FAST_ANE_FIRST_DRAFT_SECS: f64 = 0.6;
 /// Minimum cumulative speech samples before any pass runs.
 const MIN_SPEECH_SECS: f64 = 0.5;
-/// Minimum start-to-start spacing between consecutive draft passes.
+/// Standard minimum start-to-start spacing between consecutive draft passes.
 const MIN_DRAFT_INTERVAL_SECS: f64 = 0.7;
+/// Tighter minimum draft spacing for ultra-fast Apple Neural Engine CoreML models.
+const FAST_ANE_MIN_DRAFT_INTERVAL_SECS: f64 = 0.35;
 /// Adaptive spacing factor relative to the previous draft pass duration.
 const DRAFT_INTERVAL_FACTOR: f64 = 2.0;
 /// Quiet tail required before triggering a settled pass (`0.25s` trim pad + `0.10s` margin).
@@ -50,6 +55,101 @@ const QUIET_RELATIVE_RATIO: f32 = 0.05;
 /// Poll interval while waiting for new chunks or draft cooldown expiry.
 const WORKER_POLL_INTERVAL: Duration = Duration::from_millis(50);
 
+/// Timing cadence controlling when active-model draft passes fire.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PreviewCadence {
+    pub first_draft_secs: f64,
+    pub min_draft_interval_secs: f64,
+}
+
+impl PreviewCadence {
+    /// Standard cadence for Whisper Metal and CPU engines (`1.0 s` first draft, `0.7 s` spacing).
+    pub const STANDARD: Self = Self {
+        first_draft_secs: SPEECH_BEFORE_FIRST_DRAFT_SECS,
+        min_draft_interval_secs: MIN_DRAFT_INTERVAL_SECS,
+    };
+
+    /// Tighter cadence for Apple Neural Engine CoreML models (`0.6 s` first draft, `0.35 s` spacing).
+    pub const FAST_ANE: Self = Self {
+        first_draft_secs: FAST_ANE_FIRST_DRAFT_SECS,
+        min_draft_interval_secs: FAST_ANE_MIN_DRAFT_INTERVAL_SECS,
+    };
+}
+
+impl Default for PreviewCadence {
+    fn default() -> Self {
+        Self::STANDARD
+    }
+}
+
+#[derive(Debug, Clone)]
+struct SettledPreview {
+    sample_count: usize,
+    transcript: String,
+}
+
+/// Shared slot holding the latest settled active-model preview starting at sample 0.
+///
+/// If recording stops after a pause without new non-quiet sound (verified bit-for-bit via
+/// `trim_leading_trailing_silence`) and no preview chunks were dropped, the batch session reuses
+/// `transcript` directly for near-zero post-stop latency.
+#[derive(Debug, Default)]
+pub struct SettledPreviewStore {
+    slot: Mutex<Option<SettledPreview>>,
+    dropped_chunks: AtomicBool,
+}
+
+impl SettledPreviewStore {
+    pub fn record_settled(&self, sample_count: usize, transcript: String) {
+        if self.dropped_chunks.load(Ordering::Acquire) || sample_count == 0 || transcript.is_empty()
+        {
+            return;
+        }
+        let mut guard = self.slot.lock().unwrap_or_else(|e| e.into_inner());
+        *guard = Some(SettledPreview {
+            sample_count,
+            transcript,
+        });
+    }
+
+    pub fn clear(&self) {
+        let mut guard = self.slot.lock().unwrap_or_else(|e| e.into_inner());
+        *guard = None;
+    }
+
+    /// Permanently disable settled-pass reuse for this recording after any dropped/truncated chunk.
+    pub fn mark_chunk_dropped(&self) {
+        self.dropped_chunks.store(true, Ordering::Release);
+        self.clear();
+    }
+
+    /// Return the settled transcript if `final_samples_16k` has the exact same silence-trimmed
+    /// speech span as the settled preview pass.
+    pub fn take_reusable(&self, final_samples_16k: &[f32]) -> Option<String> {
+        if self.dropped_chunks.load(Ordering::Acquire) {
+            return None;
+        }
+        let settled = self.slot.lock().unwrap_or_else(|e| e.into_inner()).take()?;
+        if settled.transcript.is_empty()
+            || settled.sample_count == 0
+            || settled.sample_count > final_samples_16k.len()
+        {
+            return None;
+        }
+        let trimmed_full =
+            trim_leading_trailing_silence(final_samples_16k, PREVIEW_SAMPLE_RATE as u32);
+        let trimmed_settled = trim_leading_trailing_silence(
+            &final_samples_16k[..settled.sample_count],
+            PREVIEW_SAMPLE_RATE as u32,
+        );
+        if !trimmed_full.is_empty() && trimmed_full == trimmed_settled {
+            Some(settled.transcript)
+        } else {
+            None
+        }
+    }
+}
+
 /// One planned active-model preview pass over `chunks[start_chunk..end_chunk]`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PreviewPass {
@@ -66,6 +166,7 @@ pub struct PreviewPlanner {
     pause_samples: usize,
     min_speech_samples: usize,
     first_draft_samples: usize,
+    min_draft_interval_secs: f64,
     window_max_samples: usize,
     window_keep_samples: usize,
     window_search_samples: usize,
@@ -86,13 +187,22 @@ pub struct PreviewPlanner {
 
 impl PreviewPlanner {
     pub fn new(sample_rate: usize, speech_threshold: f32) -> Self {
+        Self::with_cadence(sample_rate, speech_threshold, PreviewCadence::STANDARD)
+    }
+
+    pub fn with_cadence(
+        sample_rate: usize,
+        speech_threshold: f32,
+        cadence: PreviewCadence,
+    ) -> Self {
         let rate = sample_rate.max(1);
         Self {
             sample_rate: rate,
             speech_threshold,
             pause_samples: (PAUSE_HOLD_SECS * rate as f64) as usize,
             min_speech_samples: (MIN_SPEECH_SECS * rate as f64) as usize,
-            first_draft_samples: (SPEECH_BEFORE_FIRST_DRAFT_SECS * rate as f64) as usize,
+            first_draft_samples: (cadence.first_draft_secs * rate as f64) as usize,
+            min_draft_interval_secs: cadence.min_draft_interval_secs,
             window_max_samples: (WINDOW_MAX_SECS * rate as f64) as usize,
             window_keep_samples: (WINDOW_KEEP_SECS * rate as f64) as usize,
             window_search_samples: (WINDOW_SEARCH_SECS * rate as f64) as usize,
@@ -174,13 +284,20 @@ impl PreviewPlanner {
     /// Update draft spacing after a pass completes.
     pub fn completed(&mut self, pass: PreviewPass, started_at: f64, duration_secs: f64) {
         if pass.draft {
-            let interval = MIN_DRAFT_INTERVAL_SECS.max(DRAFT_INTERVAL_FACTOR * duration_secs);
+            let interval = self
+                .min_draft_interval_secs
+                .max(DRAFT_INTERVAL_FACTOR * duration_secs);
             self.next_draft_at = started_at + interval;
         }
     }
 
     pub fn sample_rate(&self) -> usize {
         self.sample_rate
+    }
+
+    /// End sample offset of the most recently observed non-quiet audio chunk.
+    pub fn sound_end(&self) -> usize {
+        self.sound_end
     }
 
     fn plan(&mut self, draft: bool) -> PreviewPass {
@@ -314,6 +431,8 @@ pub struct ActiveModelPreviewParams<'a> {
     pub model: Option<String>,
     pub language: Option<String>,
     pub keywords: Vec<String>,
+    pub cadence: PreviewCadence,
+    pub settled: Option<Arc<SettledPreviewStore>>,
     pub rx: Receiver<Vec<f32>>,
     pub run_id: u64,
     pub cancel_flag: Arc<AtomicBool>,
@@ -327,6 +446,8 @@ pub fn run_active_model_preview_worker(params: ActiveModelPreviewParams<'_>) {
         model,
         language,
         keywords,
+        cadence,
+        settled,
         rx,
         run_id,
         cancel_flag,
@@ -338,10 +459,12 @@ pub fn run_active_model_preview_worker(params: ActiveModelPreviewParams<'_>) {
     }
 
     let origin = Instant::now();
-    let mut planner = PreviewPlanner::new(PREVIEW_SAMPLE_RATE, SPEECH_VAD_THRESHOLD_RMS);
+    let mut planner =
+        PreviewPlanner::with_cadence(PREVIEW_SAMPLE_RATE, SPEECH_VAD_THRESHOLD_RMS, cadence);
     let mut chunks: VecDeque<Vec<f32>> = VecDeque::new();
     let mut base_chunk: usize = 0;
     let mut last_emitted = String::new();
+    let mut last_settled_sound_end: usize = 0;
 
     loop {
         if cancel_flag.load(Ordering::Acquire) {
@@ -364,6 +487,13 @@ pub fn run_active_model_preview_worker(params: ActiveModelPreviewParams<'_>) {
 
         if cancel_flag.load(Ordering::Acquire) {
             break;
+        }
+        // Invalidate any cached settled preview as soon as new non-quiet sound arrives or the
+        // sliding window moves past sample 0.
+        if planner.sound_end() > last_settled_sound_end || planner.anchor() > 0 {
+            if let Some(ref store) = settled {
+                store.clear();
+            }
         }
         // Always prune chunks older than the sliding anchor, even while waiting for speech or
         // model load, so unattended long recordings never grow preview RAM unboundedly.
@@ -410,6 +540,7 @@ pub fn run_active_model_preview_worker(params: ActiveModelPreviewParams<'_>) {
         }
 
         let pass_started = origin.elapsed().as_secs_f64();
+        let pass_sound_end = planner.sound_end();
         let req = LocalTranscriptionRequest {
             samples_16k: window_audio,
             model: model.clone(),
@@ -438,6 +569,14 @@ pub fn run_active_model_preview_worker(params: ActiveModelPreviewParams<'_>) {
         let display = if pass.draft {
             draft_display_text(trimmed, &last_emitted)
         } else {
+            if pass.start_chunk == 0 {
+                if let Some(ref store) = settled {
+                    if !trimmed.is_empty() {
+                        last_settled_sound_end = pass_sound_end;
+                        store.record_settled(total_samples, trimmed.to_owned());
+                    }
+                }
+            }
             trimmed.to_owned()
         };
         if !display.is_empty() && display != last_emitted && !cancel_flag.load(Ordering::Acquire) {
@@ -556,5 +695,56 @@ mod tests {
             draft_display_text("今日は良い天", "今日は良い天気"),
             "今日は良い天気"
         );
+    }
+
+    #[test]
+    fn fast_ane_cadence_fires_earlier_first_draft_and_tighter_interval() {
+        let mut planner = PreviewPlanner::with_cadence(16_000, 0.002, PreviewCadence::FAST_ANE);
+        // 0.6 s of speech (6 * 0.1 s) -> already triggers first draft under FAST_ANE (0.6 s)
+        for _ in 0..6 {
+            planner.observe(1_600, 0.05);
+        }
+        let first = planner
+            .next_pass(0.6)
+            .expect("FAST_ANE first draft at 0.6s");
+        assert!(first.draft);
+
+        // 0.05 s ANE pass -> next draft waits 0.35 s (instead of 0.7 s standard)
+        planner.completed(first, 0.6, 0.05);
+        planner.observe(1_600, 0.05);
+        assert_eq!(planner.next_pass(0.90), None);
+        let second = planner
+            .next_pass(0.96)
+            .expect("FAST_ANE second draft after 0.35s");
+        assert!(second.draft);
+    }
+
+    #[test]
+    fn settled_preview_store_reuses_exact_silent_tail_and_rejects_new_speech_or_drops() {
+        let store = SettledPreviewStore::default();
+        // 1.0 s speech + 0.4 s silence settled at 1.4 s (22,400 samples)
+        let mut audio = vec![0.08_f32; 16_000];
+        audio.extend(std::iter::repeat_n(0.0_f32, 6_400));
+        let settled_len = audio.len();
+        store.record_settled(settled_len, "Hallo Welt.".to_owned());
+
+        // Appending 0.3 s more silence keeps the trimmed audio identical -> reusable!
+        let mut extended_silent = audio.clone();
+        extended_silent.extend(std::iter::repeat_n(0.0_f32, 4_800));
+        assert_eq!(
+            store.take_reusable(&extended_silent).as_deref(),
+            Some("Hallo Welt.")
+        );
+
+        // Appending new speech after the pause changes trimmed audio -> must NOT reuse!
+        store.record_settled(settled_len, "Hallo Welt.".to_owned());
+        let mut with_more_speech = audio.clone();
+        with_more_speech.extend(std::iter::repeat_n(0.05_f32, 3_200));
+        assert_eq!(store.take_reusable(&with_more_speech), None);
+
+        // Once any chunk was dropped, settled reuse is permanently disabled for the run.
+        store.record_settled(settled_len, "Hallo Welt.".to_owned());
+        store.mark_chunk_dropped();
+        assert_eq!(store.take_reusable(&extended_silent), None);
     }
 }

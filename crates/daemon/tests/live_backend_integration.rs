@@ -1730,6 +1730,160 @@ async fn local_mode_streaming_preview_emits_interim_text_and_final_offline_trans
     }
 }
 
+struct SpeechThenSilenceSource {
+    sample_rate: u32,
+    chunk_len: usize,
+    speech_chunks_left: usize,
+    silence_chunks_left: usize,
+    last_rms: f32,
+}
+
+impl AudioSource for SpeechThenSilenceSource {
+    fn sample_rate(&self) -> u32 {
+        self.sample_rate
+    }
+
+    fn drain_into(&mut self, out: &mut Vec<f32>) -> usize {
+        if self.speech_chunks_left > 0 {
+            self.speech_chunks_left -= 1;
+            out.extend(std::iter::repeat_n(0.1_f32, self.chunk_len));
+            self.last_rms = 0.1;
+            self.chunk_len
+        } else if self.silence_chunks_left > 0 {
+            self.silence_chunks_left -= 1;
+            out.extend(std::iter::repeat_n(0.0_f32, self.chunk_len));
+            self.last_rms = 0.0;
+            self.chunk_len
+        } else {
+            0
+        }
+    }
+
+    fn latest_rms(&self) -> f32 {
+        self.last_rms
+    }
+
+    fn take_error(&self) -> Option<String> {
+        None
+    }
+}
+
+struct SpeechThenSilenceFactory {
+    speech_chunks: usize,
+    silence_chunks: usize,
+}
+
+impl AudioSourceFactory for SpeechThenSilenceFactory {
+    fn open(&self, _device_name: Option<&str>) -> Result<Box<dyn AudioSource>, AudioError> {
+        Ok(Box::new(SpeechThenSilenceSource {
+            sample_rate: 16_000,
+            chunk_len: 1_600,
+            speech_chunks_left: self.speech_chunks,
+            silence_chunks_left: self.silence_chunks,
+            last_rms: 0.0,
+        }))
+    }
+}
+
+struct CountingFastAneEngine {
+    transcribe_calls: Arc<AtomicUsize>,
+    transcript: String,
+}
+
+impl LocalTranscriber for CountingFastAneEngine {
+    fn transcribe(&self, request: LocalTranscriptionRequest) -> Result<String, DaemonStatusError> {
+        assert!(!request.samples_16k.is_empty());
+        self.transcribe_calls.fetch_add(1, Ordering::SeqCst);
+        Ok(self.transcript.clone())
+    }
+
+    fn prefers_fast_preview_cadence(&self, _model: Option<&str>) -> bool {
+        true
+    }
+}
+
+#[tokio::test]
+async fn active_model_settled_preview_is_reused_as_final_transcript_after_pause() {
+    let dir = TempDir::new("settled-preview-reuse");
+    let store = Arc::new(PreferencesStore::new(dir.path()));
+    let (pasted, clipboard) = RecordingClipboard::create();
+    let transcribe_calls = Arc::new(AtomicUsize::new(0));
+    let permissions = Arc::new(StaticPermissions {
+        mic: MicrophonePermissionStatus::Authorized,
+    });
+    let platform = DaemonPlatform {
+        permissions: Arc::clone(&permissions) as Arc<dyn PermissionsChecker>,
+        ..DaemonPlatform::noop(clipboard)
+    };
+    // 6 speech chunks (0.6 s >= 0.5 s min speech) + 5 silence chunks (0.5 s >= 0.35 s pause hold).
+    let backend = LiveDictationBackend::with_components(
+        dir.path(),
+        permissions,
+        Arc::new(SpeechThenSilenceFactory {
+            speech_chunks: 6,
+            silence_chunks: 5,
+        }),
+        Some(Arc::new(CountingFastAneEngine {
+            transcribe_calls: Arc::clone(&transcribe_calls),
+            transcript: "Hallo nach Pause.".to_owned(),
+        })),
+        ProviderEndpoints::default(),
+    )
+    .unwrap();
+    let runtime = DaemonRuntime::spawn(
+        store,
+        DaemonConfig {
+            mode: DaemonMode::Local,
+            local_preview: pulsescribe_daemon::LocalPreviewMode::ActiveModel,
+            ..DaemonConfig::default()
+        },
+        platform,
+        Arc::new(backend.clone()),
+        DaemonRuntimeOptions {
+            enable_ipc: false,
+            enable_reload_watcher: false,
+            ..DaemonRuntimeOptions::default()
+        },
+    )
+    .await;
+    let handle = runtime.handle();
+    let mut events = handle.subscribe();
+
+    handle.start_recording();
+    // Wait for the settled pass to reveal the full sentence (including final word + period).
+    let settled = next_matching_event(
+        &mut events,
+        |e| matches!(e, DaemonEvent::InterimText { text, .. } if text == "Hallo nach Pause."),
+    )
+    .await;
+    assert!(matches!(settled, DaemonEvent::InterimText { .. }));
+    let calls_before_stop = transcribe_calls.load(Ordering::SeqCst);
+    assert!(calls_before_stop >= 1);
+
+    // Stopping during the trailing silence must reuse the settled pass without calling `transcribe` again.
+    handle.stop_recording();
+    let delivered = next_matching_event(&mut events, |e| {
+        matches!(e, DaemonEvent::TranscriptDelivered { .. })
+    })
+    .await;
+    match delivered {
+        DaemonEvent::TranscriptDelivered { text, .. } => assert_eq!(text, "Hallo nach Pause."),
+        other => panic!("unexpected event: {other:?}"),
+    }
+    assert_eq!(
+        transcribe_calls.load(Ordering::SeqCst),
+        calls_before_stop,
+        "stopping after a settled pause must reuse the settled transcript without a second decode"
+    );
+    assert_eq!(
+        *pasted.lock().unwrap(),
+        vec!["Hallo nach Pause.".to_owned()]
+    );
+
+    runtime.shutdown().await;
+    backend.shutdown().await;
+}
+
 struct AutoDownloadLocalEngine {
     cache: ModelCache,
     downloader: ModelDownloader,
