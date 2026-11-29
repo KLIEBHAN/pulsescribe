@@ -15,8 +15,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use bytes::Bytes;
 use pulsescribe_audio::{
-    decode_file_to_mono_16k, encode_wav_i16_bytes, f32_to_pcm16_le_into, rms_f32, AudioError,
-    CaptureConfig, CaptureStream, MonoResampler, TARGET_CHANNELS, TARGET_SAMPLE_RATE,
+    decode_file_to_mono_16k_cancellable, encode_wav_i16_bytes, f32_to_pcm16_le_into, rms_f32,
+    AudioError, CaptureConfig, CaptureStream, MonoResampler, MAX_DECODED_AUDIO_SAMPLES_16K,
+    TARGET_CHANNELS, TARGET_SAMPLE_RATE,
 };
 use pulsescribe_core::env::parse_bool;
 use pulsescribe_core::{
@@ -140,8 +141,8 @@ pub fn effective_model_name(config: &DaemonConfig) -> String {
 
 /// Return `true` when `mode` natively accepts files with `ext` without WAV transcoding.
 ///
-/// Formats like `.opus`, `.caf`, `.aiff`, `.mkv`, or `.ogg` (for OpenAI/Groq) are decoded locally
-/// via `pulsescribe-audio` and uploaded as 16 kHz mono WAV so every provider handles them cleanly.
+/// Formats like `.opus`, `.caf`, `.aiff`, `.mkv`, or `.oga` are decoded locally via
+/// `pulsescribe-audio` and uploaded as 16 kHz mono WAV so every provider handles them cleanly.
 pub fn cloud_provider_accepts_extension_directly(mode: DaemonMode, ext: Option<&str>) -> bool {
     let Some(raw) = ext else {
         return false;
@@ -149,8 +150,11 @@ pub fn cloud_provider_accepts_extension_directly(mode: DaemonMode, ext: Option<&
     let lower = raw.trim().trim_start_matches('.').to_ascii_lowercase();
     match mode {
         DaemonMode::Local => false,
-        DaemonMode::OpenAi => matches!(lower.as_str(), "mp3" | "mp4" | "m4a" | "wav" | "webm"),
-        DaemonMode::Groq | DaemonMode::OpenAiCompatible => {
+        DaemonMode::OpenAi | DaemonMode::Groq => matches!(
+            lower.as_str(),
+            "mp3" | "mp4" | "m4a" | "wav" | "webm" | "flac" | "ogg"
+        ),
+        DaemonMode::OpenAiCompatible => {
             matches!(
                 lower.as_str(),
                 "mp3" | "mp4" | "m4a" | "wav" | "webm" | "flac"
@@ -1364,24 +1368,39 @@ impl LiveDictationBackend {
         let raw_transcript = match backend {
             BatchBackend::Local(local) => {
                 on_progress(FileTranscriptionProgress::Decoding);
+                let decode_cancel = Arc::new(AtomicBool::new(false));
+                let decode_cancel_worker = Arc::clone(&decode_cancel);
                 let decode_path = audio_path.to_path_buf();
-                let mut decode_handle =
-                    tokio::task::spawn_blocking(move || decode_file_to_mono_16k(&decode_path));
+                let mut decode_rx = spawn_tracked_blocking(&self.inner, move || {
+                    decode_file_to_mono_16k_cancellable(
+                        &decode_path,
+                        &decode_cancel_worker,
+                        MAX_DECODED_AUDIO_SAMPLES_16K,
+                    )
+                })?;
                 let decoded = tokio::select! {
                     biased;
                     _ = wait_either_cancelled(&mut cancelled_rx, &mut shutdown_rx) => {
+                        decode_cancel.store(true, Ordering::Release);
                         return Err(FileTranscriptionError::Cancelled);
                     }
-                    res = &mut decode_handle => res,
+                    res = &mut decode_rx => res,
                 };
-                let samples_16k = decoded
-                    .map_err(|err| {
-                        FileTranscriptionError::Failed(DaemonStatusError::new(
+                let samples_16k = match decoded {
+                    Ok(Ok(samples)) => samples,
+                    Ok(Err(AudioError::Cancelled)) => {
+                        return Err(FileTranscriptionError::Cancelled);
+                    }
+                    Ok(Err(err)) => {
+                        return Err(FileTranscriptionError::Failed(map_audio_error(&err)));
+                    }
+                    Err(_) => {
+                        return Err(FileTranscriptionError::Failed(DaemonStatusError::new(
                             DaemonErrorCode::Unknown,
-                            Some(format!("audio decode task panicked: {err}")),
-                        ))
-                    })?
-                    .map_err(|err| FileTranscriptionError::Failed(map_audio_error(&err)))?;
+                            Some("audio decode task terminated unexpectedly".to_owned()),
+                        )));
+                    }
+                };
 
                 let cancel_flag = Arc::new(AtomicBool::new(false));
                 if let Some((cache, downloader)) = local.auto_downloader() {
@@ -1456,6 +1475,10 @@ impl LiveDictationBackend {
                     }
                 }
 
+                if check_cancelled(&cancelled_rx, &shutdown_rx) {
+                    return Err(FileTranscriptionError::Cancelled);
+                }
+
                 on_progress(FileTranscriptionProgress::Transcribing);
                 let request = LocalTranscriptionRequest {
                     samples_16k,
@@ -1464,29 +1487,23 @@ impl LiveDictationBackend {
                     keywords: keywords.clone(),
                     cancel_flag: Arc::clone(&cancel_flag),
                 };
-                let mut local_handle =
-                    tokio::task::spawn_blocking(move || local.transcribe(request));
+                let mut local_rx =
+                    spawn_tracked_blocking(&self.inner, move || local.transcribe(request))?;
                 let res = tokio::select! {
                     biased;
                     _ = wait_either_cancelled(&mut cancelled_rx, &mut shutdown_rx) => {
                         cancel_flag.store(true, Ordering::Release);
-                        let tracker = tokio::spawn(async move {
-                            let _ = local_handle.await;
-                        });
-                        let mut reg = self.inner.registry.lock().unwrap_or_else(|e| e.into_inner());
-                        reg.detached_blocking.retain(|h| !h.is_finished());
-                        reg.detached_blocking.push(tracker);
                         return Err(FileTranscriptionError::Cancelled);
                     }
-                    res = &mut local_handle => res,
+                    res = &mut local_rx => res,
                 };
                 match res {
                     Ok(Ok(text)) => text,
                     Ok(Err(err)) => return Err(FileTranscriptionError::Failed(err)),
-                    Err(join_err) => {
+                    Err(_) => {
                         return Err(FileTranscriptionError::Failed(DaemonStatusError::new(
                             DaemonErrorCode::Unknown,
-                            Some(format!("local transcription task panicked: {join_err}")),
+                            Some("local transcription task terminated unexpectedly".to_owned()),
                         )));
                     }
                 }
@@ -1497,26 +1514,43 @@ impl LiveDictationBackend {
                     None
                 } else {
                     on_progress(FileTranscriptionProgress::Decoding);
+                    let transcode_cancel = Arc::new(AtomicBool::new(false));
+                    let transcode_cancel_worker = Arc::clone(&transcode_cancel);
                     let decode_path = audio_path.to_path_buf();
-                    let mut transcode_handle = tokio::task::spawn_blocking(move || {
-                        let samples_16k = decode_file_to_mono_16k(&decode_path)?;
+                    let mut transcode_rx = spawn_tracked_blocking(&self.inner, move || {
+                        let samples_16k = decode_file_to_mono_16k_cancellable(
+                            &decode_path,
+                            &transcode_cancel_worker,
+                            MAX_DECODED_AUDIO_SAMPLES_16K,
+                        )?;
+                        if transcode_cancel_worker.load(Ordering::Acquire) {
+                            return Err(AudioError::Cancelled);
+                        }
                         write_private_temp_wav(&samples_16k)
-                    });
+                    })?;
                     let res = tokio::select! {
                         biased;
                         _ = wait_either_cancelled(&mut cancelled_rx, &mut shutdown_rx) => {
+                            transcode_cancel.store(true, Ordering::Release);
                             return Err(FileTranscriptionError::Cancelled);
                         }
-                        res = &mut transcode_handle => res,
+                        res = &mut transcode_rx => res,
                     };
-                    let guard = res
-                        .map_err(|err| {
-                            FileTranscriptionError::Failed(DaemonStatusError::new(
+                    let guard = match res {
+                        Ok(Ok(guard)) => guard,
+                        Ok(Err(AudioError::Cancelled)) => {
+                            return Err(FileTranscriptionError::Cancelled);
+                        }
+                        Ok(Err(err)) => {
+                            return Err(FileTranscriptionError::Failed(map_audio_error(&err)));
+                        }
+                        Err(_) => {
+                            return Err(FileTranscriptionError::Failed(DaemonStatusError::new(
                                 DaemonErrorCode::Unknown,
-                                Some(format!("audio transcode task panicked: {err}")),
-                            ))
-                        })?
-                        .map_err(|err| FileTranscriptionError::Failed(map_audio_error(&err)))?;
+                                Some("audio transcode task terminated unexpectedly".to_owned()),
+                            )));
+                        }
+                    };
                     Some(guard)
                 };
 
@@ -1571,10 +1605,13 @@ impl LiveDictationBackend {
         let corrected = apply_vocabulary_corrections(&raw_transcript, &keywords);
         let (final_text, refined) = if config.refine && !corrected.trim().is_empty() {
             on_progress(FileTranscriptionProgress::Refining);
+            if check_cancelled(&cancelled_rx, &shutdown_rx) {
+                return Err(FileTranscriptionError::Cancelled);
+            }
             let mut refine_cancel_rx = cancelled_rx.clone();
             let refined_opt = tokio::select! {
                 biased;
-                _ = wait_cancelled(&mut shutdown_rx) => None,
+                _ = wait_either_cancelled(&mut cancelled_rx, &mut shutdown_rx) => None,
                 res = refine_transcript(&self.inner, config, &corrected, None, &mut refine_cancel_rx) => res,
             };
             match refined_opt {
@@ -1584,6 +1621,10 @@ impl LiveDictationBackend {
         } else {
             (corrected, false)
         };
+
+        if check_cancelled(&cancelled_rx, &shutdown_rx) {
+            return Err(FileTranscriptionError::Cancelled);
+        }
 
         Ok(FileTranscriptionResult {
             text: final_text,
@@ -3727,6 +3768,31 @@ async fn wait_cancelled(cancelled_rx: &mut watch::Receiver<bool>) {
     std::future::pending::<()>().await;
 }
 
+/// Spawn a blocking task and register its teardown handle in `state.registry.detached_blocking`
+/// *before* releasing the lock so [`LiveDictationBackend::shutdown`] reliably awaits it.
+fn spawn_tracked_blocking<T, F>(
+    state: &LiveBackendState,
+    work: F,
+) -> Result<oneshot::Receiver<T>, FileTranscriptionError>
+where
+    T: Send + 'static,
+    F: FnOnce() -> T + Send + 'static,
+{
+    let mut reg = state.registry.lock().unwrap_or_else(|e| e.into_inner());
+    if reg.shutting_down {
+        return Err(FileTranscriptionError::Cancelled);
+    }
+    let (tx, rx) = oneshot::channel();
+    let tracker = tokio::spawn(async move {
+        if let Ok(value) = tokio::task::spawn_blocking(work).await {
+            let _ = tx.send(value);
+        }
+    });
+    reg.detached_blocking.retain(|h| !h.is_finished());
+    reg.detached_blocking.push(tracker);
+    Ok(rx)
+}
+
 async fn wait_either_cancelled(
     cancelled_rx: &mut watch::Receiver<bool>,
     shutdown_rx: &mut watch::Receiver<bool>,
@@ -3869,11 +3935,11 @@ mod tests {
             DaemonMode::OpenAi,
             Some("opus")
         ));
-        assert!(!cloud_provider_accepts_extension_directly(
+        assert!(cloud_provider_accepts_extension_directly(
             DaemonMode::OpenAi,
             Some("ogg")
         ));
-        assert!(!cloud_provider_accepts_extension_directly(
+        assert!(cloud_provider_accepts_extension_directly(
             DaemonMode::OpenAi,
             Some("flac")
         ));
@@ -3884,6 +3950,10 @@ mod tests {
         assert!(cloud_provider_accepts_extension_directly(
             DaemonMode::Groq,
             Some("flac")
+        ));
+        assert!(cloud_provider_accepts_extension_directly(
+            DaemonMode::Groq,
+            Some("ogg")
         ));
         assert!(!cloud_provider_accepts_extension_directly(
             DaemonMode::Groq,
@@ -4054,6 +4124,27 @@ mod tests {
                 FileTranscriptionProgress::Transcribing
             ]
         );
+
+        // Verify cancellation triggered during `on_progress(Refining)` returns `Cancelled`
+        // even when refinement provider setup fails (missing API key).
+        let (refine_cancel_tx, refine_cancel_rx) = watch::channel(false);
+        let refine_config = DaemonConfig {
+            mode: DaemonMode::Local,
+            model: Some("parakeet-ultra".to_owned()),
+            refine: true,
+            ..DaemonConfig::default()
+        };
+        let cancelled_on_refine = backend
+            .transcribe_audio_file(&opus_path, &refine_config, refine_cancel_rx, move |p| {
+                if matches!(p, FileTranscriptionProgress::Refining) {
+                    let _ = refine_cancel_tx.send(true);
+                }
+            })
+            .await;
+        assert!(matches!(
+            cancelled_on_refine,
+            Err(FileTranscriptionError::Cancelled)
+        ));
 
         let _ = fs::remove_dir_all(&tmp);
     }
