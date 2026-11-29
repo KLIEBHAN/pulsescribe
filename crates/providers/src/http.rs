@@ -1,7 +1,9 @@
 //! Shared HTTP transport, URL construction, multipart file streaming, and bounded response helpers.
 
+use std::collections::HashSet;
 use std::path::Path;
 
+use pulsescribe_core::vocabulary::LOCAL_KEYWORD_LIMIT;
 use reqwest::header::{AUTHORIZATION, CONTENT_TYPE};
 use reqwest::multipart::{Form, Part};
 use reqwest::{Body, Client, Response};
@@ -17,6 +19,85 @@ pub(crate) const MAX_ERROR_BODY_BYTES: usize = 16 * 1024;
 pub(crate) const MAX_RESPONSE_BODY_BYTES: usize = 16 * 1024 * 1024;
 /// Stream chunk size for disk-to-HTTP uploads without buffering whole audio files in RAM.
 pub(crate) const UPLOAD_STREAM_CHUNK_BYTES: usize = 64 * 1024;
+/// Maximum UTF-8 byte length for Whisper `prompt` fields (OpenAI `whisper-1` and Groq Whisper).
+///
+/// Whisper uses a byte-level BPE tokenizer where every UTF-8 byte maps to at most one token, so
+/// capping the complete prompt at `224` UTF-8 bytes provably guarantees at most `224` tokens for
+/// any Unicode script (including CJK terms and densely tokenized acronyms) without shipping a BPE
+/// vocabulary table.
+pub(crate) const WHISPER_PROMPT_MAX_UTF8_BYTES: usize = 224;
+
+/// Length budget applied when formatting a comma-separated vocabulary prompt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PromptBudget {
+    /// Bound by Unicode scalar count (matches Python `len()` / server character limits).
+    Chars(usize),
+    /// Bound by UTF-8 byte count (provably bounds byte-level BPE token count).
+    Utf8Bytes(usize),
+}
+
+impl PromptBudget {
+    fn measure(self, text: &str) -> usize {
+        match self {
+            Self::Chars(_) => text.chars().count(),
+            Self::Utf8Bytes(_) => text.len(),
+        }
+    }
+
+    fn limit(self) -> usize {
+        match self {
+            Self::Chars(max) | Self::Utf8Bytes(max) => max,
+        }
+    }
+}
+
+/// Format custom vocabulary keywords as a comma-separated OpenAI-style `prompt` string bounded
+/// by `LOCAL_KEYWORD_LIMIT` (`50`) and `budget`.
+///
+/// Strips interior NUL bytes, collapses control/whitespace sequences, deduplicates
+/// case-insensitively while preserving order, and skips oversized individual entries without
+/// dropping later terms that fit. Returns `None` when no usable terms remain.
+pub(crate) fn format_vocabulary_prompt_with_budget(
+    keywords: &[String],
+    budget: PromptBudget,
+) -> Option<String> {
+    let mut seen = HashSet::with_capacity(keywords.len().min(LOCAL_KEYWORD_LIMIT));
+    let mut terms = Vec::with_capacity(keywords.len().min(LOCAL_KEYWORD_LIMIT));
+    let mut total = 0usize;
+
+    for raw in keywords {
+        let cleaned: String = raw
+            .chars()
+            .filter(|&ch| ch != '\0')
+            .map(|ch| if ch.is_control() { ' ' } else { ch })
+            .collect();
+        let normalized = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
+        if normalized.is_empty() {
+            continue;
+        }
+        let lowered = normalized.to_lowercase();
+        if seen.contains(&lowered) {
+            continue;
+        }
+        let term_len = budget.measure(&normalized);
+        let sep_len = if terms.is_empty() { 0 } else { 2 }; // ", " is 2 chars and 2 UTF-8 bytes
+        if total.saturating_add(sep_len).saturating_add(term_len) > budget.limit() {
+            continue;
+        }
+        seen.insert(lowered);
+        terms.push(normalized);
+        total += sep_len + term_len;
+        if terms.len() >= LOCAL_KEYWORD_LIMIT {
+            break;
+        }
+    }
+
+    if terms.is_empty() {
+        None
+    } else {
+        Some(terms.join(", "))
+    }
+}
 
 /// Read a trimmed, non-empty environment variable value.
 pub(crate) fn read_env_non_empty(var: &str) -> Option<String> {

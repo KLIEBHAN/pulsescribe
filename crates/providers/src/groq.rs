@@ -8,8 +8,9 @@ use std::fmt;
 use reqwest::Client;
 
 use crate::http::{
-    extract_json_or_text_transcript, join_base_url, post_multipart_transcription,
-    read_env_non_empty, validate_header_secret, MultipartTranscriptionParams,
+    extract_json_or_text_transcript, format_vocabulary_prompt_with_budget, join_base_url,
+    post_multipart_transcription, read_env_non_empty, validate_header_secret,
+    MultipartTranscriptionParams, PromptBudget, WHISPER_PROMPT_MAX_UTF8_BYTES,
 };
 use crate::{
     normalize_auto_language, ProviderError, TranscriptionRequest, DEFAULT_GROQ_MODEL,
@@ -17,6 +18,8 @@ use crate::{
 };
 
 pub const GROQ_API_KEY_ENV_VAR: &str = "GROQ_API_KEY";
+/// Maximum UTF-8 byte length for Groq Whisper `prompt` (provably <= 224 byte-level BPE tokens).
+pub const GROQ_PROMPT_MAX_BYTES: usize = WHISPER_PROMPT_MAX_UTF8_BYTES;
 
 /// Groq `/openai/v1/audio/transcriptions` provider.
 #[derive(Clone)]
@@ -93,12 +96,17 @@ impl GroqProvider {
             .filter(|s| !s.is_empty())
             .unwrap_or(DEFAULT_GROQ_MODEL);
         let language = normalize_auto_language(request.language.as_deref());
+        let prompt = format_vocabulary_prompt_with_budget(
+            &request.keywords,
+            PromptBudget::Utf8Bytes(GROQ_PROMPT_MAX_BYTES),
+        );
         let url = join_base_url(&self.base_url, &["audio", "transcriptions"])?;
 
         tracing::info!(
             provider = Self::NAME,
             model,
             language = language.as_deref().unwrap_or("auto"),
+            has_prompt = prompt.is_some(),
             "starting cloud transcription"
         );
 
@@ -113,7 +121,7 @@ impl GroqProvider {
                 language: language.as_deref(),
                 response_format: "text",
                 temperature: Some("0.0"),
-                prompt: None,
+                prompt: prompt.as_deref(),
             },
         )
         .await?;

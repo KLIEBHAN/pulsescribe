@@ -7,9 +7,11 @@ use std::fmt;
 use reqwest::Client;
 
 use crate::http::{
-    join_base_url, parse_json_text_field, post_multipart_transcription, read_env_non_empty,
-    validate_header_secret, MultipartTranscriptionParams,
+    format_vocabulary_prompt_with_budget, join_base_url, parse_json_text_field,
+    post_multipart_transcription, read_env_non_empty, validate_header_secret,
+    MultipartTranscriptionParams, PromptBudget, WHISPER_PROMPT_MAX_UTF8_BYTES,
 };
+use crate::openai_compatible::MAX_PROMPT_CHARS;
 use crate::{
     normalize_auto_language, ProviderError, ResponseFormat, TranscriptionRequest,
     DEFAULT_OPENAI_MODEL, OPENAI_API_BASE_URL,
@@ -18,6 +20,26 @@ use crate::{
 pub const OPENAI_API_KEY_ENV_VAR: &str = "OPENAI_API_KEY";
 
 const JSON_ONLY_MODEL_PREFIXES: &[&str] = &["gpt-4o-transcribe", "gpt-4o-mini-transcribe"];
+const UNSUPPORTED_PROMPT_MODEL_PREFIXES: &[&str] = &["gpt-4o-transcribe-diarize"];
+
+/// Returns `true` when the OpenAI transcription model accepts the `prompt` field.
+///
+/// `gpt-4o-transcribe-diarize` does not support `prompt`; `gpt-4o-transcribe`,
+/// `gpt-4o-mini-transcribe`, `whisper-1`, and `gpt-transcribe` all accept it.
+pub fn supports_prompt(model: &str) -> bool {
+    let normalized = model.trim().to_ascii_lowercase();
+    !UNSUPPORTED_PROMPT_MODEL_PREFIXES
+        .iter()
+        .any(|prefix| normalized.starts_with(prefix))
+}
+
+fn prompt_budget_for_model(model: &str) -> PromptBudget {
+    if model.trim().to_ascii_lowercase().starts_with("whisper") {
+        PromptBudget::Utf8Bytes(WHISPER_PROMPT_MAX_UTF8_BYTES)
+    } else {
+        PromptBudget::Chars(MAX_PROMPT_CHARS)
+    }
+}
 
 /// Returns `true` for OpenAI transcription models that only accept `response_format=json`.
 pub fn uses_json_only_response_format(model: &str) -> bool {
@@ -123,6 +145,14 @@ impl OpenAiProvider {
             .unwrap_or(DEFAULT_OPENAI_MODEL);
         let language = normalize_auto_language(request.language.as_deref());
         let api_format = resolve_api_response_format(model, request.response_format)?;
+        let prompt = supports_prompt(model)
+            .then(|| {
+                format_vocabulary_prompt_with_budget(
+                    &request.keywords,
+                    prompt_budget_for_model(model),
+                )
+            })
+            .flatten();
         let url = join_base_url(&self.base_url, &["audio", "transcriptions"])?;
 
         tracing::info!(
@@ -130,6 +160,7 @@ impl OpenAiProvider {
             model,
             language = language.as_deref().unwrap_or("auto"),
             format = request.response_format.as_str(),
+            has_prompt = prompt.is_some(),
             "starting cloud transcription"
         );
 
@@ -144,7 +175,7 @@ impl OpenAiProvider {
                 language: language.as_deref(),
                 response_format: api_format,
                 temperature: None,
-                prompt: None,
+                prompt: prompt.as_deref(),
             },
         )
         .await?;
@@ -220,6 +251,29 @@ mod tests {
         assert_eq!(
             resolve_api_response_format("whisper-1", ResponseFormat::Vtt).unwrap(),
             "vtt"
+        );
+    }
+
+    #[test]
+    fn prompt_support_and_budget_respect_model_limits() {
+        assert!(supports_prompt("gpt-4o-transcribe"));
+        assert!(supports_prompt("gpt-4o-mini-transcribe"));
+        assert!(supports_prompt("whisper-1"));
+        assert!(supports_prompt("gpt-transcribe"));
+        assert!(!supports_prompt("gpt-4o-transcribe-diarize"));
+        assert!(!supports_prompt(" GPT-4O-TRANSCRIBE-DIARIZE-2025 "));
+
+        assert_eq!(
+            prompt_budget_for_model("whisper-1"),
+            PromptBudget::Utf8Bytes(WHISPER_PROMPT_MAX_UTF8_BYTES)
+        );
+        assert_eq!(
+            prompt_budget_for_model("WHISPER-1"),
+            PromptBudget::Utf8Bytes(WHISPER_PROMPT_MAX_UTF8_BYTES)
+        );
+        assert_eq!(
+            prompt_budget_for_model("gpt-4o-transcribe"),
+            PromptBudget::Chars(MAX_PROMPT_CHARS)
         );
     }
 }
