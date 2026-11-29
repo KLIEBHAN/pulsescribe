@@ -244,7 +244,7 @@ function createPreviewStore() {
     switch (cmd) {
       case "get_app_state":
         return {
-          version: "2.4.2",
+          version: "2.4.3",
           platform: "macos",
           paste_shortcut: "⌘V",
           config_dir: "~/.pulsescribe",
@@ -487,7 +487,7 @@ function createPreviewStore() {
           path: "~/.pulsescribe/diagnostics-preview.json",
           preview: JSON.stringify(
             {
-              version: "2.4.2",
+              version: "2.4.3",
               os: "macos",
               mode: settings.mode,
               permissions,
@@ -499,7 +499,7 @@ function createPreviewStore() {
         };
       case "get_update_state":
         return {
-          current_version: "2.4.2",
+          current_version: "2.4.3",
           status: "idle",
           latest_version: null,
           release_url: null,
@@ -515,9 +515,9 @@ function createPreviewStore() {
         };
       case "check_for_updates":
         return {
-          current_version: "2.4.2",
+          current_version: "2.4.3",
           status: "idle",
-          latest_version: "2.4.2",
+          latest_version: "2.4.3",
           release_url: "https://github.com/KLIEBHAN/pulsescribe/releases",
           release_notes: null,
           asset_name: null,
@@ -531,7 +531,7 @@ function createPreviewStore() {
         };
       case "download_update":
         return {
-          current_version: "2.4.2",
+          current_version: "2.4.3",
           status: "ready",
           latest_version: "2.5.0",
           release_url: "https://github.com/KLIEBHAN/pulsescribe/releases/tag/v2.5.0",
@@ -547,7 +547,7 @@ function createPreviewStore() {
         };
       case "install_update":
         return {
-          current_version: "2.4.2",
+          current_version: "2.4.3",
           status: "ready",
           latest_version: "2.5.0",
           release_url: "https://github.com/KLIEBHAN/pulsescribe/releases/tag/v2.5.0",
@@ -563,6 +563,23 @@ function createPreviewStore() {
         };
       case "get_changelog":
         return [
+          {
+            version: "2.4.3",
+            date: "2026-11-29",
+            summary: "In-app release changelog in Settings & custom vocabulary prompts for OpenAI and Groq",
+            changes: [
+              {
+                title: "Offline release changelog in Settings",
+                body: "Settings now includes a **Changelog** section displaying the last 15 releases with version, date, and changes sourced directly from bundled release notes.",
+              },
+              {
+                title: "Custom vocabulary prompt biasing for OpenAI and Groq",
+                body: "OpenAI and Groq transcription requests now forward configured `~/.pulsescribe/vocabulary.json` keywords via the `prompt` field.",
+              },
+            ],
+            note: null,
+            release_url: "https://github.com/KLIEBHAN/pulsescribe/releases/tag/v2.4.3",
+          },
           {
             version: "2.4.2",
             date: "2026-11-29",
