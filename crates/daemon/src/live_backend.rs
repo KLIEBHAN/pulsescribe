@@ -4440,6 +4440,49 @@ mod tests {
         let _ = fs::remove_dir_all(&tmp);
     }
 
+    fn extract_multipart_file_part<'a>(headers: &str, body: &'a [u8]) -> &'a [u8] {
+        let boundary = headers
+            .split("\r\n")
+            .skip(1)
+            .find_map(|line| {
+                let (k, v) = line.split_once(':')?;
+                if !k.eq_ignore_ascii_case("content-type") {
+                    return None;
+                }
+                v.split(';').find_map(|param| {
+                    let (pk, pv) = param.trim().split_once('=')?;
+                    pk.eq_ignore_ascii_case("boundary")
+                        .then(|| pv.trim().trim_matches('"').to_owned())
+                })
+            })
+            .expect("multipart Content-Type must specify boundary");
+        let delimiter = format!("--{boundary}");
+        let delim = delimiter.as_bytes();
+        let mut pos = 0_usize;
+        while let Some(rel) = body[pos..].windows(delim.len()).position(|w| w == delim) {
+            let mut part_start = pos + rel + delim.len();
+            if body[part_start..].starts_with(b"--") {
+                break;
+            }
+            if body[part_start..].starts_with(b"\r\n") {
+                part_start += 2;
+            }
+            let next_rel = body[part_start..]
+                .windows(delim.len())
+                .position(|w| w == delim)
+                .expect("multipart part must end with next boundary");
+            let part = &body[part_start..part_start + next_rel];
+            let part = part.strip_suffix(b"\r\n").unwrap_or(part);
+            if let Some(hdr_end) = part.windows(4).position(|w| w == b"\r\n\r\n") {
+                if String::from_utf8_lossy(&part[..hdr_end]).contains("name=\"file\"") {
+                    return &part[hdr_end + 4..];
+                }
+            }
+            pos = part_start + next_rel;
+        }
+        panic!("multipart body missing file part");
+    }
+
     #[tokio::test]
     async fn transcribe_audio_file_openai_compatible_transcodes_opus_retries_503_and_passes_large_wav(
     ) {
@@ -4447,8 +4490,8 @@ mod tests {
 
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        let captured_bodies = Arc::new(Mutex::new(Vec::<Vec<u8>>::new()));
-        let bodies_task = Arc::clone(&captured_bodies);
+        let captured_requests = Arc::new(Mutex::new(Vec::<(String, Vec<u8>)>::new()));
+        let requests_task = Arc::clone(&captured_requests);
 
         // Expect 3 requests total:
         // 1. Opus->WAV upload -> HTTP 503 (busy)
@@ -4462,8 +4505,8 @@ mod tests {
             ];
             for (status, reply) in responses {
                 let (mut stream, _) = listener.accept().await.unwrap();
-                let (_headers, body) = read_complete_http_request(&mut stream).await;
-                bodies_task.lock().unwrap().push(body);
+                let req = read_complete_http_request(&mut stream).await;
+                requests_task.lock().unwrap().push(req);
                 write_http_json_response(&mut stream, status, reply).await;
             }
         });
@@ -4480,13 +4523,15 @@ mod tests {
         let opus_path = tmp.join("memo.opus");
         fs::write(&opus_path, build_minimal_ogg_opus_bytes()).unwrap();
 
-        // Build a 5 s 16 kHz mono WAV (~160 KB, spanning >2 streaming upload chunks) to ensure
-        // multi-packet uploads drain completely without Winsock early-close resets.
+        // Build a non-constant 5 s 16 kHz mono WAV (~160 KB, spanning >2 streaming upload chunks)
+        // to verify multi-packet uploads drain completely without truncation or Winsock resets.
         let large_wav_path = tmp.join("long.wav");
-        let samples = vec![0.0_f32; 16_000 * 5];
+        let samples: Vec<f32> = (0..16_000 * 5)
+            .map(|i| ((i % 97) as f32 / 97.0) - 0.5)
+            .collect();
         pulsescribe_audio::write_wav_i16(&large_wav_path, &samples, 16_000, 1).unwrap();
-        let large_wav_len = fs::metadata(&large_wav_path).unwrap().len() as usize;
-        assert!(large_wav_len > 150_000);
+        let large_wav_bytes = fs::read(&large_wav_path).unwrap();
+        assert!(large_wav_bytes.len() > 150_000);
 
         let backend = LiveDictationBackend::with_components(
             &tmp,
@@ -4547,26 +4592,26 @@ mod tests {
             vec![FileTranscriptionProgress::Transcribing]
         );
 
-        let bodies = captured_bodies.lock().unwrap();
-        assert_eq!(bodies.len(), 3);
+        let requests = captured_requests.lock().unwrap();
+        assert_eq!(requests.len(), 3);
+        let attempt0_wav = extract_multipart_file_part(&requests[0].0, &requests[0].1);
+        let attempt1_wav = extract_multipart_file_part(&requests[1].0, &requests[1].1);
         assert_eq!(
-            bodies[0].len(),
-            bodies[1].len(),
-            "HTTP 503 retry must upload identical full WAV payload"
+            attempt0_wav, attempt1_wav,
+            "HTTP 503 retry must upload byte-identical WAV payload"
         );
-        for attempt_body in &bodies[..2] {
+        assert!(attempt0_wav.starts_with(b"RIFF") && &attempt0_wav[8..12] == b"WAVE");
+        for (_, attempt_body) in &requests[..2] {
             let text = String::from_utf8_lossy(attempt_body);
             assert!(text.contains(".wav\"") && text.contains("audio/wav"));
-            assert!(attempt_body.windows(4).any(|w| w == b"RIFF"));
-            assert!(attempt_body.windows(4).any(|w| w == b"WAVE"));
         }
-        assert!(
-            bodies[2].len() > large_wav_len,
-            "expected complete >{} B WAV multipart upload, got {} B",
-            large_wav_len,
-            bodies[2].len()
+        let direct_wav = extract_multipart_file_part(&requests[2].0, &requests[2].1);
+        assert_eq!(
+            direct_wav,
+            large_wav_bytes.as_slice(),
+            "direct WAV upload must match source file byte-for-byte"
         );
-        assert!(String::from_utf8_lossy(&bodies[2]).contains("filename=\"long.wav\""));
+        assert!(String::from_utf8_lossy(&requests[2].1).contains("filename=\"long.wav\""));
 
         let _ = fs::remove_dir_all(&tmp);
     }
