@@ -1673,6 +1673,7 @@ pub async fn transcribe_audio_file(
         Ok(result) => {
             let trimmed_text = result.text.trim();
             if !trimmed_text.is_empty() {
+                state.daemon.record_last_transcript(result.text.clone());
                 state.update_status(|s| s.last_transcript = Some(result.text.clone()));
                 let history = Arc::clone(&state.history);
                 let text = result.text.clone();

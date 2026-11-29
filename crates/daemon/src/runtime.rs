@@ -147,6 +147,7 @@ enum RuntimeCommand {
     SetLoading(Option<String>),
     FinishLoading,
     ReloadConfig,
+    RecordLastTranscript(String),
     CopyLastTranscript(oneshot::Sender<&'static str>),
     IpcCommand {
         cmd_id: String,
@@ -234,6 +235,14 @@ impl DaemonHandle {
 
     pub fn reload_config(&self) {
         let _ = self.cmd_tx.send(RuntimeCommand::ReloadConfig);
+    }
+
+    /// Store a transcript produced outside live dictation (e.g., audio-file transcription)
+    /// so [`Self::copy_last_transcript`] can recover it without modifying the clipboard now.
+    pub fn record_last_transcript(&self, text: impl Into<String>) {
+        let _ = self
+            .cmd_tx
+            .send(RuntimeCommand::RecordLastTranscript(text.into()));
     }
 
     pub async fn copy_last_transcript(&self) -> Option<&'static str> {
@@ -566,6 +575,11 @@ impl DaemonActor {
             RuntimeCommand::SetLoading(detail) => self.state_machine.on_loading_started(detail),
             RuntimeCommand::FinishLoading => self.state_machine.on_loading_finished(),
             RuntimeCommand::ReloadConfig => self.state_machine.on_config_reload_requested(),
+            RuntimeCommand::RecordLastTranscript(text) => {
+                let mut d = self.delivery.lock().unwrap_or_else(|e| e.into_inner());
+                d.record_last(text);
+                Vec::new()
+            }
             RuntimeCommand::CopyLastTranscript(reply_tx) => {
                 let delivery = Arc::clone(&self.delivery);
                 let clipboard = Arc::clone(&self.platform.clipboard);

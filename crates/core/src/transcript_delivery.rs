@@ -125,6 +125,15 @@ impl TranscriptDelivery {
         &self.text
     }
 
+    /// Record a transcript produced outside live dictation (e.g., audio-file transcription)
+    /// so "Copy Last Transcript" recovers it without triggering clipboard or auto-paste.
+    pub fn record_last(&mut self, text: impl Into<String>) {
+        let candidate = text.into();
+        if !candidate.trim().is_empty() {
+            self.text = candidate;
+        }
+    }
+
     /// Store `text` and attempt auto-paste (with clipboard fallback) or copy-only delivery.
     pub fn deliver<B: TranscriptClipboardBackend>(
         &mut self,
