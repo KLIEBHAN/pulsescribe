@@ -561,6 +561,77 @@ function createPreviewStore() {
           error: null,
           error_context: null,
         };
+      case "get_changelog":
+        return [
+          {
+            version: "2.4.2",
+            date: "2026-11-29",
+            summary: "Snappier ANE live preview, zero-decode pause stop, OpenAI-compatible vocabulary & Settings layout fix",
+            changes: [
+              {
+                title: "Snappier Apple Neural Engine live preview & instant delivery after pauses",
+                body: "CoreML/ANE Parakeet models (`parakeet-ultra`, `parakeet-v3`) now refresh active-model live previews faster (`0.6 s` initial wait, `0.35 s` draft cadence). Stopping a dictation after a brief speech pause reuses the already settled preview transcript directly without running a duplicate decode.",
+              },
+              {
+                title: "Custom vocabulary biasing for OpenAI-compatible servers",
+                body: "Self-hosted OpenAI-compatible endpoints now receive your configured `~/.pulsescribe/vocabulary.json` keywords via the OpenAI `prompt` field.",
+              },
+              {
+                title: "Cleaner Settings row layout",
+                body: "Long model dropdown labels now truncate gracefully with a hover tooltip instead of squeezing row descriptions.",
+              },
+            ],
+            note: null,
+            release_url: "https://github.com/KLIEBHAN/pulsescribe/releases/tag/v2.4.2",
+          },
+          {
+            version: "2.4.1",
+            date: "2026-11-29",
+            summary: "Active-model local live preview, OpenAI-compatible model picker & CoreML mid-decode cancel",
+            changes: [
+              {
+                title: "Local live preview with the active model (no Nemotron required)",
+                body: "Local mode now defaults to live preview using your active local model with zero extra RAM.",
+              },
+              {
+                title: "Server model discovery for OpenAI-compatible endpoints",
+                body: "Choosing **OpenAI-Compatible Endpoint** loads models from `GET /models` automatically into a dropdown picker.",
+              },
+              {
+                title: "Prompt mid-decode cancellation on Apple Silicon CoreML/ANE",
+                body: "Cancelling a long dictation interrupts FluidAudio CoreML/ANE decoding within ~60 ms.",
+              },
+            ],
+            note: null,
+            release_url: "https://github.com/KLIEBHAN/pulsescribe/releases/tag/v2.4.1",
+          },
+          {
+            version: "2.4.0",
+            date: "2026-11-28",
+            summary: "Native Apple Neural Engine (CoreML) acceleration for Parakeet",
+            changes: [
+              {
+                title: "3–4× faster Parakeet Ultra & v3 on Apple Silicon (ANE)",
+                body: "Full macOS builds now run `parakeet-ultra` and `parakeet-v3` directly on the **Apple Neural Engine**, cutting latency to **28–81 ms**.",
+              },
+            ],
+            note: null,
+            release_url: "https://github.com/KLIEBHAN/pulsescribe/releases/tag/v2.4.0",
+          },
+          {
+            version: "2.2.0",
+            date: "2026-11-23",
+            summary: "Automatic in-app updates for macOS and Windows",
+            changes: [
+              {
+                title: "Automatic background update checks & verified downloads",
+                body: "Installed builds check GitHub Releases automatically and verify SHA-256 checksums before preparing updates.",
+              },
+            ],
+            note: "**Upgrading from v2.1.0:** Install `v2.2.0` once manually; future releases update automatically in-app.",
+            release_url: "https://github.com/KLIEBHAN/pulsescribe/releases/tag/v2.2.0",
+          },
+        ];
       default:
         throw new Error(`Unhandled preview command: ${cmd}`);
     }

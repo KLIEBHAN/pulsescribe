@@ -72,6 +72,7 @@ pub fn normalize_route(route: &str) -> &'static str {
         "history" | "transcripts" => "history",
         "onboarding" | "setup" | "welcome" => "onboarding",
         "diagnostics" | "updates" | "about" => "diagnostics",
+        "changelog" | "releases" | "whats-new" => "changelog",
         _ => "general",
     }
 }
@@ -86,6 +87,8 @@ mod tests {
         assert_eq!(normalize_route("LOCAL-MODELS"), "models");
         assert_eq!(normalize_route("setup"), "onboarding");
         assert_eq!(normalize_route("transcripts"), "history");
+        assert_eq!(normalize_route("changelog"), "changelog");
+        assert_eq!(normalize_route("releases"), "changelog");
         assert_eq!(normalize_route("unknown-tab"), "general");
     }
 }

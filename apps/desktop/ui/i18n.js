@@ -13,6 +13,7 @@ const STRINGS = {
     "route.history": "History",
     "route.onboarding": "Setup Wizard",
     "route.diagnostics": "Diagnostics",
+    "route.changelog": "Changelog",
     "mobile.general": "General",
     "mobile.models": "Models",
     "mobile.prompts": "Prompts",
@@ -20,6 +21,7 @@ const STRINGS = {
     "mobile.history": "History",
     "mobile.onboarding": "Setup",
     "mobile.diagnostics": "Status",
+    "mobile.changelog": "Changelog",
 
     "theme.group": "Color mode",
     "theme.system": "System",
@@ -66,6 +68,7 @@ const STRINGS = {
     "action.clearAll": "Clear All",
     "action.configFolder": "Config Folder",
     "action.exportDiagnostics": "Export Diagnostics",
+    "action.githubReleases": "GitHub Releases",
 
     "provider.deepgram": "Deepgram (Live Streaming)",
     "provider.openai": "OpenAI Whisper API",
@@ -343,6 +346,12 @@ const STRINGS = {
     "diag.configDirTitle": "Configuration Directory",
     "diag.exportedBundle": "Exported Diagnostics Bundle",
     "diag.exportedToast": "Diagnostics exported",
+
+    "changelog.sectionTitle": "Release History",
+    "changelog.sectionDesc": "Last {count} releases bundled offline from release notes.",
+    "changelog.installedBadge": "Installed",
+    "changelog.emptyTitle": "No release notes available",
+    "changelog.emptyBody": "Bundled release notes could not be loaded for this build.",
   },
 
   de: {
@@ -357,6 +366,7 @@ const STRINGS = {
     "route.history": "Verlauf",
     "route.onboarding": "Einrichtungsassistent",
     "route.diagnostics": "Diagnose",
+    "route.changelog": "Changelog",
     "mobile.general": "Allgemein",
     "mobile.models": "Modelle",
     "mobile.prompts": "Prompts",
@@ -364,6 +374,7 @@ const STRINGS = {
     "mobile.history": "Verlauf",
     "mobile.onboarding": "Setup",
     "mobile.diagnostics": "Status",
+    "mobile.changelog": "Changelog",
 
     "theme.group": "Farbmodus",
     "theme.system": "System",
@@ -410,6 +421,7 @@ const STRINGS = {
     "action.clearAll": "Alle löschen",
     "action.configFolder": "Konfigurationsordner",
     "action.exportDiagnostics": "Diagnose exportieren",
+    "action.githubReleases": "GitHub Releases",
 
     "provider.deepgram": "Deepgram (Live-Streaming)",
     "provider.openai": "OpenAI Whisper API",
@@ -687,6 +699,12 @@ const STRINGS = {
     "diag.configDirTitle": "Konfigurationsordner",
     "diag.exportedBundle": "Exportiertes Diagnosepaket",
     "diag.exportedToast": "Diagnose exportiert",
+
+    "changelog.sectionTitle": "Release-Verlauf",
+    "changelog.sectionDesc": "Die letzten {count} Releases aus den integrierten Release-Notes.",
+    "changelog.installedBadge": "Installiert",
+    "changelog.emptyTitle": "Keine Release-Notes verfügbar",
+    "changelog.emptyBody": "Für diesen Build konnten keine Release-Notes geladen werden.",
   },
 };
 
