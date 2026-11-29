@@ -113,6 +113,7 @@ impl GroqProvider {
                 language: language.as_deref(),
                 response_format: "text",
                 temperature: Some("0.0"),
+                prompt: None,
             },
         )
         .await?;

@@ -65,7 +65,7 @@ With `PULSESCRIBE_LANGUAGE=auto` or an unset language, Deepgram REST requests en
 | `OPENAI_COMPATIBLE_API_KEY`  | –                          | Optional. Only if your server checks a key; `OPENAI_API_KEY` is never sent there |
 | `OPENAI_COMPATIBLE_MODEL`    | `large-v3`                 | Optional. Model name your server expects. Without it PulseScribe sends `whisper-1`; servers map that name differently or reject it, so check your server's model names |
 
-In Settings, the Server Model field lists the models your server reports at `GET /models` (loaded when the page opens, after editing the Server URL, or with Refresh); you can always type a name instead. On the command line, `--model` overrides `OPENAI_COMPATIBLE_MODEL`. PulseScribe requests JSON (`response_format=json`) and uses only the `text` field of the answer, so subtitle formats such as SRT are not available in this mode.
+In Settings, the Server Model field lists the models your server reports at `GET /models` (loaded when the page opens, after editing the Server URL, or with Refresh); you can always type a name instead. On the command line, `--model` overrides `OPENAI_COMPATIBLE_MODEL`. PulseScribe requests JSON (`response_format=json`), sends configured custom vocabulary keywords as OpenAI `prompt` (comma-separated, up to 50 terms / 2,000 characters), and uses only the `text` field of the answer, so subtitle formats such as SRT are not available in this mode.
 
 ---
 
@@ -262,7 +262,7 @@ Improve recognition of domain-specific terms in `~/.pulsescribe/vocabulary.json`
 }
 ```
 
-**Model-level biasing:** Deepgram, Local Whisper, `qwen3-asr-0.6b`
+**Model-level biasing:** Deepgram, Local Whisper, `qwen3-asr-0.6b`, Own Server (`openai_compatible`, sent as OpenAI `prompt`)
 **Deterministic local post-correction:** Applied automatically to plain-text transcripts across all local and cloud models (including `parakeet-ultra`, `parakeet-v3`, `canary-1b-v2`, `cohere-transcribe`, Groq, and OpenAI) before optional LLM refinement.
 
 ---

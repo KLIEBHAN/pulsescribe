@@ -10,6 +10,7 @@ use std::collections::HashSet;
 use std::fmt;
 use std::time::Duration;
 
+use pulsescribe_core::vocabulary::LOCAL_KEYWORD_LIMIT;
 use reqwest::header::AUTHORIZATION;
 use reqwest::Client;
 use serde::Deserialize;
@@ -29,6 +30,61 @@ pub const API_KEY_ENV_VAR: &str = "OPENAI_COMPATIBLE_API_KEY";
 pub const MODEL_ENV_VAR: &str = "OPENAI_COMPATIBLE_MODEL";
 pub const PLACEHOLDER_API_KEY: &str = "not-needed";
 pub const DEFAULT_LIST_MODELS_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// Maximum character length (Unicode scalar values) for the OpenAI `prompt` field.
+///
+/// Keeps custom vocabulary prompts within Whisper's 224-token prompt window and server-side
+/// validation ceilings (such as `qwen3-tts-apple-silicon`'s 2,000-character limit).
+pub const MAX_PROMPT_CHARS: usize = 2000;
+
+/// Format custom vocabulary keywords as a comma-separated OpenAI `prompt` string.
+///
+/// Strips interior NUL bytes, collapses control/whitespace sequences, deduplicates
+/// case-insensitively while preserving order, and caps both item count (`LOCAL_KEYWORD_LIMIT`)
+/// and total Unicode character length (`MAX_PROMPT_CHARS`). Returns `None` when no usable terms
+/// remain so callers omit the `prompt` field completely.
+pub fn format_vocabulary_prompt(keywords: &[String]) -> Option<String> {
+    let mut seen = HashSet::with_capacity(keywords.len().min(LOCAL_KEYWORD_LIMIT));
+    let mut terms = Vec::with_capacity(keywords.len().min(LOCAL_KEYWORD_LIMIT));
+    let mut total_chars = 0usize;
+
+    for raw in keywords {
+        let cleaned: String = raw
+            .chars()
+            .filter(|&ch| ch != '\0')
+            .map(|ch| if ch.is_control() { ' ' } else { ch })
+            .collect();
+        let normalized = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
+        if normalized.is_empty() {
+            continue;
+        }
+        let lowered = normalized.to_lowercase();
+        if seen.contains(&lowered) {
+            continue;
+        }
+        let term_chars = normalized.chars().count();
+        let sep_chars = if terms.is_empty() { 0 } else { 2 }; // ", "
+        if total_chars
+            .saturating_add(sep_chars)
+            .saturating_add(term_chars)
+            > MAX_PROMPT_CHARS
+        {
+            continue;
+        }
+        seen.insert(lowered);
+        terms.push(normalized);
+        total_chars += sep_chars + term_chars;
+        if terms.len() >= LOCAL_KEYWORD_LIMIT {
+            break;
+        }
+    }
+
+    if terms.is_empty() {
+        None
+    } else {
+        Some(terms.join(", "))
+    }
+}
 
 /// Returns `true` when a real (non-placeholder) key would travel over plain HTTP to a non-loopback host.
 pub fn is_unencrypted_remote_key(base_url: &str, api_key: Option<&str>) -> bool {
@@ -214,6 +270,7 @@ impl OpenAiCompatibleProvider {
             .filter(|s| !s.is_empty())
             .unwrap_or(&self.default_model);
         let language = normalize_auto_language(request.language.as_deref());
+        let prompt = format_vocabulary_prompt(&request.keywords);
         let url = join_base_url(&self.base_url, &["audio", "transcriptions"])?;
 
         tracing::info!(
@@ -221,6 +278,7 @@ impl OpenAiCompatibleProvider {
             model,
             host = url.host_str().unwrap_or("?"),
             language = language.as_deref().unwrap_or("auto"),
+            has_prompt = prompt.is_some(),
             "starting cloud transcription"
         );
 
@@ -235,6 +293,7 @@ impl OpenAiCompatibleProvider {
                 language: language.as_deref(),
                 response_format: "json",
                 temperature: None,
+                prompt: prompt.as_deref(),
             },
         )
         .await?;
@@ -301,5 +360,51 @@ mod tests {
             Some(PLACEHOLDER_API_KEY)
         ));
         assert!(!is_unencrypted_remote_key("http://mac-mini:7860/v1", None));
+    }
+
+    #[test]
+    fn format_vocabulary_prompt_normalizes_deduplicates_and_caps_budget() {
+        assert_eq!(format_vocabulary_prompt(&[]), None);
+        assert_eq!(
+            format_vocabulary_prompt(&["   ".to_string(), "\0\r\n\t".to_string()]),
+            None
+        );
+
+        let terms = vec![
+            " Pulse\0Scribe ".to_string(),
+            "pulsescribe".to_string(),
+            "TATEX\r\n  GmbH".to_string(),
+            "Kliebhan".to_string(),
+        ];
+        assert_eq!(
+            format_vocabulary_prompt(&terms).as_deref(),
+            Some("PulseScribe, TATEX GmbH, Kliebhan")
+        );
+
+        // Single oversized keyword is skipped without dropping later terms that fit.
+        let oversized = "ü".repeat(MAX_PROMPT_CHARS + 1);
+        assert_eq!(
+            format_vocabulary_prompt(std::slice::from_ref(&oversized)),
+            None
+        );
+        assert_eq!(
+            format_vocabulary_prompt(&[oversized, "Forgejo".to_string()]).as_deref(),
+            Some("Forgejo")
+        );
+
+        // Caps at LOCAL_KEYWORD_LIMIT (50) terms.
+        let many: Vec<String> = (0..LOCAL_KEYWORD_LIMIT + 10)
+            .map(|i| format!("Term{i:02}"))
+            .collect();
+        let prompt = format_vocabulary_prompt(&many).unwrap();
+        assert_eq!(prompt.split(", ").count(), LOCAL_KEYWORD_LIMIT);
+
+        // Caps total Unicode character count at MAX_PROMPT_CHARS (2000).
+        let long_terms: Vec<String> = (0..LOCAL_KEYWORD_LIMIT)
+            .map(|i| format!("Ä{i:02}_{}", "x".repeat(95)))
+            .collect();
+        let capped = format_vocabulary_prompt(&long_terms).unwrap();
+        assert!(capped.chars().count() <= MAX_PROMPT_CHARS);
+        assert!(capped.chars().count() > MAX_PROMPT_CHARS - 105);
     }
 }

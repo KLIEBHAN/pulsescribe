@@ -144,6 +144,7 @@ impl OpenAiProvider {
                 language: language.as_deref(),
                 response_format: api_format,
                 temperature: None,
+                prompt: None,
             },
         )
         .await?;
