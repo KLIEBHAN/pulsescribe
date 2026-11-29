@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="en" data-theme="system" data-accent="blue">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>PulseScribe — Transcribe Audio File</title>
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <!-- Inline SVG icon sprite based on Lucide Icons (https://lucide.dev, ISC License) -->
+  <svg xmlns="http://www.w3.org/2000/svg" class="svg-sprite" aria-hidden="true">
+    <symbol id="ic-mic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z" />
+      <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
+      <line x1="12" x2="12" y1="19" y2="22" />
+    </symbol>
+    <symbol id="ic-upload" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+      <polyline points="17 8 12 3 7 8" />
+      <line x1="12" x2="12" y1="3" y2="15" />
+    </symbol>
+    <symbol id="ic-file-audio" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z" />
+      <path d="M14 2v4a2 2 0 0 0 2 2h4" />
+      <path d="M10 15.5a2 2 0 1 1-2-2v0a2 2 0 0 1 2 2Z" />
+      <path d="M10 15.5V11l4-1v4.5" />
+    </symbol>
+    <symbol id="ic-copy" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+      <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
+      <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
+    </symbol>
+    <symbol id="ic-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M20 6 9 17l-5-5" />
+    </symbol>
+    <symbol id="ic-alert" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+      <circle cx="12" cy="12" r="10" /><line x1="12" x2="12" y1="8" y2="12" /><line x1="12" x2="12.01" y1="16" y2="16" />
+    </symbol>
+    <symbol id="ic-x" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M18 6 6 18" /><path d="m6 6 12 12" />
+    </symbol>
+  </svg>
+
+  <div class="popup-shell" id="popup-shell">
+    <header class="popup-header">
+      <div class="popup-title-group">
+        <span class="brand-mark" aria-hidden="true">
+          <svg class="ic"><use href="#ic-mic" /></svg>
+        </span>
+        <h1 class="popup-title" id="popup-title" data-i18n="file.windowTitle">Transcribe Audio File</h1>
+      </div>
+      <div class="popup-badges" id="popup-badges">
+        <span class="badge badge-neutral" id="active-model-badge"></span>
+        <span class="badge badge-neutral" id="refine-badge" hidden data-i18n="file.refinedBadge">LLM</span>
+      </div>
+    </header>
+
+    <div class="popup-surface">
+      <div class="error-banner" id="error-banner" role="alert" hidden>
+        <svg class="ic"><use href="#ic-alert" /></svg>
+        <span class="error-banner-text" id="error-banner-text"></span>
+        <button type="button" class="icon-btn" id="btn-dismiss-error" aria-label="Dismiss error" data-i18n-aria="common.dismissError">
+          <svg class="ic ic-sm"><use href="#ic-x" /></svg>
+        </button>
+      </div>
+
+      <main class="popup-body" id="popup-body">
+        <!-- Idle / Dropzone -->
+        <section class="dropzone" id="view-dropzone">
+          <div class="dropzone-icon" aria-hidden="true">
+            <svg class="ic"><use href="#ic-upload" /></svg>
+          </div>
+          <h2 data-i18n="file.dropTitle">Drop an audio file here or choose one</h2>
+          <p data-i18n="file.dropSubtitle">Supports OPUS, MP3, M4A, WAV, OGG, FLAC, WebM, AAC, AIFF, and CAF.</p>
+          <button type="button" class="btn btn-primary" id="btn-choose-file">
+            <svg class="ic ic-sm"><use href="#ic-upload" /></svg>
+            <span data-i18n="file.chooseButton">Choose Audio File…</span>
+          </button>
+        </section>
+
+        <!-- Processing -->
+        <section class="file-processing" id="view-processing" hidden>
+          <div class="file-pill">
+            <svg class="ic ic-sm"><use href="#ic-file-audio" /></svg>
+            <span class="file-pill-name" id="processing-file-name"></span>
+          </div>
+          <p class="file-stage-text" id="processing-stage"></p>
+          <div class="file-progress-track indeterminate" id="processing-track" role="progressbar" aria-valuemin="0" aria-valuemax="100">
+            <div class="file-progress-fill" id="processing-fill"></div>
+          </div>
+          <button type="button" class="btn btn-ghost" id="btn-cancel-file" data-i18n="common.cancel">Cancel</button>
+        </section>
+
+        <!-- Result -->
+        <section class="file-result" id="view-result" hidden>
+          <div class="file-result-meta">
+            <div class="file-pill">
+              <svg class="ic ic-sm"><use href="#ic-file-audio" /></svg>
+              <span class="file-pill-name" id="result-file-name"></span>
+            </div>
+            <div class="file-result-stats tabular" id="result-stats"></div>
+          </div>
+          <textarea
+            class="file-transcript-box"
+            id="result-textarea"
+            spellcheck="false"
+            aria-label="Transcript"
+            data-i18n-aria="file.transcriptLabel"
+          ></textarea>
+          <div class="file-empty-notice" id="result-empty" hidden>
+            <svg class="ic"><use href="#ic-alert" /></svg>
+            <span data-i18n="file.emptyTranscript">No speech was detected in this audio file.</span>
+          </div>
+        </section>
+      </main>
+
+      <footer class="popup-footer" id="popup-footer" hidden>
+        <span class="popup-footer-hint" data-i18n="file.dropReplaceHint">Drop another audio file anywhere to transcribe it.</span>
+        <div class="popup-footer-actions">
+          <button type="button" class="btn btn-ghost" id="btn-another-file" data-i18n="file.chooseAnother">Another File…</button>
+          <button type="button" class="btn btn-primary" id="btn-copy-transcript">
+            <svg class="ic ic-sm" id="copy-btn-icon"><use href="#ic-copy" /></svg>
+            <span id="copy-btn-label" data-i18n="file.copyButton">Copy Transcript</span>
+          </button>
+        </div>
+      </footer>
+    </div>
+  </div>
+
+  <div class="toast-stack" id="toast-stack" aria-live="polite"></div>
+
+  <script type="module" src="./transcribe.js"></script>
+</body>
+</html>

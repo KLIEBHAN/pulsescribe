@@ -30,8 +30,9 @@ use crate::tray::{load_ui_language_pref, TrayController};
 use crate::update_install::UpdateController;
 use crate::updates::UpdateStateSnapshot;
 use crate::window::{
-    emit_to_main_if_open, open_or_focus_window, DAEMON_EVENT, MODEL_DOWNLOAD_FINISHED_EVENT,
-    MODEL_DOWNLOAD_PROGRESS_EVENT, UPDATE_STATE_EVENT,
+    emit_to_main_if_open, emit_to_transcribe_if_open, open_or_focus_window, DAEMON_EVENT,
+    MODEL_DOWNLOAD_FINISHED_EVENT, MODEL_DOWNLOAD_PROGRESS_EVENT, TRANSCRIBE_CONTEXT_CHANGED_EVENT,
+    UPDATE_STATE_EVENT,
 };
 
 const UPDATE_INITIAL_CHECK_DELAY: Duration = Duration::from_secs(15);
@@ -258,6 +259,7 @@ pub fn run() -> i32 {
     let daemon_handle = daemon_runtime.handle();
 
     let app = match tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
             commands::get_app_state,
             commands::get_settings,
@@ -301,6 +303,10 @@ pub fn run() -> i32 {
             commands::check_for_updates,
             commands::download_update,
             commands::install_update,
+            commands::get_file_transcription_context,
+            commands::pick_audio_file,
+            commands::transcribe_audio_file,
+            commands::cancel_file_transcription,
         ])
         .build(tauri::generate_context!())
     {
@@ -445,6 +451,15 @@ pub fn run() -> i32 {
                 state.daemon.set_test_hotkey_mode(false);
             }
         }
+        RunEvent::WindowEvent {
+            label,
+            event: tauri::WindowEvent::Destroyed,
+            ..
+        } if label == window::TRANSCRIBE_WINDOW_LABEL => {
+            if let Some(state) = app_handle.try_state::<DesktopState>() {
+                state.cancel_file_transcription();
+            }
+        }
         RunEvent::ExitRequested { api, code, .. } => {
             let is_quitting = app_handle
                 .try_state::<DesktopState>()
@@ -458,6 +473,7 @@ pub fn run() -> i32 {
             if let Some(state) = app_handle.try_state::<DesktopState>() {
                 state.set_quitting();
                 state.cancel_all_downloads();
+                state.cancel_file_transcription();
                 state.updater.shutdown();
             }
             update_stop.notify_one();
@@ -565,6 +581,7 @@ async fn run_event_bridge(
                         backend.sync_local_preload_state(&reloaded);
                         backend.sync_deepgram_warm_state(&reloaded).await;
                         emit_to_main_if_open(&app, DAEMON_EVENT, &event);
+                        emit_to_transcribe_if_open(&app, TRANSCRIBE_CONTEXT_CHANGED_EVENT, &());
                     }
                     DaemonEvent::OpenSettingsRequested => {
                         let handle = app.clone();

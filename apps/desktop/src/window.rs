@@ -4,9 +4,13 @@ use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
 
 use crate::state::DesktopState;
+use crate::tray::{load_ui_language_pref, UiLanguage};
 
 /// Singleton window label for PulseScribe's on-demand Settings / Onboarding WebView.
 pub const MAIN_WINDOW_LABEL: &str = "main";
+
+/// Singleton window label for PulseScribe's on-demand Audio File Transcription popup.
+pub const TRANSCRIBE_WINDOW_LABEL: &str = "transcribe";
 
 /// Event name pushed to the lazy WebView when an already-open window should switch views.
 pub const NAVIGATE_EVENT: &str = "pulsescribe://navigate";
@@ -22,6 +26,12 @@ pub const MODEL_DOWNLOAD_FINISHED_EVENT: &str = "pulsescribe://model-download-fi
 
 /// Event name pushed to the lazy WebView whenever in-app updater state changes.
 pub const UPDATE_STATE_EVENT: &str = "pulsescribe://update-state";
+
+/// Event name pushed to the Audio File Transcription popup with live stage/download progress.
+pub const FILE_TRANSCRIPTION_PROGRESS_EVENT: &str = "pulsescribe://file-transcription-progress";
+
+/// Event name pushed to the Audio File Transcription popup when settings, theme, or UI language change.
+pub const TRANSCRIBE_CONTEXT_CHANGED_EVENT: &str = "pulsescribe://transcribe-context-changed";
 
 /// Open the lazy Settings/Onboarding WebView on `route`, or focus & navigate the existing window.
 ///
@@ -56,9 +66,51 @@ pub fn open_or_focus_window(app: &AppHandle, route: &str) -> Result<(), String> 
     Ok(())
 }
 
+/// Open or focus the compact lazy popup window for audio-file transcription.
+pub fn open_or_focus_transcribe_window(app: &AppHandle) -> Result<(), String> {
+    if let Some(window) = app.get_webview_window(TRANSCRIBE_WINDOW_LABEL) {
+        let _ = window.unminimize();
+        let _ = window.show();
+        let _ = window.set_focus();
+        return Ok(());
+    }
+
+    let title = app
+        .try_state::<DesktopState>()
+        .map(|st| match load_ui_language_pref(&st.preferences).1 {
+            UiLanguage::De => "PulseScribe — Audiodatei transkribieren",
+            UiLanguage::En => "PulseScribe — Transcribe Audio File",
+        })
+        .unwrap_or("PulseScribe — Transcribe Audio File");
+
+    let window = WebviewWindowBuilder::new(
+        app,
+        TRANSCRIBE_WINDOW_LABEL,
+        WebviewUrl::App("transcribe.html".into()),
+    )
+    .title(title)
+    .inner_size(560.0, 520.0)
+    .min_inner_size(440.0, 380.0)
+    .center()
+    .resizable(true)
+    .visible(true)
+    .build()
+    .map_err(|err| format!("Failed to create PulseScribe transcription window: {err}"))?;
+
+    let _ = window.set_focus();
+    Ok(())
+}
+
 /// Emit an event to the lazy WebView ONLY if it is currently open (zero work when idle).
 pub fn emit_to_main_if_open<S: Serialize + Clone>(app: &AppHandle, event: &str, payload: &S) {
     if let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL) {
+        let _ = window.emit(event, payload.clone());
+    }
+}
+
+/// Emit an event to the Audio File Transcription popup ONLY if it is currently open.
+pub fn emit_to_transcribe_if_open<S: Serialize + Clone>(app: &AppHandle, event: &str, payload: &S) {
+    if let Some(window) = app.get_webview_window(TRANSCRIBE_WINDOW_LABEL) {
         let _ = window.emit(event, payload.clone());
     }
 }

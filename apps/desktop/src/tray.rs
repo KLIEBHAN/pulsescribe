@@ -21,12 +21,13 @@ use crate::commands::open_directory_in_os;
 use crate::spawn_update_check;
 use crate::state::DesktopState;
 use crate::updates::{UpdatePhase, UpdateStateSnapshot};
-use crate::window::open_or_focus_window;
+use crate::window::{open_or_focus_transcribe_window, open_or_focus_window};
 
 const TRAY_ID: &str = "pulsescribe-tray";
 const MENU_STATUS_ID: &str = "tray_status";
 const MENU_HINT_ID: &str = "tray_hint";
 const MENU_TOGGLE_ID: &str = "tray_toggle";
+const MENU_TRANSCRIBE_FILE_ID: &str = "tray_transcribe_file";
 const MENU_COPY_LAST_ID: &str = "tray_copy_last";
 const MENU_SETTINGS_ID: &str = "tray_settings";
 const MENU_MODELS_ID: &str = "tray_models";
@@ -126,6 +127,7 @@ pub fn load_ui_language_pref(store: &PreferencesStore) -> (&'static str, UiLangu
 }
 
 struct TrayCopy {
+    transcribe_file: &'static str,
     copy_last: &'static str,
     settings: &'static str,
     models: &'static str,
@@ -139,6 +141,7 @@ struct TrayCopy {
 const fn tray_copy(lang: UiLanguage) -> TrayCopy {
     match lang {
         UiLanguage::En => TrayCopy {
+            transcribe_file: "Transcribe Audio File…",
             copy_last: "Copy Last Transcript",
             settings: "Settings…",
             models: "Local Models…",
@@ -149,6 +152,7 @@ const fn tray_copy(lang: UiLanguage) -> TrayCopy {
             quit: "Quit PulseScribe",
         },
         UiLanguage::De => TrayCopy {
+            transcribe_file: "Audiodatei transkribieren…",
             copy_last: "Letztes Transkript kopieren",
             settings: "Einstellungen…",
             models: "Lokale Modelle…",
@@ -180,6 +184,7 @@ pub struct TrayController {
     status_item: MenuItem<Wry>,
     hint_item: MenuItem<Wry>,
     toggle_item: MenuItem<Wry>,
+    transcribe_file_item: MenuItem<Wry>,
     copy_last_item: MenuItem<Wry>,
     settings_item: MenuItem<Wry>,
     models_item: MenuItem<Wry>,
@@ -214,6 +219,14 @@ impl TrayController {
         let toggle_item =
             MenuItem::with_id(app, MENU_TOGGLE_ID, &initial_toggle, true, None::<&str>)
                 .map_err(|e| format!("tray toggle menu item failed: {e}"))?;
+        let transcribe_file_item = MenuItem::with_id(
+            app,
+            MENU_TRANSCRIBE_FILE_ID,
+            copy.transcribe_file,
+            true,
+            None::<&str>,
+        )
+        .map_err(|e| format!("tray transcribe file menu item failed: {e}"))?;
         let copy_last_item =
             MenuItem::with_id(app, MENU_COPY_LAST_ID, copy.copy_last, true, None::<&str>)
                 .map_err(|e| format!("tray copy menu item failed: {e}"))?;
@@ -253,6 +266,7 @@ impl TrayController {
                 &hint_item,
                 &sep1,
                 &toggle_item,
+                &transcribe_file_item,
                 &copy_last_item,
                 &sep2,
                 &settings_item,
@@ -301,6 +315,7 @@ impl TrayController {
             status_item,
             hint_item,
             toggle_item,
+            transcribe_file_item,
             copy_last_item,
             settings_item,
             models_item,
@@ -332,6 +347,7 @@ impl TrayController {
         }
         cached.lang = lang;
         let copy = tray_copy(lang);
+        let _ = self.transcribe_file_item.set_text(copy.transcribe_file);
         let _ = self.copy_last_item.set_text(copy.copy_last);
         let _ = self.settings_item.set_text(copy.settings);
         let _ = self.models_item.set_text(copy.models);
@@ -684,6 +700,9 @@ fn handle_tray_menu_event(app: &AppHandle, id: &str) {
             AppState::Transcribing | AppState::Refining => state.daemon.cancel(),
             _ => state.daemon.toggle_recording(),
         },
+        MENU_TRANSCRIBE_FILE_ID => {
+            let _ = open_or_focus_transcribe_window(app);
+        }
         MENU_COPY_LAST_ID => {
             let daemon = state.daemon.clone();
             tauri::async_runtime::spawn(async move {
@@ -715,6 +734,7 @@ fn handle_tray_menu_event(app: &AppHandle, id: &str) {
         MENU_QUIT_ID => {
             state.set_quitting();
             state.cancel_all_downloads();
+            state.cancel_file_transcription();
             app.exit(0);
         }
         _ => {}
@@ -950,6 +970,18 @@ mod tests {
         assert_eq!(
             update_menu_label_for(&snap, UiLanguage::De),
             "Update fehlgeschlagen — Erneut…"
+        );
+    }
+
+    #[test]
+    fn tray_copy_includes_localized_audio_file_transcription_entry() {
+        assert_eq!(
+            tray_copy(UiLanguage::En).transcribe_file,
+            "Transcribe Audio File…"
+        );
+        assert_eq!(
+            tray_copy(UiLanguage::De).transcribe_file,
+            "Audiodatei transkribieren…"
         );
     }
 }
