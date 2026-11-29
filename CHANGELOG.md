@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.4.3] - 2026-11-29
+
+### Added
+
+- **Offline release changelog in Settings** – Desktop Settings now includes a **Changelog**
+  section displaying the 15 most recent releases (version, release date, installed badge, and
+  structured changes with inline formatting) bundled directly from `docs/releases/v*.md` at
+  compile time with zero network calls (#248).
+- **Custom vocabulary prompt biasing for OpenAI and Groq** – OpenAI (all models except
+  `gpt-4o-transcribe-diarize`) and Groq transcription requests now forward configured
+  `~/.pulsescribe/vocabulary.json` keywords via the `prompt` field, respecting Whisper's 224-byte
+  prompt budget (#247).
+
 ## [2.4.2] - 2026-11-29
 
 ### Added
