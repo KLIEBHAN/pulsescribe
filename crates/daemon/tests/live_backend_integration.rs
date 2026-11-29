@@ -239,7 +239,7 @@ where
 }
 
 /// Minimal single-request HTTP/1.1 mock responder returning a fixed JSON body and capturing the
-/// raw HTTP request string.
+/// raw HTTP request string (draining full `Content-Length` or `Transfer-Encoding: chunked` bodies).
 async fn spawn_http_mock(
     response_body: &'static str,
 ) -> (String, tokio::sync::oneshot::Receiver<String>) {
@@ -251,37 +251,50 @@ async fn spawn_http_mock(
         let (mut socket, _) = listener.accept().await.unwrap();
         let mut buf = Vec::new();
         let mut temp = [0_u8; 4096];
-        let mut expected_total: Option<usize> = None;
 
-        loop {
+        let header_end = loop {
             let n = socket.read(&mut temp).await.unwrap();
-            if n == 0 {
-                break;
-            }
+            assert!(n > 0, "connection closed before HTTP headers completed");
             buf.extend_from_slice(&temp[..n]);
-            if expected_total.is_none() {
-                if let Some(pos) = find_header_end(&buf) {
-                    let headers = String::from_utf8_lossy(&buf[..pos]);
-                    let content_len = headers
-                        .lines()
-                        .find_map(|line| {
-                            let (k, v) = line.split_once(':')?;
-                            k.eq_ignore_ascii_case("content-length")
-                                .then(|| v.trim().parse::<usize>().ok())
-                                .flatten()
-                        })
-                        .unwrap_or(0);
-                    expected_total = Some(pos + 4 + content_len);
-                }
+            if let Some(pos) = find_header_end(&buf) {
+                break pos;
             }
-            if let Some(total) = expected_total {
-                if buf.len() >= total {
-                    break;
+        };
+
+        let headers = String::from_utf8_lossy(&buf[..header_end]).into_owned();
+        let mut is_chunked = false;
+        let mut content_len = 0_usize;
+        for line in headers.split("\r\n").skip(1) {
+            if let Some((k, v)) = line.split_once(':') {
+                if k.eq_ignore_ascii_case("transfer-encoding")
+                    && v.to_ascii_lowercase().contains("chunked")
+                {
+                    is_chunked = true;
+                } else if k.eq_ignore_ascii_case("content-length") {
+                    content_len = v.trim().parse::<usize>().unwrap_or(0);
                 }
             }
         }
 
-        let _ = req_tx.send(String::from_utf8_lossy(&buf).into_owned());
+        let body = if is_chunked {
+            read_chunked_body(&mut socket, buf[header_end + 4..].to_vec()).await
+        } else {
+            let mut body = buf[header_end + 4..].to_vec();
+            while body.len() < content_len {
+                let n = socket.read(&mut temp).await.unwrap();
+                if n == 0 {
+                    break;
+                }
+                body.extend_from_slice(&temp[..n]);
+            }
+            body.truncate(content_len);
+            body
+        };
+
+        let mut raw_request = headers;
+        raw_request.push_str("\r\n\r\n");
+        raw_request.push_str(&String::from_utf8_lossy(&body));
+        let _ = req_tx.send(raw_request);
 
         let reply = format!(
             "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
@@ -289,10 +302,72 @@ async fn spawn_http_mock(
             response_body
         );
         let _ = socket.write_all(reply.as_bytes()).await;
+        let _ = socket.flush().await;
         let _ = socket.shutdown().await;
+        let mut drain = [0_u8; 64];
+        let _ = tokio::time::timeout(Duration::from_millis(500), async {
+            while matches!(socket.read(&mut drain).await, Ok(n) if n > 0) {}
+        })
+        .await;
     });
 
     (format!("http://{addr}/v1"), req_rx)
+}
+
+async fn read_until_crlf(
+    socket: &mut tokio::net::TcpStream,
+    buf: &mut Vec<u8>,
+    cursor: usize,
+) -> usize {
+    let mut tmp = [0_u8; 4096];
+    loop {
+        if let Some(rel) = buf[cursor..].windows(2).position(|w| w == b"\r\n") {
+            return cursor + rel;
+        }
+        let n = socket.read(&mut tmp).await.unwrap();
+        assert!(n > 0, "unexpected EOF reading chunked HTTP body");
+        buf.extend_from_slice(&tmp[..n]);
+    }
+}
+
+async fn read_chunked_body(socket: &mut tokio::net::TcpStream, mut buffered: Vec<u8>) -> Vec<u8> {
+    let mut decoded = Vec::new();
+    let mut tmp = [0_u8; 4096];
+    let mut cursor = 0_usize;
+
+    loop {
+        let line_end = read_until_crlf(socket, &mut buffered, cursor).await;
+        let size_str = std::str::from_utf8(&buffered[cursor..line_end])
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap()
+            .trim();
+        let chunk_size = usize::from_str_radix(size_str, 16).unwrap();
+        cursor = line_end + 2;
+
+        if chunk_size == 0 {
+            loop {
+                let end = read_until_crlf(socket, &mut buffered, cursor).await;
+                let empty = end == cursor;
+                cursor = end + 2;
+                if empty {
+                    break;
+                }
+            }
+            break;
+        }
+
+        while buffered.len() < cursor + chunk_size + 2 {
+            let n = socket.read(&mut tmp).await.unwrap();
+            assert!(n > 0, "unexpected EOF reading chunk payload");
+            buffered.extend_from_slice(&tmp[..n]);
+        }
+        decoded.extend_from_slice(&buffered[cursor..cursor + chunk_size]);
+        cursor += chunk_size + 2;
+    }
+
+    decoded
 }
 
 fn find_header_end(buf: &[u8]) -> Option<usize> {

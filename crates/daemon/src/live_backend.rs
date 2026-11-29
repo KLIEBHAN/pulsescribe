@@ -4175,38 +4175,207 @@ mod tests {
         let _ = fs::remove_dir_all(&tmp);
     }
 
+    async fn read_until_crlf(
+        stream: &mut tokio::net::TcpStream,
+        buf: &mut Vec<u8>,
+        cursor: usize,
+        label: &str,
+    ) -> usize {
+        use tokio::io::AsyncReadExt;
+
+        let mut tmp = [0_u8; 8192];
+        loop {
+            if let Some(rel) = buf[cursor..].windows(2).position(|w| w == b"\r\n") {
+                return cursor + rel;
+            }
+            let n = stream.read(&mut tmp).await.unwrap();
+            assert!(n > 0, "unexpected EOF while reading {label}");
+            buf.extend_from_slice(&tmp[..n]);
+        }
+    }
+
+    /// Read one complete HTTP/1.1 request (headers + full `Content-Length` or `chunked` body)
+    /// so mock servers never close a socket with unread upload bytes still in flight (which
+    /// triggers a Winsock TCP RST on Windows).
+    async fn read_complete_http_request(stream: &mut tokio::net::TcpStream) -> (String, Vec<u8>) {
+        use tokio::io::AsyncReadExt;
+
+        let mut raw = Vec::new();
+        let mut tmp = [0_u8; 8192];
+        let header_end = loop {
+            if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                break pos;
+            }
+            let n = stream.read(&mut tmp).await.unwrap();
+            assert!(n > 0, "connection closed before HTTP headers completed");
+            raw.extend_from_slice(&tmp[..n]);
+        };
+
+        let header_text = String::from_utf8_lossy(&raw[..header_end]).into_owned();
+        let mut is_chunked = false;
+        let mut content_length = 0_usize;
+        for line in header_text.split("\r\n").skip(1) {
+            if let Some((name, value)) = line.split_once(':') {
+                if name.eq_ignore_ascii_case("transfer-encoding")
+                    && value.to_ascii_lowercase().contains("chunked")
+                {
+                    is_chunked = true;
+                } else if name.eq_ignore_ascii_case("content-length") {
+                    content_length = value.trim().parse().unwrap_or(0);
+                }
+            }
+        }
+
+        let mut body = raw[header_end + 4..].to_vec();
+        if is_chunked {
+            let mut decoded = Vec::new();
+            let mut cursor = 0_usize;
+            loop {
+                let line_end = read_until_crlf(stream, &mut body, cursor, "chunk size").await;
+                let size_str = std::str::from_utf8(&body[cursor..line_end])
+                    .unwrap()
+                    .split(';')
+                    .next()
+                    .unwrap()
+                    .trim();
+                let chunk_size = usize::from_str_radix(size_str, 16).unwrap();
+                cursor = line_end + 2;
+                if chunk_size == 0 {
+                    // Consume optional trailer lines and the final empty CRLF (RFC 9112 §7.1).
+                    loop {
+                        let end = read_until_crlf(stream, &mut body, cursor, "chunk trailer").await;
+                        let empty = end == cursor;
+                        cursor = end + 2;
+                        if empty {
+                            break;
+                        }
+                    }
+                    break;
+                }
+                while body.len() < cursor + chunk_size + 2 {
+                    let n = stream.read(&mut tmp).await.unwrap();
+                    assert!(n > 0, "unexpected EOF while reading chunk payload");
+                    body.extend_from_slice(&tmp[..n]);
+                }
+                decoded.extend_from_slice(&body[cursor..cursor + chunk_size]);
+                cursor += chunk_size + 2;
+            }
+            body = decoded;
+        } else {
+            while body.len() < content_length {
+                let n = stream.read(&mut tmp).await.unwrap();
+                assert!(n > 0, "unexpected EOF reading Content-Length body");
+                body.extend_from_slice(&tmp[..n]);
+            }
+            body.truncate(content_length);
+        }
+
+        (header_text, body)
+    }
+
+    async fn write_http_json_response(stream: &mut tokio::net::TcpStream, status: u16, body: &str) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let reason = match status {
+            200 => "OK",
+            503 => "Service Unavailable",
+            _ => "Error",
+        };
+        let resp = format!(
+            "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        let _ = stream.write_all(resp.as_bytes()).await;
+        let _ = stream.flush().await;
+        let _ = stream.shutdown().await;
+        // Wait briefly for client EOF so Windows Winsock performs a clean FIN teardown.
+        let mut drain = [0_u8; 64];
+        let _ = tokio::time::timeout(Duration::from_millis(500), async {
+            while matches!(stream.read(&mut drain).await, Ok(n) if n > 0) {}
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn mock_http_reader_drains_fragmented_content_length_and_chunked_trailers() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::{TcpListener, TcpStream};
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let server = tokio::spawn(async move {
+            let mut results = Vec::new();
+            for _ in 0..3 {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let (headers, body) = read_complete_http_request(&mut stream).await;
+                results.push((headers, body));
+                write_http_json_response(&mut stream, 200, r#"{"ok":true}"#).await;
+            }
+            results
+        });
+
+        let cases: &[(&[&[u8]], &[u8])] = &[
+            (
+                &[
+                    b"POST /v1/audio HTTP/1.1\r\nHost: localhost\r\nContent-Length: 14\r\n\r\nhel",
+                    b"lo ",
+                    b"fragment",
+                ],
+                b"hello fragment",
+            ),
+            (
+                &[
+                    b"POST /v1/audio HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\n\r\n",
+                    b"5;ext=1\r\nhello\r\n",
+                    b"6\r\n world\r\n0\r\nX-Trailer: ok\r\n\r\n",
+                ],
+                b"hello world",
+            ),
+            (
+                &[
+                    b"POST /v1/audio HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\n\r\n4\r\nte",
+                    b"st\r\n0\r\n",
+                    b"\r\n",
+                ],
+                b"test",
+            ),
+        ];
+
+        for (fragments, _) in cases {
+            let mut client = TcpStream::connect(addr).await.unwrap();
+            for frag in *fragments {
+                client.write_all(frag).await.unwrap();
+                client.flush().await.unwrap();
+                tokio::task::yield_now().await;
+            }
+            let mut reply = Vec::new();
+            client.read_to_end(&mut reply).await.unwrap();
+            let reply_str = String::from_utf8(reply).unwrap();
+            assert!(reply_str.starts_with("HTTP/1.1 200 OK\r\n"));
+            assert!(reply_str.ends_with(r#"{"ok":true}"#));
+        }
+
+        let captured = server.await.unwrap();
+        assert_eq!(captured.len(), cases.len());
+        for ((_, body), (_, expected)) in captured.iter().zip(cases.iter()) {
+            assert_eq!(body.as_slice(), *expected);
+        }
+    }
+
     #[tokio::test]
     async fn transcribe_audio_file_transcodes_opus_to_wav_for_openai_and_honors_cancel() {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
         use tokio::net::TcpListener;
 
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        let uploaded_filename = Arc::new(Mutex::new(String::new()));
-        let filename_capture = Arc::clone(&uploaded_filename);
+        let uploaded_body = Arc::new(Mutex::new(Vec::new()));
+        let body_capture = Arc::clone(&uploaded_body);
         let server = tokio::spawn(async move {
             let (mut stream, _) = listener.accept().await.unwrap();
-            let mut buf = vec![0u8; 65536];
-            let mut total = Vec::new();
-            loop {
-                let n = stream.read(&mut buf).await.unwrap();
-                if n == 0 {
-                    break;
-                }
-                total.extend_from_slice(&buf[..n]);
-                if total.windows(4).any(|w| w == b"RIFF") && total.len() > 200 {
-                    break;
-                }
-            }
-            let raw = String::from_utf8_lossy(&total).into_owned();
-            *filename_capture.lock().unwrap() = raw;
-            let body = r#"{"text":"Transcribed from Opus"}"#;
-            let resp = format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                body.len(),
-                body
-            );
-            let _ = stream.write_all(resp.as_bytes()).await;
+            let (_headers, body) = read_complete_http_request(&mut stream).await;
+            *body_capture.lock().unwrap() = body;
+            write_http_json_response(&mut stream, 200, r#"{"text":"Transcribed from Opus"}"#).await;
         });
 
         let nanos = SystemTime::now()
@@ -4246,17 +4415,20 @@ mod tests {
             .transcribe_audio_file(&opus_path, &config, rx, |_| {})
             .await
             .unwrap();
-        let _ = server.await;
+        server.await.unwrap();
 
         assert_eq!(result.text, "Transcribed from Opus");
         assert_eq!(result.provider, "openai");
         assert_eq!(result.model, "gpt-4o-transcribe");
-        let captured = uploaded_filename.lock().unwrap().clone();
+        let captured_bytes = uploaded_body.lock().unwrap().clone();
+        let captured = String::from_utf8_lossy(&captured_bytes);
         assert!(
             captured.contains(".wav\"") && captured.contains("audio/wav"),
             "expected transcoded WAV upload, got: {}",
             &captured[..captured.len().min(400)]
         );
+        assert!(captured_bytes.windows(4).any(|w| w == b"RIFF"));
+        assert!(captured_bytes.windows(4).any(|w| w == b"WAVE"));
 
         // Verify immediate cancellation short-circuits before decoding or network calls.
         let (_tx2, cancelled_rx) = watch::channel(true);
@@ -4264,6 +4436,137 @@ mod tests {
             .transcribe_audio_file(&opus_path, &config, cancelled_rx, |_| {})
             .await;
         assert!(matches!(cancelled, Err(FileTranscriptionError::Cancelled)));
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[tokio::test]
+    async fn transcribe_audio_file_openai_compatible_transcodes_opus_retries_503_and_passes_large_wav(
+    ) {
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let captured_bodies = Arc::new(Mutex::new(Vec::<Vec<u8>>::new()));
+        let bodies_task = Arc::clone(&captured_bodies);
+
+        // Expect 3 requests total:
+        // 1. Opus->WAV upload -> HTTP 503 (busy)
+        // 2. Opus->WAV retry  -> HTTP 200
+        // 3. Large >160 KB WAV direct passthrough -> HTTP 200
+        let server = tokio::spawn(async move {
+            let responses = [
+                (503_u16, r#"{"error":{"message":"Whisper is busy"}}"#),
+                (200_u16, r#"{"text":"Transcribed after 503 retry"}"#),
+                (200_u16, r#"{"text":"Direct large WAV upload"}"#),
+            ];
+            for (status, reply) in responses {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let (_headers, body) = read_complete_http_request(&mut stream).await;
+                bodies_task.lock().unwrap().push(body);
+                write_http_json_response(&mut stream, status, reply).await;
+            }
+        });
+
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let tmp = std::env::temp_dir().join(format!(
+            "pulsescribe-file-compat-test-{}-{nanos}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&tmp).unwrap();
+        let opus_path = tmp.join("memo.opus");
+        fs::write(&opus_path, build_minimal_ogg_opus_bytes()).unwrap();
+
+        // Build a 5 s 16 kHz mono WAV (~160 KB, spanning >2 streaming upload chunks) to ensure
+        // multi-packet uploads drain completely without Winsock early-close resets.
+        let large_wav_path = tmp.join("long.wav");
+        let samples = vec![0.0_f32; 16_000 * 5];
+        pulsescribe_audio::write_wav_i16(&large_wav_path, &samples, 16_000, 1).unwrap();
+        let large_wav_len = fs::metadata(&large_wav_path).unwrap().len() as usize;
+        assert!(large_wav_len > 150_000);
+
+        let backend = LiveDictationBackend::with_components(
+            &tmp,
+            Arc::new(StubPermissions),
+            Arc::new(CpalAudioSourceFactory),
+            None,
+            ProviderEndpoints::default(),
+        )
+        .unwrap();
+
+        let mut config = DaemonConfig {
+            mode: DaemonMode::OpenAiCompatible,
+            model: Some("parakeet-ultra".to_owned()),
+            refine: false,
+            ..DaemonConfig::default()
+        };
+        config
+            .provider_env
+            .insert("OPENAI_COMPATIBLE_BASE_URL", format!("http://{addr}/v1"));
+
+        // 1. Non-passthrough `.opus` transcodes to WAV and recovers from HTTP 503.
+        let opus_stages = Arc::new(Mutex::new(Vec::new()));
+        let opus_stages_cb = Arc::clone(&opus_stages);
+        let (_tx1, rx1) = watch::channel(false);
+        let opus_result = backend
+            .transcribe_audio_file(&opus_path, &config, rx1, move |p| {
+                opus_stages_cb.lock().unwrap().push(p);
+            })
+            .await
+            .unwrap();
+
+        assert_eq!(opus_result.text, "Transcribed after 503 retry");
+        assert_eq!(opus_result.provider, "openai_compatible");
+        assert_eq!(opus_result.model, "parakeet-ultra");
+        assert_eq!(
+            *opus_stages.lock().unwrap(),
+            vec![
+                FileTranscriptionProgress::Decoding,
+                FileTranscriptionProgress::Transcribing
+            ]
+        );
+
+        // 2. Native `.wav` skips decoding and uploads all >160 KB intact.
+        let wav_stages = Arc::new(Mutex::new(Vec::new()));
+        let wav_stages_cb = Arc::clone(&wav_stages);
+        let (_tx2, rx2) = watch::channel(false);
+        let wav_result = backend
+            .transcribe_audio_file(&large_wav_path, &config, rx2, move |p| {
+                wav_stages_cb.lock().unwrap().push(p);
+            })
+            .await
+            .unwrap();
+        server.await.unwrap();
+
+        assert_eq!(wav_result.text, "Direct large WAV upload");
+        assert_eq!(
+            *wav_stages.lock().unwrap(),
+            vec![FileTranscriptionProgress::Transcribing]
+        );
+
+        let bodies = captured_bodies.lock().unwrap();
+        assert_eq!(bodies.len(), 3);
+        assert_eq!(
+            bodies[0].len(),
+            bodies[1].len(),
+            "HTTP 503 retry must upload identical full WAV payload"
+        );
+        for attempt_body in &bodies[..2] {
+            let text = String::from_utf8_lossy(attempt_body);
+            assert!(text.contains(".wav\"") && text.contains("audio/wav"));
+            assert!(attempt_body.windows(4).any(|w| w == b"RIFF"));
+            assert!(attempt_body.windows(4).any(|w| w == b"WAVE"));
+        }
+        assert!(
+            bodies[2].len() > large_wav_len,
+            "expected complete >{} B WAV multipart upload, got {} B",
+            large_wav_len,
+            bodies[2].len()
+        );
+        assert!(String::from_utf8_lossy(&bodies[2]).contains("filename=\"long.wav\""));
 
         let _ = fs::remove_dir_all(&tmp);
     }
