@@ -30,10 +30,12 @@ pub const MODEL_ENV_VAR: &str = "OPENAI_COMPATIBLE_MODEL";
 pub const PLACEHOLDER_API_KEY: &str = "not-needed";
 pub const DEFAULT_LIST_MODELS_TIMEOUT: Duration = Duration::from_secs(2);
 
-/// Maximum character length (Unicode scalar values) for the OpenAI `prompt` field.
+/// Maximum character length (Unicode scalar values) for non-Whisper OpenAI `prompt` fields.
 ///
-/// Keeps custom vocabulary prompts within Whisper's 224-token prompt window and server-side
-/// validation ceilings (such as `qwen3-tts-apple-silicon`'s 2,000-character limit).
+/// Keeps custom vocabulary prompts within server-side validation ceilings (such as
+/// `qwen3-tts-apple-silicon`'s 2,000-character limit) and GPT transcribe context budgets.
+/// Whisper endpoints (`whisper-1`, Groq Whisper) enforce a stricter 224-UTF-8-byte cap via
+/// `http::WHISPER_PROMPT_MAX_UTF8_BYTES`.
 pub const MAX_PROMPT_CHARS: usize = 2000;
 
 /// Format custom vocabulary keywords as a comma-separated OpenAI `prompt` string.
