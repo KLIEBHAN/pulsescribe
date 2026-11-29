@@ -172,6 +172,33 @@ pub fn build_http_client() -> Result<Client, ProviderError> {
         .build()?)
 }
 
+/// Return `true` when cloud mode `mode` natively accepts files with extension `ext`
+/// (with or without a leading `.`) without local WAV transcoding.
+///
+/// Formats like `.opus`, `.caf`, `.aiff`, `.mkv`, or `.oga` are decoded locally via
+/// `pulsescribe-audio` and uploaded as 16 kHz mono WAV so every provider handles them cleanly.
+/// Self-hosted `openai_compatible` servers often rely on `libsndfile`/WAV decoders without
+/// `ffmpeg`, so containers such as `.m4a`, `.mp4`, `.webm`, and `.ogg` are transcoded locally
+/// too (which also strips video tracks before upload).
+pub fn cloud_mode_accepts_extension_directly(mode: &str, ext: Option<&str>) -> bool {
+    let Some(raw) = ext else {
+        return false;
+    };
+    let lower = raw.trim().trim_start_matches('.').to_ascii_lowercase();
+    match mode.trim().to_ascii_lowercase().as_str() {
+        "api" | "openai" | "groq" => matches!(
+            lower.as_str(),
+            "mp3" | "mp4" | "m4a" | "wav" | "webm" | "flac" | "ogg"
+        ),
+        "openai_compatible" => matches!(lower.as_str(), "mp3" | "wav" | "flac"),
+        "deepgram" => matches!(
+            lower.as_str(),
+            "mp3" | "mp4" | "m4a" | "wav" | "webm" | "flac" | "ogg" | "oga" | "aac"
+        ),
+        _ => false,
+    }
+}
+
 /// Polymorphic cloud REST transcription provider dispatcher.
 #[derive(Debug, Clone)]
 pub enum CloudProvider {
@@ -224,6 +251,11 @@ impl CloudProvider {
     /// dedicated streaming client (PR 2.4).
     pub fn supports_streaming(&self) -> bool {
         false
+    }
+
+    /// Return `true` when this cloud provider natively accepts files with `ext` without WAV transcoding.
+    pub fn accepts_extension_directly(&self, ext: Option<&str>) -> bool {
+        cloud_mode_accepts_extension_directly(self.name(), ext)
     }
 
     pub async fn transcribe(
@@ -327,5 +359,78 @@ mod tests {
             assert!(!debug.contains("lan-secret-key"));
             assert!(debug.contains("[REDACTED]"));
         }
+    }
+
+    #[test]
+    fn cloud_mode_accepts_extension_directly_matches_provider_capabilities() {
+        // OpenAI / api / Groq accept common web/container audio directly, but not opus/caf.
+        for mode in ["openai", "api", "OPENAI", "groq"] {
+            for ext in ["mp3", ".MP3", "mp4", "m4a", "wav", "webm", "flac", "ogg"] {
+                assert!(
+                    cloud_mode_accepts_extension_directly(mode, Some(ext)),
+                    "expected {mode} to accept {ext}"
+                );
+            }
+            for ext in ["opus", "caf", "aiff", "oga", "aac", "mkv"] {
+                assert!(
+                    !cloud_mode_accepts_extension_directly(mode, Some(ext)),
+                    "expected {mode} to transcode {ext}"
+                );
+            }
+            assert!(!cloud_mode_accepts_extension_directly(mode, None));
+        }
+
+        // Deepgram additionally accepts oga and aac directly, but still transcodes opus/caf.
+        assert!(cloud_mode_accepts_extension_directly(
+            "deepgram",
+            Some("oga")
+        ));
+        assert!(cloud_mode_accepts_extension_directly(
+            "deepgram",
+            Some("aac")
+        ));
+        assert!(!cloud_mode_accepts_extension_directly(
+            "deepgram",
+            Some("opus")
+        ));
+        assert!(!cloud_mode_accepts_extension_directly(
+            "deepgram",
+            Some("caf")
+        ));
+
+        // OpenAI-compatible servers pass through only wav/flac/mp3 directly.
+        for ext in ["wav", ".WAV", "flac", "MP3"] {
+            assert!(cloud_mode_accepts_extension_directly(
+                "openai_compatible",
+                Some(ext)
+            ));
+        }
+        for ext in ["m4a", "mp4", "webm", "ogg", "opus", "aac", "caf"] {
+            assert!(!cloud_mode_accepts_extension_directly(
+                "openai_compatible",
+                Some(ext)
+            ));
+        }
+
+        // Local and unknown modes never bypass local decoding.
+        assert!(!cloud_mode_accepts_extension_directly("local", Some("wav")));
+        assert!(!cloud_mode_accepts_extension_directly(
+            "unknown",
+            Some("wav")
+        ));
+
+        // Verify CloudProvider::accepts_extension_directly delegates consistently.
+        let client = build_http_client().unwrap();
+        let compat = CloudProvider::OpenAiCompatible(
+            OpenAiCompatibleProvider::new(client.clone(), "http://localhost:7860/v1", None, None)
+                .unwrap(),
+        );
+        assert!(compat.accepts_extension_directly(Some("wav")));
+        assert!(!compat.accepts_extension_directly(Some("m4a")));
+        assert!(!compat.accepts_extension_directly(Some("opus")));
+
+        let openai = CloudProvider::OpenAi(OpenAiProvider::new(client, "sk-test").unwrap());
+        assert!(openai.accepts_extension_directly(Some("m4a")));
+        assert!(!openai.accepts_extension_directly(Some("opus")));
     }
 }

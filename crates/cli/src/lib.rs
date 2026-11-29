@@ -9,10 +9,12 @@ pub mod record;
 
 use std::collections::BTreeMap;
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use pulsescribe_audio::{decode_file_to_mono_16k, AudioError};
+use pulsescribe_audio::{
+    decode_file_to_mono_16k, write_wav_i16, AudioError, TARGET_CHANNELS, TARGET_SAMPLE_RATE,
+};
 use pulsescribe_core::apply_vocabulary_corrections;
 use pulsescribe_core::paths::AppPaths;
 use pulsescribe_core::prompts::{PromptsConfig, PromptsStore};
@@ -188,7 +190,24 @@ async fn transcribe_and_maybe_refine(
         let http_client = build_http_client()?;
         let provider = CloudProvider::from_mode_env(resolved.mode.as_str(), http_client.clone())?;
 
-        let mut request = TranscriptionRequest::new(audio_path)
+        let ext = audio_path.extension().and_then(|e| e.to_str());
+        let (upload_path, transcoded_guard) = if provider.accepts_extension_directly(ext) {
+            (audio_path, None)
+        } else {
+            tracing::debug!(
+                provider = provider.name(),
+                ext = ext.unwrap_or("<none>"),
+                "transcoding audio locally to 16 kHz mono WAV before cloud upload"
+            );
+            let decode_path = audio_path;
+            let guard = tokio::task::spawn_blocking(move || transcode_to_private_wav(&decode_path))
+                .await
+                .map_err(|err| CliError::Io(std::io::Error::other(err.to_string())))??;
+            let path = guard.path().to_path_buf();
+            (path, Some(guard))
+        };
+
+        let mut request = TranscriptionRequest::new(upload_path)
             .with_response_format(args.response_format.into_provider_format())
             .with_keywords(keywords.clone());
         if let Some(model) = &resolved.model {
@@ -199,7 +218,8 @@ async fn transcribe_and_maybe_refine(
         }
 
         let transcription_result = provider.transcribe(&request).await;
-        // Drop temporary recording immediately after transcription, preserving primary error.
+        // Drop temporary files immediately after transcription, preserving the primary error.
+        drop(transcoded_guard);
         drop(temp_guard);
         (transcription_result?, Some(http_client))
     };
@@ -254,6 +274,20 @@ async fn transcribe_and_maybe_refine(
     Ok(maybe_refine(refine_provider.as_ref(), &refine_req, &prompts, true).await)
 }
 
+/// Decode any supported audio container into a 16 kHz mono PCM16 WAV inside an owner-only
+/// temporary directory so cloud providers without native container support can transcribe it.
+fn transcode_to_private_wav(source_path: &Path) -> Result<TempRecordingGuard, CliError> {
+    let samples_16k = decode_file_to_mono_16k(source_path)?;
+    let guard = TempRecordingGuard::create_private()?;
+    write_wav_i16(
+        guard.path(),
+        &samples_16k,
+        TARGET_SAMPLE_RATE,
+        TARGET_CHANNELS,
+    )?;
+    Ok(guard)
+}
+
 /// Only OpenAI produces structured output (`json`, `srt`, `vtt`); all other providers ignore
 /// `--format` and return plain text, so refinement stays active for them.
 pub const fn should_skip_refine_for_format(
@@ -293,5 +327,46 @@ mod tests {
             TranscriptionMode::Groq,
             CliResponseFormat::Vtt
         ));
+    }
+
+    #[test]
+    fn transcode_to_private_wav_resamples_stereo_24khz_and_cleans_up_on_drop() {
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "pulsescribe_cli_unit_transcode_{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&tmp_dir).unwrap();
+        let src_path = tmp_dir.join("stereo_24k.wav");
+        // 0.1 s stereo 24 kHz WAV (4800 interleaved samples) -> should become ~1600 mono 16 kHz samples.
+        let stereo: Vec<f32> = (0..2400).flat_map(|_| [0.25_f32, 0.75_f32]).collect();
+        write_wav_i16(&src_path, &stereo, 24_000, 2).unwrap();
+
+        let temp_wav_path;
+        let temp_wav_dir;
+        {
+            let guard = transcode_to_private_wav(&src_path).unwrap();
+            temp_wav_path = guard.path().to_path_buf();
+            temp_wav_dir = temp_wav_path.parent().unwrap().to_path_buf();
+            let decoded = pulsescribe_audio::decode_file(&temp_wav_path).unwrap();
+            assert_eq!(decoded.sample_rate(), TARGET_SAMPLE_RATE);
+            assert_eq!(decoded.channels(), TARGET_CHANNELS);
+            assert!(
+                decoded.samples().len() >= 1_400 && decoded.samples().len() <= 1_800,
+                "unexpected 16 kHz sample count: {}",
+                decoded.samples().len()
+            );
+        }
+        assert!(!temp_wav_path.exists());
+        assert!(!temp_wav_dir.exists());
+
+        // Corrupt input fails with CliError::Audio.
+        let bad_path = tmp_dir.join("bad.m4a");
+        std::fs::write(&bad_path, b"not-an-audio-file").unwrap();
+        assert!(matches!(
+            transcode_to_private_wav(&bad_path),
+            Err(CliError::Audio(_))
+        ));
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 }
