@@ -504,9 +504,7 @@ mod tests {
         page
     }
 
-    #[test]
-    fn decodes_ogg_opus_to_16k_mono() {
-        let serial = 0x1234_5678u32;
+    fn build_ogg_opus_stream(serial: u32, page_frame_counts: &[usize], set_eos: bool) -> Vec<u8> {
         // RFC 7845 OpusHead: version=1, channels=1, pre_skip=0, input_rate=48000, gain=0, map=0.
         let opus_head: [u8; 19] = [
             b'O', b'p', b'u', b's', b'H', b'e', b'a', b'd', //
@@ -521,14 +519,45 @@ mod tests {
         opus_tags.extend_from_slice(b"test");
         opus_tags.extend_from_slice(&0u32.to_le_bytes());
 
-        // 10 valid 20 ms Fullband mono CELT silence frames (TOC 0xF8 = config 31, mono, 1 frame).
+        // Valid 20 ms Fullband mono CELT silence frame (TOC 0xF8 = config 31, mono, 1 frame).
         let audio_pkt: [u8; 3] = [0xF8, 0xFF, 0xFE];
-        let packets: Vec<&[u8]> = vec![&audio_pkt; 10];
 
-        let mut ogg_opus = Vec::new();
-        ogg_opus.extend_from_slice(&build_ogg_page(0x02, 0, serial, 0, &[&opus_head]));
-        ogg_opus.extend_from_slice(&build_ogg_page(0x00, 0, serial, 1, &[&opus_tags]));
-        ogg_opus.extend_from_slice(&build_ogg_page(0x04, 960 * 10, serial, 2, &packets));
+        let mut stream = Vec::new();
+        stream.extend_from_slice(&build_ogg_page(0x02, 0, serial, 0, &[&opus_head]));
+        let tags_header_type = if page_frame_counts.is_empty() && set_eos {
+            0x04
+        } else {
+            0x00
+        };
+        stream.extend_from_slice(&build_ogg_page(
+            tags_header_type,
+            0,
+            serial,
+            1,
+            &[&opus_tags],
+        ));
+
+        let mut total_granule = 0u64;
+        for (idx, &frame_count) in page_frame_counts.iter().enumerate() {
+            total_granule += 960 * frame_count as u64;
+            let is_last = idx + 1 == page_frame_counts.len();
+            let header_type = if is_last && set_eos { 0x04 } else { 0x00 };
+            let packets: Vec<&[u8]> = vec![&audio_pkt; frame_count];
+            stream.extend_from_slice(&build_ogg_page(
+                header_type,
+                total_granule,
+                serial,
+                (idx + 2) as u32,
+                &packets,
+            ));
+        }
+
+        stream
+    }
+
+    #[test]
+    fn decodes_ogg_opus_to_16k_mono() {
+        let ogg_opus = build_ogg_opus_stream(0x1234_5678, &[10], true);
 
         let decoded = decode_bytes(ogg_opus.clone(), Some("opus")).unwrap();
         assert_eq!(decoded.sample_rate(), 48_000);
@@ -546,32 +575,7 @@ mod tests {
     }
 
     fn build_single_link_ogg_opus(serial: u32, frame_count: usize) -> Vec<u8> {
-        let opus_head: [u8; 19] = [
-            b'O', b'p', b'u', b's', b'H', b'e', b'a', b'd', //
-            1, 1, 0, 0, //
-            0x80, 0xBB, 0x00, 0x00, //
-            0, 0, 0,
-        ];
-        let mut opus_tags = Vec::new();
-        opus_tags.extend_from_slice(b"OpusTags");
-        opus_tags.extend_from_slice(&4u32.to_le_bytes());
-        opus_tags.extend_from_slice(b"test");
-        opus_tags.extend_from_slice(&0u32.to_le_bytes());
-
-        let audio_pkt: [u8; 3] = [0xF8, 0xFF, 0xFE];
-        let packets: Vec<&[u8]> = vec![&audio_pkt; frame_count];
-
-        let mut link = Vec::new();
-        link.extend_from_slice(&build_ogg_page(0x02, 0, serial, 0, &[&opus_head]));
-        link.extend_from_slice(&build_ogg_page(0x00, 0, serial, 1, &[&opus_tags]));
-        link.extend_from_slice(&build_ogg_page(
-            0x04,
-            960 * frame_count as u64,
-            serial,
-            2,
-            &packets,
-        ));
-        link
+        build_ogg_opus_stream(serial, &[frame_count], true)
     }
 
     #[test]
@@ -618,27 +622,8 @@ mod tests {
 
     #[test]
     fn decodes_ogg_opus_without_eos_flag_like_whatsapp_voice_notes() {
-        let serial = 0x4444_4444u32;
-        let opus_head: [u8; 19] = [
-            b'O', b'p', b'u', b's', b'H', b'e', b'a', b'd', //
-            1, 1, 0, 0, //
-            0x80, 0xBB, 0x00, 0x00, //
-            0, 0, 0,
-        ];
-        let mut opus_tags = Vec::new();
-        opus_tags.extend_from_slice(b"OpusTags");
-        opus_tags.extend_from_slice(&4u32.to_le_bytes());
-        opus_tags.extend_from_slice(b"test");
-        opus_tags.extend_from_slice(&0u32.to_le_bytes());
-
-        let audio_pkt: [u8; 3] = [0xF8, 0xFF, 0xFE];
-        let packets: Vec<&[u8]> = vec![&audio_pkt; 8];
-
         // Final audio page deliberately has header_type = 0x00 (no 0x04 EOS flag).
-        let mut ogg_no_eos = Vec::new();
-        ogg_no_eos.extend_from_slice(&build_ogg_page(0x02, 0, serial, 0, &[&opus_head]));
-        ogg_no_eos.extend_from_slice(&build_ogg_page(0x00, 0, serial, 1, &[&opus_tags]));
-        ogg_no_eos.extend_from_slice(&build_ogg_page(0x00, 960 * 8, serial, 2, &packets));
+        let ogg_no_eos = build_ogg_opus_stream(0x4444_4444, &[8], false);
 
         let decoded = decode_bytes(ogg_no_eos.clone(), Some("opus")).unwrap();
         assert_eq!(decoded.sample_rate(), 48_000);
@@ -654,5 +639,88 @@ mod tests {
         .unwrap();
         // 8 * 20 ms = 160 ms at 16 kHz = 2560 samples.
         assert!((mono_16k.len() as isize - 2560).abs() <= 64);
+    }
+
+    #[test]
+    fn decodes_multipage_ogg_file_without_eos_flag_from_disk() {
+        struct TempFileGuard(std::path::PathBuf);
+        impl Drop for TempFileGuard {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_file(&self.0);
+            }
+        }
+
+        // Three sequential audio pages (4 + 6 + 5 = 15 frames = 300 ms), none marked EOS (0x04).
+        let ogg_no_eos = build_ogg_opus_stream(0x5555_5555, &[4, 6, 5], false);
+        let path = std::env::temp_dir().join(format!(
+            "pulsescribe_ogg_no_eos_test_{}.ogg",
+            std::process::id()
+        ));
+        let _guard = TempFileGuard(path.clone());
+        std::fs::write(&path, &ogg_no_eos).unwrap();
+
+        let from_file = decode_file(&path).unwrap();
+        assert_eq!(from_file.sample_rate(), 48_000);
+        assert_eq!(from_file.channels(), 1);
+        assert_eq!(from_file.frame_count(), 960 * 15);
+
+        let from_file_16k = decode_file_to_mono_16k(&path).unwrap();
+        // 15 * 20 ms = 300 ms at 16 kHz = 4800 samples.
+        assert!((from_file_16k.len() as isize - 4800).abs() <= 64);
+
+        // Also verify container sniffing without an extension hint.
+        let sniffed = decode_bytes(ogg_no_eos, None).unwrap();
+        assert_eq!(sniffed.frame_count(), 960 * 15);
+    }
+
+    #[test]
+    fn rejects_empty_and_header_only_ogg_without_eos_flag() {
+        let never_cancel = AtomicBool::new(false);
+
+        // 1. Header-only (OpusHead + OpusTags, no audio pages, no 0x04 EOS flag):
+        // Symphonia's Ogg probe expects at least one data page after headers.
+        let ogg_header_only = build_ogg_opus_stream(0x6666_6666, &[], false);
+        assert!(matches!(
+            decode_bytes(ogg_header_only.clone(), Some("ogg")),
+            Err(AudioError::Decode(_))
+        ));
+        assert!(matches!(
+            decode_bytes_to_mono_16k_cancellable(
+                ogg_header_only,
+                Some("ogg"),
+                &never_cancel,
+                MAX_DECODED_AUDIO_SAMPLES_16K,
+            ),
+            Err(AudioError::Decode(_))
+        ));
+
+        // 2. Audio page whose packet cannot decode any samples (invalid Opus code-3 with 0 frames)
+        // and no 0x04 EOS flag: probe succeeds and `next_packet()` exits via `UnexpectedEof`,
+        // which must still report `AudioError::EmptyAudio` rather than succeeding with empty output.
+        let mut ogg_zero_audio = build_ogg_opus_stream(0x7777_7777, &[], false);
+        ogg_zero_audio.extend_from_slice(&build_ogg_page(
+            0x00,
+            0,
+            0x7777_7777,
+            2,
+            &[&[0x03, 0x00]],
+        ));
+        let err = decode_bytes(ogg_zero_audio.clone(), Some("ogg")).unwrap_err();
+        assert!(
+            matches!(err, AudioError::EmptyAudio),
+            "expected EmptyAudio, got {err:?}"
+        );
+
+        let err_16k = decode_bytes_to_mono_16k_cancellable(
+            ogg_zero_audio,
+            Some("ogg"),
+            &never_cancel,
+            MAX_DECODED_AUDIO_SAMPLES_16K,
+        )
+        .unwrap_err();
+        assert!(
+            matches!(err_16k, AudioError::EmptyAudio),
+            "expected EmptyAudio, got {err_16k:?}"
+        );
     }
 }
