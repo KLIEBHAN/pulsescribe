@@ -106,7 +106,13 @@ async fn spawn_mock_server(response: MockResponse) -> (String, oneshot::Receiver
         );
         let _ = socket.write_all(reply.as_bytes()).await;
         let _ = socket.write_all(payload).await;
+        let _ = socket.flush().await;
         let _ = socket.shutdown().await;
+        let mut drain = [0_u8; 64];
+        let _ = tokio::time::timeout(Duration::from_millis(500), async {
+            while matches!(socket.read(&mut drain).await, Ok(n) if n > 0) {}
+        })
+        .await;
     });
 
     (format!("http://{addr}/v1"), rx)
@@ -144,7 +150,13 @@ async fn spawn_mock_sequence_server(
             );
             let _ = socket.write_all(reply.as_bytes()).await;
             let _ = socket.write_all(payload).await;
+            let _ = socket.flush().await;
             let _ = socket.shutdown().await;
+            let mut drain = [0_u8; 64];
+            let _ = tokio::time::timeout(Duration::from_millis(500), async {
+                while matches!(socket.read(&mut drain).await, Ok(n) if n > 0) {}
+            })
+            .await;
         }
     });
 
@@ -231,6 +243,22 @@ async fn read_chunked_body(socket: &mut TcpStream, mut buffered: Vec<u8>) -> Vec
         cursor = line_end + 2;
 
         if chunk_size == 0 {
+            // Consume optional trailer header lines and the final empty CRLF (RFC 9112 §7.1).
+            loop {
+                let trailer_end = loop {
+                    if let Some(rel) = buffered[cursor..].windows(2).position(|w| w == b"\r\n") {
+                        break cursor + rel;
+                    }
+                    let n = socket.read(&mut buf).await.unwrap();
+                    assert!(n > 0, "unexpected EOF reading chunked trailer");
+                    buffered.extend_from_slice(&buf[..n]);
+                };
+                let is_empty_line = trailer_end == cursor;
+                cursor = trailer_end + 2;
+                if is_empty_line {
+                    break;
+                }
+            }
             break;
         }
 
