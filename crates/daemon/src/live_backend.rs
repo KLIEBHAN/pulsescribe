@@ -141,28 +141,10 @@ pub fn effective_model_name(config: &DaemonConfig) -> String {
 
 /// Return `true` when `mode` natively accepts files with `ext` without WAV transcoding.
 ///
-/// Formats like `.opus`, `.caf`, `.aiff`, `.mkv`, or `.oga` are decoded locally via
-/// `pulsescribe-audio` and uploaded as 16 kHz mono WAV so every provider handles them cleanly.
-/// Self-hosted `OpenAiCompatible` servers often rely on `libsndfile`/WAV decoders without
-/// `ffmpeg`, so containers such as `.m4a`, `.mp4`, `.webm`, and `.ogg` are transcoded locally
-/// too (which also strips video tracks before upload).
+/// Delegates to [`pulsescribe_providers::cloud_mode_accepts_extension_directly`] so daemon and CLI
+/// share one source of truth.
 pub fn cloud_provider_accepts_extension_directly(mode: DaemonMode, ext: Option<&str>) -> bool {
-    let Some(raw) = ext else {
-        return false;
-    };
-    let lower = raw.trim().trim_start_matches('.').to_ascii_lowercase();
-    match mode {
-        DaemonMode::Local => false,
-        DaemonMode::OpenAi | DaemonMode::Groq => matches!(
-            lower.as_str(),
-            "mp3" | "mp4" | "m4a" | "wav" | "webm" | "flac" | "ogg"
-        ),
-        DaemonMode::OpenAiCompatible => matches!(lower.as_str(), "mp3" | "wav" | "flac"),
-        DaemonMode::Deepgram => matches!(
-            lower.as_str(),
-            "mp3" | "mp4" | "m4a" | "wav" | "webm" | "flac" | "ogg" | "oga" | "aac"
-        ),
-    }
+    pulsescribe_providers::cloud_mode_accepts_extension_directly(mode.as_str(), ext)
 }
 
 /// Live mono audio source owned exclusively by the capture thread.

@@ -17,11 +17,13 @@ pulsescribe --record
 pulsescribe --record --copy
 ```
 
+> **Supported audio formats:** `pulsescribe` accepts `.opus`, `.ogg`, `.oga`, `.mp3`, `.m4a`, `.mp4`, `.aac`, `.wav`, `.flac`, `.webm`, `.mkv`, `.aiff`, and `.caf` without `ffmpeg`. Formats not accepted natively by the selected cloud provider (for example `.opus`, or `.m4a`/`.mp4`/`.webm`/`.ogg` with `openai_compatible`) are transparently transcoded to 16 kHz mono WAV before upload.
+
 ## All Options
 
 | Option | Short | Description |
 |--------|-------|-------------|
-| `--mode` | | Transcription provider: `openai`, `deepgram`, `groq`, `local` |
+| `--mode` | | Transcription provider: `openai`, `deepgram`, `groq`, `openai_compatible`, `local` |
 | `--model` | | Model name (overrides provider default) |
 | `--record` | `-r` | Record from microphone instead of file |
 | `--copy` | `-c` | Copy result to clipboard |
