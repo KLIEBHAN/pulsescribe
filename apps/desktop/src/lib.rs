@@ -1,6 +1,7 @@
 //! PulseScribe native Tauri v2 desktop shell wiring `DaemonRuntime`, native 60 FPS overlay,
 //! native system tray, lazy Settings/Onboarding WebView, and typed IPC commands.
 
+pub mod changelog;
 pub mod commands;
 pub mod logging;
 pub mod state;
@@ -292,6 +293,7 @@ pub fn run() -> i32 {
             commands::save_ui_language,
             commands::open_config_dir,
             commands::open_release_url,
+            commands::get_changelog,
             commands::get_autostart,
             commands::set_autostart,
             commands::export_diagnostics,

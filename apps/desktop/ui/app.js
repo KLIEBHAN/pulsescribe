@@ -17,6 +17,7 @@ const VALID_ROUTES = new Set([
   "history",
   "onboarding",
   "diagnostics",
+  "changelog",
 ]);
 
 const PROVIDER_IDS = ["deepgram", "openai", "groq", "openai_compatible", "local"];
@@ -79,6 +80,7 @@ const state = {
   historyQuery: "",
   historyFilter: "all",
   diagnostics: null,
+  changelog: null,
   updateState: null,
   themePref: { theme: "system", accent: "blue" },
   committedUiLanguagePref: "system",
@@ -398,6 +400,12 @@ async function loadRouteData(route, seq) {
         state.updateState = updateState;
       }
       updateDaemonBadge();
+    } else if (route === "changelog") {
+      if (!state.changelog) {
+        const entries = await invoke("get_changelog");
+        if (seq !== state.navSeq) return;
+        state.changelog = entries;
+      }
     }
   } catch (err) {
     if (seq === state.navSeq) showError(err);
@@ -545,6 +553,16 @@ function renderTopbarActions() {
           render();
         }),
       }, [icon("ic-download", "ic ic-sm"), el("span", { text: t("action.exportDiagnostics") })]),
+    );
+  } else if (state.route === "changelog") {
+    dom.topbarActions.append(
+      el("button", {
+        type: "button",
+        className: "btn",
+        onClick: () => runSafe(() => invoke("open_release_url", {
+          url: "https://github.com/KLIEBHAN/pulsescribe/releases",
+        })),
+      }, [icon("ic-external-link", "ic ic-sm"), el("span", { text: t("action.githubReleases") })]),
     );
   }
 }
@@ -2668,6 +2686,136 @@ function renderDiagnosticsView() {
   return stack;
 }
 
+function formatReleaseDate(isoDate) {
+  if (!isoDate) return "";
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(isoDate.trim());
+  if (!match) return isoDate;
+  const dt = new Date(Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3])));
+  if (Number.isNaN(dt.getTime())) return isoDate;
+  const locale = document.documentElement.lang === "de" ? "de-DE" : "en-US";
+  try {
+    return new Intl.DateTimeFormat(locale, {
+      year: "numeric",
+      month: "short",
+      day: "numeric",
+      timeZone: "UTC",
+    }).format(dt);
+  } catch {
+    return isoDate;
+  }
+}
+
+function appendInlineMarkdown(parent, text) {
+  if (!text) return;
+  const pattern = /(\*\*[^*]+\*\*|`[^`]+`)/g;
+  let lastIndex = 0;
+  let match;
+  while ((match = pattern.exec(text)) !== null) {
+    if (match.index > lastIndex) {
+      parent.append(document.createTextNode(text.slice(lastIndex, match.index)));
+    }
+    const token = match[0];
+    if (token.startsWith("**") && token.endsWith("**")) {
+      parent.append(el("strong", { text: token.slice(2, -2) }));
+    } else if (token.startsWith("`") && token.endsWith("`")) {
+      parent.append(el("code", { className: "inline-code", text: token.slice(1, -1) }));
+    }
+    lastIndex = pattern.lastIndex;
+  }
+  if (lastIndex < text.length) {
+    parent.append(document.createTextNode(text.slice(lastIndex)));
+  }
+}
+
+function renderChangelogView() {
+  const stack = el("div", { className: "page-stack" });
+  const entries = Array.isArray(state.changelog) ? state.changelog : [];
+  const currentVersion = String(state.app?.version || "").replace(/^v/i, "");
+
+  if (entries.length === 0) {
+    stack.append(
+      el("div", { className: "panel" }, [
+        el("div", { className: "empty-state" }, [
+          icon("ic-file-text", "ic"),
+          el("h3", { text: t("changelog.emptyTitle") }),
+          el("p", { text: t("changelog.emptyBody") }),
+        ]),
+      ]),
+    );
+    return stack;
+  }
+
+  const releaseRows = entries.map((entry, idx) => {
+    const isInstalled = currentVersion !== "" && entry.version === currentVersion;
+    const versionBadge = el("span", {
+      className: "changelog-version mono tabular",
+      text: `v${entry.version}`,
+    });
+    const badges = [versionBadge];
+    if (isInstalled) {
+      badges.push(el("span", {
+        className: "badge badge-success",
+        text: t("changelog.installedBadge"),
+      }));
+    }
+
+    const changeNodes = (entry.changes || []).map((change) => {
+      const li = el("li", { className: "changelog-item" });
+      if (change.title) {
+        const titleSpan = el("strong", { className: "changelog-item-title" });
+        appendInlineMarkdown(titleSpan, change.title);
+        li.append(titleSpan);
+        li.append(document.createTextNode(" — "));
+      }
+      appendInlineMarkdown(li, change.body);
+      return li;
+    });
+
+    const bodyChildren = [];
+    if (changeNodes.length > 0) {
+      bodyChildren.push(el("ul", { className: "changelog-items" }, changeNodes));
+    }
+    if (entry.note) {
+      const noteEl = el("p", { className: "changelog-note" });
+      appendInlineMarkdown(noteEl, entry.note);
+      bodyChildren.push(noteEl);
+    }
+
+    return el("details", {
+      className: "panel-details changelog-release",
+      open: idx < 3,
+    }, [
+      el("summary", { className: "changelog-summary" }, [
+        el("div", { className: "changelog-head" }, [
+          el("div", { className: "changelog-badges" }, badges),
+          el("div", { className: "changelog-title", text: entry.summary || `v${entry.version}` }),
+        ]),
+        el("div", { className: "changelog-meta" }, [
+          entry.date ? el("time", {
+            className: "changelog-date tabular",
+            datetime: entry.date,
+            text: formatReleaseDate(entry.date),
+          }) : null,
+          icon("ic-chevron-right", "ic chev"),
+        ]),
+      ]),
+      el("div", { className: "details-body changelog-body" }, bodyChildren),
+    ]);
+  });
+
+  stack.append(
+    el("section", { className: "section" }, [
+      el("div", { className: "section-head" }, [
+        el("h2", { className: "section-title", text: t("changelog.sectionTitle") }),
+      ]),
+      el("p", { className: "section-desc", text: t("changelog.sectionDesc", { count: entries.length }) }),
+      el("div", { className: "panel" }, releaseRows),
+    ]),
+  );
+
+  return stack;
+}
+
 function render() {
   renderTopbarActions();
   let view;
@@ -2678,6 +2826,7 @@ function render() {
     case "history": view = renderHistoryView(); break;
     case "onboarding": view = renderOnboardingView(); break;
     case "diagnostics": view = renderDiagnosticsView(); break;
+    case "changelog": view = renderChangelogView(); break;
     default: view = renderGeneralView(); break;
   }
   dom.viewRoot.replaceChildren(view);

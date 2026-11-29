@@ -756,9 +756,97 @@ details.panel-details > summary {
   font-weight: 500;
 }
 details.panel-details > summary::-webkit-details-marker { display: none; }
-details.panel-details > summary .chev { transition: transform 150ms ease; color: var(--fg-muted); }
+details.panel-details > summary .chev { transition: transform 150ms ease; color: var(--fg-muted); flex: 0 0 auto; }
 details.panel-details[open] > summary .chev { transform: rotate(90deg); }
 details.panel-details .details-body { padding: 0 16px 14px; }
+details.panel-details + details.panel-details { border-top: 1px solid var(--line); }
+
+/* === Changelog === */
+details.panel-details > summary.changelog-summary {
+  gap: 12px;
+  align-items: flex-start;
+}
+.changelog-head {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.changelog-badges {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.changelog-version {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--fg);
+}
+.changelog-title {
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--fg);
+  line-height: 1.4;
+}
+.changelog-meta {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding-top: 2px;
+}
+.changelog-date {
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--fg-muted);
+  white-space: nowrap;
+}
+.changelog-body {
+  user-select: text;
+  -webkit-user-select: text;
+}
+.changelog-items {
+  margin: 0;
+  padding: 0 0 0 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.changelog-item {
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--fg-muted);
+}
+.changelog-item strong {
+  color: var(--fg);
+  font-weight: 500;
+}
+.changelog-item-title {
+  color: var(--fg);
+  font-weight: 600;
+}
+.changelog-note {
+  margin: 10px 0 0;
+  padding: 8px 10px;
+  border-radius: var(--r-sm);
+  background: var(--accent);
+  border: 1px solid var(--line);
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--fg-muted);
+}
+.changelog-note strong { color: var(--fg); font-weight: 500; }
+.inline-code {
+  font-family: var(--font-mono);
+  font-size: 0.9em;
+  padding: 1px 5px;
+  border-radius: var(--r-xs);
+  background: var(--code);
+  border: 1px solid var(--line);
+  color: var(--fg);
+}
 
 /* === Error Banner & Sticky Save Bar === */
 .error-banner {

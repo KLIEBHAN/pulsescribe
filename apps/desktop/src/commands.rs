@@ -1328,6 +1328,11 @@ pub async fn open_release_url(url: String) -> Result<(), String> {
 }
 
 #[tauri::command]
+pub fn get_changelog() -> Vec<crate::changelog::ChangelogEntry> {
+    crate::changelog::bundled_changelog()
+}
+
+#[tauri::command]
 pub async fn get_autostart() -> Result<AutostartStatus, String> {
     tokio::task::spawn_blocking(get_autostart_status)
         .await
