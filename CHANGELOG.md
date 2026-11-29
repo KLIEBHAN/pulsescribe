@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.5.0] - 2026-11-29
+
+### Added
+
+- **Audio-file transcription from the tray menu** – Added **Transcribe Audio File…** /
+  **Audiodatei transkribieren…** to the system tray / menu bar context menu, opening a dedicated,
+  lazy-loaded popup window with Drag & Drop and native file picker (`tauri-plugin-dialog`). Runs on
+  the currently configured local or cloud model (including custom vocabulary and optional LLM
+  refinement), saves completed transcripts to History and the *Copy Last Transcript* store, and
+  displays the result with a one-click **Copy** button (#251).
+- **Pure-Rust Opus & extended multi-format audio decoding** – Added `symphonia-opus` and enabled
+  Symphonia's MKV/WebM, ALAC, AIFF, CAF, ADPCM, and MP1/MP2 features alongside WAV, MP3, M4A/AAC,
+  OGG/Vorbis, and FLAC, with streaming bounded 16 kHz mono decoding, chained Ogg link support,
+  cooperative cancellation, and automatic WAV transcoding when cloud providers do not accept the
+  original container directly (#250).
+
 ## [2.4.3] - 2026-11-29
 
 ### Added
