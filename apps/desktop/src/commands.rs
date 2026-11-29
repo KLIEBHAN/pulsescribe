@@ -2,12 +2,12 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
 
 use chrono::Local;
-use pulsescribe_audio::{list_input_devices, InputDeviceInfo};
+use pulsescribe_audio::{list_input_devices, InputDeviceInfo, SUPPORTED_AUDIO_EXTENSIONS};
 use pulsescribe_core::atomic_io::write_text_atomic_restricted;
 use pulsescribe_core::daemon_status_feedback::{
     build_daemon_status_hint, build_daemon_status_label, StatusDetail,
@@ -24,10 +24,13 @@ use pulsescribe_core::vocabulary::{
     analyze_vocabulary_text, DEEPGRAM_KEYWORD_LIMIT, LOCAL_KEYWORD_LIMIT,
 };
 use pulsescribe_core::{
-    AppState, DaemonStatusError, HotkeyKind, HotkeyValidationContext, HotkeyValidationLevel,
-    HotkeyValidationResult, PreferencesStore, TranscriptEntry,
+    AppState, DaemonErrorCode, DaemonStatusError, HotkeyKind, HotkeyValidationContext,
+    HotkeyValidationLevel, HotkeyValidationResult, PreferencesStore, TranscriptEntry,
 };
-use pulsescribe_daemon::{DaemonConfig, LocalPreviewMode};
+use pulsescribe_daemon::{
+    effective_model_name, DaemonConfig, FileTranscriptionError, FileTranscriptionProgress,
+    LocalPreviewMode,
+};
 use pulsescribe_local_asr::{
     resolve_model_spec, LocalRuntimeCapabilities, ModelSpec, ModelStatus, DEFAULT_LOCAL_MODEL_ID,
 };
@@ -40,15 +43,19 @@ use pulsescribe_providers::{list_server_models, DEFAULT_LIST_MODELS_TIMEOUT};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tauri::{AppHandle, Manager, State};
+use tauri_plugin_dialog::DialogExt;
 use url::Url;
 
 use crate::state::DesktopState;
 use crate::tray::{
     load_ui_language_pref, normalize_ui_language_pref, resolve_ui_language, TrayController,
+    UiLanguage,
 };
 use crate::updates::UpdateStateSnapshot;
 use crate::window::{
-    emit_to_main_if_open, MODEL_DOWNLOAD_FINISHED_EVENT, MODEL_DOWNLOAD_PROGRESS_EVENT,
+    emit_to_main_if_open, emit_to_transcribe_if_open, FILE_TRANSCRIPTION_PROGRESS_EVENT,
+    MODEL_DOWNLOAD_FINISHED_EVENT, MODEL_DOWNLOAD_PROGRESS_EVENT, TRANSCRIBE_CONTEXT_CHANGED_EVENT,
+    TRANSCRIBE_WINDOW_LABEL,
 };
 use crate::{make_update_listener, publish_update_state};
 
@@ -1176,6 +1183,7 @@ pub fn get_theme_preference(state: State<'_, DesktopState>) -> ThemePreferencePa
 
 #[tauri::command]
 pub async fn save_theme_preference(
+    app: AppHandle,
     state: State<'_, DesktopState>,
     theme: String,
     accent: String,
@@ -1190,7 +1198,7 @@ pub async fn save_theme_preference(
         _ => "blue",
     };
     let prefs_store = Arc::clone(&state.preferences);
-    tokio::task::spawn_blocking(move || {
+    let saved = tokio::task::spawn_blocking(move || {
         let mut prefs = prefs_store.load_preferences();
         prefs.insert("ui_theme".to_owned(), Value::String(norm_theme.to_owned()));
         prefs.insert(
@@ -1200,13 +1208,15 @@ pub async fn save_theme_preference(
         prefs_store
             .save_preferences(&prefs)
             .map_err(|err| err.to_string())?;
-        Ok(ThemePreferencePayload {
+        Ok::<ThemePreferencePayload, String>(ThemePreferencePayload {
             theme: norm_theme.to_owned(),
             accent: norm_accent.to_owned(),
         })
     })
     .await
-    .map_err(|err| format!("Theme preference save failed: {err}"))?
+    .map_err(|err| format!("Theme preference save failed: {err}"))??;
+    emit_to_transcribe_if_open(&app, TRANSCRIBE_CONTEXT_CHANGED_EVENT, &());
+    Ok(saved)
 }
 
 #[tauri::command]
@@ -1247,6 +1257,14 @@ pub async fn save_ui_language(
             tray.set_language(resolved_lang);
         });
     }
+    if let Some(window) = app.get_webview_window(TRANSCRIBE_WINDOW_LABEL) {
+        let title = match resolved_lang {
+            UiLanguage::De => "PulseScribe — Audiodatei transkribieren",
+            UiLanguage::En => "PulseScribe — Transcribe Audio File",
+        };
+        let _ = window.set_title(title);
+    }
+    emit_to_transcribe_if_open(&app, TRANSCRIBE_CONTEXT_CHANGED_EVENT, &());
     Ok(payload)
 }
 
@@ -1451,6 +1469,7 @@ pub fn install_update(
             if should_exit {
                 state.set_quitting();
                 state.cancel_all_downloads();
+                state.cancel_file_transcription();
                 let exit_app = app.clone();
                 tauri::async_runtime::spawn(async move {
                     tokio::time::sleep(std::time::Duration::from_millis(100)).await;
@@ -1464,6 +1483,246 @@ pub fn install_update(
             Err(err)
         }
     }
+}
+
+/// Active provider/model/theme/language snapshot consumed by the audio-file transcription popup.
+#[derive(Debug, Clone, Serialize)]
+pub struct FileTranscriptionContextPayload {
+    pub mode: String,
+    pub model: String,
+    pub language: Option<String>,
+    pub refine: bool,
+    pub refine_model: Option<String>,
+    pub ui_language: String,
+    pub resolved_ui_language: String,
+    pub theme: String,
+    pub accent: String,
+    pub supported_extensions: Vec<&'static str>,
+}
+
+/// Progress event emitted to the audio-file transcription popup while a job runs.
+#[derive(Debug, Clone, Serialize)]
+pub struct FileTranscriptionProgressPayload {
+    pub job_id: u64,
+    #[serde(flatten)]
+    pub progress: FileTranscriptionProgress,
+}
+
+/// Result returned by [`transcribe_audio_file`].
+#[derive(Debug, Clone, Serialize)]
+pub struct FileTranscriptionResponse {
+    pub text: String,
+    pub provider: String,
+    pub model: String,
+    pub language: Option<String>,
+    pub refined: bool,
+    pub elapsed_secs: f64,
+    pub file_name: String,
+    pub cancelled: bool,
+}
+
+struct FileJobCleanupGuard<'a> {
+    state: &'a DesktopState,
+    job_id: u64,
+}
+
+impl Drop for FileJobCleanupGuard<'_> {
+    fn drop(&mut self) {
+        self.state.finish_file_transcription(self.job_id);
+    }
+}
+
+pub fn format_file_transcription_error(err: &DaemonStatusError, lang: UiLanguage) -> String {
+    if let Some(detail) = err
+        .detail
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return detail.to_owned();
+    }
+    match (lang, err.code) {
+        (UiLanguage::De, DaemonErrorCode::MissingApiKey) => {
+            "API-Schlüssel fehlt — bitte in den Einstellungen hinterlegen.".to_owned()
+        }
+        (UiLanguage::En, DaemonErrorCode::MissingApiKey) => {
+            "API key missing — please configure it in Settings.".to_owned()
+        }
+        (UiLanguage::De, DaemonErrorCode::Connection) => {
+            "Transkriptionsdienst nicht erreichbar.".to_owned()
+        }
+        (UiLanguage::En, DaemonErrorCode::Connection) => {
+            "Transcription service unreachable.".to_owned()
+        }
+        (UiLanguage::De, DaemonErrorCode::Timeout) => {
+            "Zeitüberschreitung bei der Transkription.".to_owned()
+        }
+        (UiLanguage::En, DaemonErrorCode::Timeout) => "Transcription timed out.".to_owned(),
+        (UiLanguage::De, DaemonErrorCode::InvalidProvider) => {
+            "Ungültige Anbieter-Einstellung — bitte in den Einstellungen prüfen.".to_owned()
+        }
+        (UiLanguage::En, DaemonErrorCode::InvalidProvider) => {
+            "Invalid provider setting — please check Settings.".to_owned()
+        }
+        (UiLanguage::De, DaemonErrorCode::MissingDependency) => {
+            "Lokale Laufzeit oder Modell fehlt.".to_owned()
+        }
+        (UiLanguage::En, DaemonErrorCode::MissingDependency) => {
+            "Local runtime or model is missing.".to_owned()
+        }
+        (UiLanguage::De, _) => "Audiodatei konnte nicht transkribiert werden.".to_owned(),
+        (UiLanguage::En, _) => "Failed to transcribe audio file.".to_owned(),
+    }
+}
+
+#[tauri::command]
+pub fn get_file_transcription_context(
+    state: State<'_, DesktopState>,
+) -> FileTranscriptionContextPayload {
+    let cfg = state.daemon.config();
+    let (ui_language, resolved_lang) = load_ui_language_pref(&state.preferences);
+    let theme_pref = get_theme_preference(state);
+    FileTranscriptionContextPayload {
+        mode: cfg.mode.as_str().to_owned(),
+        model: effective_model_name(&cfg),
+        language: cfg.language,
+        refine: cfg.refine,
+        refine_model: cfg.refine_model,
+        ui_language: ui_language.to_owned(),
+        resolved_ui_language: resolved_lang.as_str().to_owned(),
+        theme: theme_pref.theme,
+        accent: theme_pref.accent,
+        supported_extensions: SUPPORTED_AUDIO_EXTENSIONS.to_vec(),
+    }
+}
+
+#[tauri::command]
+pub async fn pick_audio_file(
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+) -> Result<Option<String>, String> {
+    let (_, lang) = load_ui_language_pref(&state.preferences);
+    let (title, filter_name) = match lang {
+        UiLanguage::De => ("Audiodatei auswählen", "Audiodateien"),
+        UiLanguage::En => ("Select Audio File", "Audio Files"),
+    };
+
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let mut builder = app
+        .dialog()
+        .file()
+        .set_title(title)
+        .add_filter(filter_name, SUPPORTED_AUDIO_EXTENSIONS);
+    if let Some(window) = app.get_webview_window(TRANSCRIBE_WINDOW_LABEL) {
+        builder = builder.set_parent(&window);
+    }
+    builder.pick_file(move |picked| {
+        let _ = tx.send(picked);
+    });
+
+    match rx.await {
+        Ok(Some(file_path)) => file_path
+            .into_path()
+            .map(|p| Some(p.to_string_lossy().into_owned()))
+            .map_err(|err| format!("Unsupported file path: {err}")),
+        Ok(None) | Err(_) => Ok(None),
+    }
+}
+
+#[tauri::command]
+pub async fn transcribe_audio_file(
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+    path: String,
+) -> Result<FileTranscriptionResponse, String> {
+    let (_, lang) = load_ui_language_pref(&state.preferences);
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return Err(match lang {
+            UiLanguage::De => "Bitte zuerst eine Audiodatei auswählen.".to_owned(),
+            UiLanguage::En => "Please select an audio file first.".to_owned(),
+        });
+    }
+    let audio_path = PathBuf::from(trimmed);
+    let file_name = audio_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("audio")
+        .to_owned();
+
+    let (job_id, cancel_rx) = state.begin_file_transcription();
+    let _cleanup = FileJobCleanupGuard {
+        state: state.inner(),
+        job_id,
+    };
+
+    let cfg = state.daemon.config();
+    let progress_app = app.clone();
+    let outcome = state
+        .backend
+        .transcribe_audio_file(&audio_path, &cfg, cancel_rx, move |progress| {
+            emit_to_transcribe_if_open(
+                &progress_app,
+                FILE_TRANSCRIPTION_PROGRESS_EVENT,
+                &FileTranscriptionProgressPayload { job_id, progress },
+            );
+        })
+        .await;
+
+    match outcome {
+        Ok(result) => {
+            let trimmed_text = result.text.trim();
+            if !trimmed_text.is_empty() {
+                state.daemon.record_last_transcript(result.text.clone());
+                state.update_status(|s| s.last_transcript = Some(result.text.clone()));
+                let history = Arc::clone(&state.history);
+                let text = result.text.clone();
+                let mode = result.provider.clone();
+                let language = result.language.clone();
+                let refined = result.refined;
+                let source_label = format!("Audio: {file_name}");
+                let _ = tokio::task::spawn_blocking(move || {
+                    let _ = history.save_transcript(
+                        &text,
+                        Some(&mode),
+                        language.as_deref(),
+                        refined,
+                        Some(&source_label),
+                    );
+                })
+                .await;
+            }
+
+            Ok(FileTranscriptionResponse {
+                text: result.text,
+                provider: result.provider,
+                model: result.model,
+                language: result.language,
+                refined: result.refined,
+                elapsed_secs: result.elapsed_secs,
+                file_name,
+                cancelled: false,
+            })
+        }
+        Err(FileTranscriptionError::Cancelled) => Ok(FileTranscriptionResponse {
+            text: String::new(),
+            provider: cfg.mode.as_str().to_owned(),
+            model: effective_model_name(&cfg),
+            language: cfg.language,
+            refined: false,
+            elapsed_secs: 0.0,
+            file_name,
+            cancelled: true,
+        }),
+        Err(FileTranscriptionError::Failed(err)) => {
+            Err(format_file_transcription_error(&err, lang))
+        }
+    }
+}
+
+#[tauri::command]
+pub fn cancel_file_transcription(state: State<'_, DesktopState>) -> bool {
+    state.cancel_file_transcription()
 }
 
 #[cfg(test)]
@@ -1702,5 +1961,27 @@ mod tests {
             ..SaveSettingsInput::default()
         };
         assert!(build_env_updates(&bad_patch).is_err());
+    }
+
+    #[test]
+    fn format_file_transcription_error_prefers_detail_and_localizes_fallbacks() {
+        let with_detail = DaemonStatusError::new(
+            DaemonErrorCode::Connection,
+            Some("openai API returned HTTP 413".to_owned()),
+        );
+        assert_eq!(
+            format_file_transcription_error(&with_detail, UiLanguage::De),
+            "openai API returned HTTP 413"
+        );
+
+        let missing_key = DaemonStatusError::new(DaemonErrorCode::MissingApiKey, None);
+        assert!(
+            format_file_transcription_error(&missing_key, UiLanguage::De)
+                .contains("API-Schlüssel fehlt")
+        );
+        assert!(
+            format_file_transcription_error(&missing_key, UiLanguage::En)
+                .contains("API key missing")
+        );
     }
 }

@@ -649,6 +649,74 @@ function createPreviewStore() {
             release_url: "https://github.com/KLIEBHAN/pulsescribe/releases/tag/v2.2.0",
           },
         ];
+      case "get_file_transcription_context":
+        return {
+          mode: settings.mode,
+          model: settings.mode === "local" ? settings.local_model : settings.model,
+          language: settings.language === "auto" ? null : settings.language,
+          refine: settings.refine,
+          refine_model: settings.refine ? settings.refine_model : null,
+          ui_language: uiLanguagePref,
+          resolved_ui_language: uiLanguageResolved,
+          theme: themePref.theme,
+          accent: themePref.accent,
+          supported_extensions: [
+            "opus", "ogg", "oga", "mp3", "mp2", "mp1", "m4a", "mp4", "aac",
+            "wav", "flac", "webm", "mkv", "aiff", "aif", "caf",
+          ],
+        };
+      case "pick_audio_file":
+        return "/Users/demo/Downloads/sprachnachricht.opus";
+      case "transcribe_audio_file": {
+        const rawPath = String(args?.path || "");
+        const fileName = rawPath.split(/[\\/]/).pop() || "audio.opus";
+        const model = settings.mode === "local" ? settings.local_model : settings.model;
+        let cancelled = false;
+        const cancelListener = () => { cancelled = true; };
+        window.__pulsescribePreviewCancelFile = cancelListener;
+        emitPreview("pulsescribe://file-transcription-progress", { job_id: 1, stage: "decoding" });
+        await new Promise((r) => setTimeout(r, 180));
+        if (cancelled) {
+          return { text: "", provider: settings.mode, model, language: settings.language, refined: false, elapsed_secs: 0, file_name: fileName, cancelled: true };
+        }
+        emitPreview("pulsescribe://file-transcription-progress", { job_id: 1, stage: "transcribing" });
+        await new Promise((r) => setTimeout(r, 220));
+        if (cancelled) {
+          return { text: "", provider: settings.mode, model, language: settings.language, refined: false, elapsed_secs: 0, file_name: fileName, cancelled: true };
+        }
+        if (settings.refine) {
+          emitPreview("pulsescribe://file-transcription-progress", { job_id: 1, stage: "refining" });
+          await new Promise((r) => setTimeout(r, 140));
+        }
+        const text = `Hallo Fabian, hier ist das transkribierte Beispiel aus ${fileName}. Alle Formate wie OPUS, MP3 und M4A laufen direkt über dein aktuell gesetztes Modell.`;
+        history = [
+          {
+            timestamp: localIsoStamp(0),
+            text,
+            mode: settings.mode,
+            language: settings.language,
+            app: `Audio: ${fileName}`,
+            refined: settings.refine,
+          },
+          ...history,
+        ];
+        return {
+          text,
+          provider: settings.mode,
+          model,
+          language: settings.language === "auto" ? null : settings.language,
+          refined: settings.refine,
+          elapsed_secs: 0.54,
+          file_name: fileName,
+          cancelled: false,
+        };
+      }
+      case "cancel_file_transcription":
+        if (typeof window.__pulsescribePreviewCancelFile === "function") {
+          window.__pulsescribePreviewCancelFile();
+          return true;
+        }
+        return false;
       default:
         throw new Error(`Unhandled preview command: ${cmd}`);
     }

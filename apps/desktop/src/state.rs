@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use pulsescribe_core::paths::AppPaths;
@@ -13,6 +13,7 @@ use pulsescribe_daemon::{DaemonHandle, LiveDictationBackend};
 use pulsescribe_local_asr::{LocalAsrManager, ModelDownloader};
 use pulsescribe_overlay::OverlayHandle;
 use pulsescribe_platform::PermissionsChecker;
+use tokio::sync::watch;
 
 use crate::update_install::UpdateController;
 
@@ -65,6 +66,11 @@ impl Drop for ModelOpGuard {
     }
 }
 
+struct ActiveFileTranscription {
+    job_id: u64,
+    cancel_tx: watch::Sender<bool>,
+}
+
 /// Application state managed by Tauri (`app.manage(DesktopState)`).
 pub struct DesktopState {
     pub config_dir: PathBuf,
@@ -81,6 +87,8 @@ pub struct DesktopState {
     pub overlay: OverlayHandle,
     pub updater: Arc<UpdateController>,
     active_model_ops: Arc<Mutex<HashMap<String, ActiveModelOp>>>,
+    active_file_job: Mutex<Option<ActiveFileTranscription>>,
+    file_job_seq: AtomicU64,
     status_cache: Mutex<CachedDaemonStatus>,
     pending_route: Mutex<String>,
     quitting: AtomicBool,
@@ -120,6 +128,8 @@ impl DesktopState {
             overlay,
             updater,
             active_model_ops: Arc::new(Mutex::new(HashMap::new())),
+            active_file_job: Mutex::new(None),
+            file_job_seq: AtomicU64::new(0),
             status_cache: Mutex::new(CachedDaemonStatus {
                 state: initial_state,
                 ..CachedDaemonStatus::default()
@@ -251,5 +261,50 @@ impl DesktopState {
             .collect();
         ids.sort();
         ids
+    }
+
+    /// Start a new audio-file transcription job, cancelling any previously running one.
+    pub fn begin_file_transcription(&self) -> (u64, watch::Receiver<bool>) {
+        let job_id = self.file_job_seq.fetch_add(1, Ordering::Relaxed) + 1;
+        let (cancel_tx, cancel_rx) = watch::channel(false);
+        let previous = {
+            let mut slot = self
+                .active_file_job
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            slot.replace(ActiveFileTranscription { job_id, cancel_tx })
+        };
+        if let Some(prev) = previous {
+            let _ = prev.cancel_tx.send(true);
+        }
+        (job_id, cancel_rx)
+    }
+
+    /// Clear the active audio-file transcription slot if it still matches `job_id`.
+    pub fn finish_file_transcription(&self, job_id: u64) {
+        let mut slot = self
+            .active_file_job
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if slot.as_ref().is_some_and(|active| active.job_id == job_id) {
+            slot.take();
+        }
+    }
+
+    /// Cancel any in-flight audio-file transcription job; returns `true` if one was active.
+    pub fn cancel_file_transcription(&self) -> bool {
+        let active = {
+            let mut slot = self
+                .active_file_job
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            slot.take()
+        };
+        if let Some(job) = active {
+            let _ = job.cancel_tx.send(true);
+            true
+        } else {
+            false
+        }
     }
 }
