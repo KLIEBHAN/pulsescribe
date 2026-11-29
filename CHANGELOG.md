@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.5.2] - 2026-11-29
+
+### Fixed
+
+- **OpenAI-compatible `.m4a`/`.mp4`/`.webm` file transcription** – Narrow direct-upload passthrough
+  for `openai_compatible` servers to `.mp3`, `.wav`, and `.flac` so container formats (`.m4a`,
+  `.mp4`, `.webm`, `.ogg`) are decoded locally via `pulsescribe-audio` into 16 kHz mono WAV before
+  upload, ensuring compatibility with `libsndfile`/WAV-only self-hosted servers and stripping video
+  tracks (#256).
+- **Automatic HTTP 503 retry for OpenAI-compatible servers** – Retry HTTP 503 responses in
+  `OpenAiCompatibleProvider::transcribe` with bounded exponential backoff (`250 ms`, `500 ms`,
+  `1000 ms`, `2000 ms`; up to 4 retries) so overlapping dictations against single-GPU/MLX servers
+  recover seamlessly while leaving non-503 errors untouched and preserving cooperative cancellation
+  (#256).
+
 ## [2.5.1] - 2026-11-29
 
 ### Fixed

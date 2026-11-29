@@ -244,7 +244,7 @@ function createPreviewStore() {
     switch (cmd) {
       case "get_app_state":
         return {
-          version: "2.5.1",
+          version: "2.5.2",
           platform: "macos",
           paste_shortcut: "⌘V",
           config_dir: "~/.pulsescribe",
@@ -487,7 +487,7 @@ function createPreviewStore() {
           path: "~/.pulsescribe/diagnostics-preview.json",
           preview: JSON.stringify(
             {
-              version: "2.5.1",
+              version: "2.5.2",
               os: "macos",
               mode: settings.mode,
               permissions,
@@ -499,7 +499,7 @@ function createPreviewStore() {
         };
       case "get_update_state":
         return {
-          current_version: "2.5.1",
+          current_version: "2.5.2",
           status: "idle",
           latest_version: null,
           release_url: null,
@@ -515,9 +515,9 @@ function createPreviewStore() {
         };
       case "check_for_updates":
         return {
-          current_version: "2.5.1",
+          current_version: "2.5.2",
           status: "idle",
-          latest_version: "2.5.1",
+          latest_version: "2.5.2",
           release_url: "https://github.com/KLIEBHAN/pulsescribe/releases",
           release_notes: null,
           asset_name: null,
@@ -531,7 +531,7 @@ function createPreviewStore() {
         };
       case "download_update":
         return {
-          current_version: "2.5.1",
+          current_version: "2.5.2",
           status: "ready",
           latest_version: "2.6.0",
           release_url: "https://github.com/KLIEBHAN/pulsescribe/releases/tag/v2.6.0",
@@ -547,7 +547,7 @@ function createPreviewStore() {
         };
       case "install_update":
         return {
-          current_version: "2.5.1",
+          current_version: "2.5.2",
           status: "ready",
           latest_version: "2.6.0",
           release_url: "https://github.com/KLIEBHAN/pulsescribe/releases/tag/v2.6.0",
@@ -563,6 +563,23 @@ function createPreviewStore() {
         };
       case "get_changelog":
         return [
+          {
+            version: "2.5.2",
+            date: "2026-11-29",
+            summary: "Reliable M4A/MP4/WebM uploads and HTTP 503 retries for OpenAI-compatible servers",
+            changes: [
+              {
+                title: "Local WAV transcoding for OpenAI-compatible file uploads",
+                body: "Transcodes `.m4a`, `.mp4`, `.webm`, and `.ogg` locally to 16 kHz mono WAV before uploading to `openai_compatible` servers, ensuring compatibility with `libsndfile`/WAV backends and stripping video tracks.",
+              },
+              {
+                title: "Automatic retry on HTTP 503 busy responses",
+                body: "Retries HTTP 503 responses in `OpenAiCompatibleProvider` with bounded exponential backoff (`250 ms` → `500 ms` → `1000 ms` → `2000 ms`) so overlapping requests against serialized single-GPU/MLX servers recover seamlessly.",
+              },
+            ],
+            note: null,
+            release_url: "https://github.com/KLIEBHAN/pulsescribe/releases/tag/v2.5.2",
+          },
           {
             version: "2.5.1",
             date: "2026-11-29",
