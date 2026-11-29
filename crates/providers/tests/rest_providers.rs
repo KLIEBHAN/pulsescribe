@@ -112,6 +112,45 @@ async fn spawn_mock_server(response: MockResponse) -> (String, oneshot::Receiver
     (format!("http://{addr}/v1"), rx)
 }
 
+async fn spawn_mock_sequence_server(
+    responses: Vec<MockResponse>,
+) -> (
+    String,
+    std::sync::Arc<std::sync::Mutex<Vec<CapturedRequest>>>,
+    tokio::task::JoinHandle<()>,
+) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let captured = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let captured_task = std::sync::Arc::clone(&captured);
+
+    let handle = tokio::spawn(async move {
+        for response in responses {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                break;
+            };
+            let req = read_http_request(&mut socket).await;
+            captured_task.lock().unwrap().push(req);
+
+            if !response.delay.is_zero() {
+                tokio::time::sleep(response.delay).await;
+            }
+            let payload = response.body.as_bytes();
+            let reply = format!(
+                "HTTP/1.1 {} OK\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                response.status,
+                response.content_type,
+                payload.len()
+            );
+            let _ = socket.write_all(reply.as_bytes()).await;
+            let _ = socket.write_all(payload).await;
+            let _ = socket.shutdown().await;
+        }
+    });
+
+    (format!("http://{addr}/v1"), captured, handle)
+}
+
 async fn read_http_request(socket: &mut TcpStream) -> CapturedRequest {
     let mut raw = Vec::new();
     let mut buf = [0_u8; 4096];
@@ -531,4 +570,110 @@ async fn api_error_status_and_list_models_timeout_return_typed_errors() {
         .await
         .unwrap_err();
     assert!(matches!(timeout_err, ProviderError::Http(ref e) if e.is_timeout()));
+}
+
+#[tokio::test]
+async fn openai_compatible_retries_http_503_until_success_and_reuploads_audio() {
+    let payload = b"RIFF-retry-audio-payload";
+    let audio = TempAudioFile::new("wav", payload);
+    let (base_url, captured, handle) = spawn_mock_sequence_server(vec![
+        MockResponse::error(503, r#"{"error":{"message":"Whisper is busy"}}"#),
+        MockResponse::error(503, r#"{"error":{"message":"Whisper is busy"}}"#),
+        MockResponse::ok_json(r#"{"text":"Erfolg nach Retry"}"#),
+    ])
+    .await;
+
+    let client = build_http_client().unwrap();
+    let provider =
+        OpenAiCompatibleProvider::new(client, base_url, None, Some("parakeet-ultra".to_string()))
+            .unwrap()
+            .with_retry_delays(vec![Duration::from_millis(5), Duration::from_millis(5)]);
+
+    let transcript = provider
+        .transcribe(&TranscriptionRequest::new(&audio.path))
+        .await
+        .unwrap();
+    let _ = handle.await;
+
+    assert_eq!(transcript, "Erfolg nach Retry");
+    let requests = captured.lock().unwrap();
+    assert_eq!(requests.len(), 3);
+    for req in requests.iter() {
+        assert_eq!(req.method, "POST");
+        assert_eq!(req.target, "/v1/audio/transcriptions");
+        let body = String::from_utf8_lossy(&req.body);
+        assert!(body.contains("RIFF-retry-audio-payload"));
+        assert!(body.contains("name=\"model\"\r\n\r\nparakeet-ultra"));
+    }
+}
+
+#[tokio::test]
+async fn openai_compatible_stops_retrying_http_503_after_bounded_attempts() {
+    let audio = TempAudioFile::new("wav", b"RIFF-busy");
+    let (base_url, captured, handle) = spawn_mock_sequence_server(vec![
+        MockResponse::error(503, r#"{"error":{"message":"busy 1"}}"#),
+        MockResponse::error(503, r#"{"error":{"message":"busy 2"}}"#),
+        MockResponse::error(503, r#"{"error":{"message":"busy 3"}}"#),
+        MockResponse::ok_json(r#"{"text":"should not be reached"}"#),
+    ])
+    .await;
+
+    let client = build_http_client().unwrap();
+    let provider = OpenAiCompatibleProvider::new(client, base_url, None, None)
+        .unwrap()
+        .with_retry_delays(vec![Duration::from_millis(5), Duration::from_millis(5)]);
+
+    let err = provider
+        .transcribe(&TranscriptionRequest::new(&audio.path))
+        .await
+        .unwrap_err();
+    handle.abort();
+
+    assert!(matches!(
+        err,
+        ProviderError::ApiStatus {
+            provider: "openai_compatible",
+            status: 503,
+            ref body,
+        } if body.contains("busy 3")
+    ));
+    assert_eq!(captured.lock().unwrap().len(), 3);
+}
+
+#[tokio::test]
+async fn openai_compatible_does_not_retry_non_503_errors() {
+    let audio = TempAudioFile::new("wav", b"RIFF-err");
+    let client = build_http_client().unwrap();
+
+    for status in [401_u16, 422, 500] {
+        let (base_url, captured, handle) = spawn_mock_sequence_server(vec![
+            MockResponse::error(status, r#"{"error":{"message":"hard failure"}}"#),
+            MockResponse::ok_json(r#"{"text":"should not retry"}"#),
+        ])
+        .await;
+
+        let provider = OpenAiCompatibleProvider::new(client.clone(), base_url, None, None)
+            .unwrap()
+            .with_retry_delays(vec![Duration::from_millis(5), Duration::from_millis(5)]);
+
+        let err = provider
+            .transcribe(&TranscriptionRequest::new(&audio.path))
+            .await
+            .unwrap_err();
+        handle.abort();
+
+        assert!(matches!(
+            err,
+            ProviderError::ApiStatus {
+                provider: "openai_compatible",
+                status: actual,
+                ..
+            } if actual == status
+        ));
+        assert_eq!(
+            captured.lock().unwrap().len(),
+            1,
+            "HTTP {status} must not be retried"
+        );
+    }
 }

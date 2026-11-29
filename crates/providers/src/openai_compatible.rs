@@ -6,6 +6,7 @@
 //! - Logs a warning if a non-placeholder API key is sent over plain HTTP to a non-loopback host.
 //! - Exposes `list_server_models()` with a short per-request timeout for settings UI model pickers.
 
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::fmt;
 use std::time::Duration;
@@ -29,6 +30,15 @@ pub const API_KEY_ENV_VAR: &str = "OPENAI_COMPATIBLE_API_KEY";
 pub const MODEL_ENV_VAR: &str = "OPENAI_COMPATIBLE_MODEL";
 pub const PLACEHOLDER_API_KEY: &str = "not-needed";
 pub const DEFAULT_LIST_MODELS_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// Bounded backoff delays used when an OpenAI-compatible server returns HTTP 503
+/// (for example, a single-GPU/MLX server rejecting overlapping STT requests while busy).
+pub const DEFAULT_BUSY_RETRY_DELAYS: &[Duration] = &[
+    Duration::from_millis(250),
+    Duration::from_millis(500),
+    Duration::from_millis(1000),
+    Duration::from_millis(2000),
+];
 
 /// Maximum character length (Unicode scalar values) for non-Whisper OpenAI `prompt` fields.
 ///
@@ -140,6 +150,7 @@ pub struct OpenAiCompatibleProvider {
     base_url: String,
     api_key: Option<String>,
     default_model: String,
+    retry_delays: Cow<'static, [Duration]>,
 }
 
 impl fmt::Debug for OpenAiCompatibleProvider {
@@ -189,7 +200,16 @@ impl OpenAiCompatibleProvider {
             base_url,
             api_key,
             default_model,
+            retry_delays: Cow::Borrowed(DEFAULT_BUSY_RETRY_DELAYS),
         })
+    }
+
+    /// Override the backoff delays used when the server responds with HTTP 503.
+    ///
+    /// Pass an empty `Vec` to disable retries.
+    pub fn with_retry_delays(mut self, delays: impl Into<Vec<Duration>>) -> Self {
+        self.retry_delays = Cow::Owned(delays.into());
+        self
     }
 
     /// Create a provider reading `OPENAI_COMPATIBLE_*` variables (never `OPENAI_API_KEY`).
@@ -244,21 +264,45 @@ impl OpenAiCompatibleProvider {
             "starting cloud transcription"
         );
 
-        let response = post_multipart_transcription(
-            &self.client,
-            MultipartTranscriptionParams {
-                provider: Self::NAME,
-                url,
-                api_key: effective_api_key(self.api_key.as_deref()),
-                audio_path: &request.audio_path,
-                model,
-                language: language.as_deref(),
-                response_format: "json",
-                temperature: None,
-                prompt: prompt.as_deref(),
-            },
-        )
-        .await?;
+        let mut attempt = 0usize;
+        let response = loop {
+            let result = post_multipart_transcription(
+                &self.client,
+                MultipartTranscriptionParams {
+                    provider: Self::NAME,
+                    url: url.clone(),
+                    api_key: effective_api_key(self.api_key.as_deref()),
+                    audio_path: &request.audio_path,
+                    model,
+                    language: language.as_deref(),
+                    response_format: "json",
+                    temperature: None,
+                    prompt: prompt.as_deref(),
+                },
+            )
+            .await;
+
+            match result {
+                Ok(resp) => break resp,
+                Err(ProviderError::ApiStatus { status: 503, .. })
+                    if attempt < self.retry_delays.len() =>
+                {
+                    let delay = self.retry_delays[attempt];
+                    attempt += 1;
+                    tracing::info!(
+                        provider = Self::NAME,
+                        attempt,
+                        max_retries = self.retry_delays.len(),
+                        delay_ms = delay.as_millis() as u64,
+                        "server returned HTTP 503; retrying transcription"
+                    );
+                    if !delay.is_zero() {
+                        tokio::time::sleep(delay).await;
+                    }
+                }
+                Err(err) => return Err(err),
+            }
+        };
 
         // We always request `response_format=json`; tolerate servers that omit the JSON
         // Content-Type header while still returning a JSON object, or fall back to plain text.
