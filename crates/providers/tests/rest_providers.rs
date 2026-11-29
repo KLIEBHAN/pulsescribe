@@ -353,6 +353,31 @@ async fn openai_compatible_transcribes_with_placeholder_key_and_lists_deduped_mo
     let body_text = String::from_utf8_lossy(&captured.body);
     assert!(body_text.contains("name=\"model\"\r\n\r\nfaster-whisper-large-v3"));
     assert!(body_text.contains("name=\"response_format\"\r\n\r\njson"));
+    assert!(!body_text.contains("name=\"prompt\""));
+
+    let (prompt_url, prompt_rx) =
+        spawn_mock_server(MockResponse::ok_json(r#"{"text":"PulseScribe und TATEX"}"#)).await;
+    let prompt_provider = OpenAiCompatibleProvider::new(
+        client.clone(),
+        prompt_url,
+        None,
+        Some("qwen3-asr-0.6b".to_string()),
+    )
+    .unwrap();
+    let prompt_transcript = prompt_provider
+        .transcribe(&TranscriptionRequest::new(&audio.path).with_keywords(vec![
+            "PulseScribe".to_string(),
+            "pulsescribe".to_string(),
+            "TATEX GmbH".to_string(),
+            "Kliebhan".to_string(),
+        ]))
+        .await
+        .unwrap();
+    assert_eq!(prompt_transcript, "PulseScribe und TATEX");
+    let prompt_captured = prompt_rx.await.unwrap();
+    let prompt_body = String::from_utf8_lossy(&prompt_captured.body);
+    assert!(prompt_body.contains("name=\"model\"\r\n\r\nqwen3-asr-0.6b"));
+    assert!(prompt_body.contains("name=\"prompt\"\r\n\r\nPulseScribe, TATEX GmbH, Kliebhan"));
 
     let (models_url, models_rx) = spawn_mock_server(MockResponse::ok_json(
         r#"{"data":[{"id":"whisper-1"},{"id":"parakeet-v3"},{"id":"whisper-1"},{"id":""}]}"#,

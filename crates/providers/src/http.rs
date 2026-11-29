@@ -221,6 +221,7 @@ pub(crate) struct MultipartTranscriptionParams<'a> {
     pub language: Option<&'a str>,
     pub response_format: &'a str,
     pub temperature: Option<&'a str>,
+    pub prompt: Option<&'a str>,
 }
 
 /// Send an OpenAI-compatible multipart `/audio/transcriptions` request streaming audio from disk.
@@ -252,6 +253,9 @@ pub(crate) async fn post_multipart_transcription(
     }
     if let Some(temperature) = params.temperature {
         form = form.text("temperature", temperature.to_string());
+    }
+    if let Some(prompt) = params.prompt.filter(|p| !p.trim().is_empty()) {
+        form = form.text("prompt", prompt.to_string());
     }
 
     let response = client
