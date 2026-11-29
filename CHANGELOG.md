@@ -7,6 +7,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.4.2] - 2026-11-29
+
+### Added
+
+- **Custom vocabulary prompt forwarding for OpenAI-compatible servers** – `openai_compatible`
+  transcription requests now forward configured `~/.pulsescribe/vocabulary.json` keywords as the
+  OpenAI `prompt` field (comma-separated, bounded to 50 terms / 2,000 characters) so self-hosted
+  Whisper/OpenAI-compatible backends apply model-level biasing (#244).
+
+### Changed
+
+- **Faster ANE active-model live preview & zero-decode stop after pauses** – CoreML/ANE Parakeet
+  models (`parakeet-ultra`, `parakeet-v3`) now use a tighter active-model preview cadence
+  (`0.6 s` initial draft wait, `0.35 s` minimum draft interval vs. `1.0 s` / `0.7 s` standard).
+  When you stop dictating during a pause after a settled preview pass and no new speech arrived,
+  PulseScribe reuses the settled transcript directly without a second decode (restricted to
+  silence-trimming engines so Whisper continues decoding the full untrimmed audio) (#245).
+
+### Fixed
+
+- **Settings row layout for long model dropdowns** – Long `<select>` labels (such as
+  **Local Model** next to **Manage**) now truncate with an ellipsis and hover tooltip instead of
+  crushing or overlapping row descriptions, while keeping multi-button rows wrapping cleanly and
+  aligning control heights (#243).
+
 ## [2.4.1] - 2026-11-29
 
 ### Added
