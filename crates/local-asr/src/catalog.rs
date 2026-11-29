@@ -199,6 +199,25 @@ impl LocalEngineKind {
             Self::CoreMlParakeet | Self::Whisper | Self::SherpaOfflineTransducer
         )
     }
+
+    /// Returns `true` when this engine executes on Apple Neural Engine with sub-100 ms latency
+    /// and cooperative mid-decode cancellation, justifying a tighter live-preview cadence.
+    pub const fn prefers_fast_preview_cadence(self) -> bool {
+        matches!(self, Self::CoreMlParakeet)
+    }
+
+    /// Returns `true` when this offline engine normalizes input via `trim_leading_trailing_silence`
+    /// before inference, so equal trimmed slices guarantee bit-for-bit identical model inputs.
+    pub const fn trims_silence_before_inference(self) -> bool {
+        matches!(
+            self,
+            Self::CoreMlParakeet
+                | Self::SherpaOfflineTransducer
+                | Self::SherpaOfflineCanary
+                | Self::SherpaOfflineCohere
+                | Self::SherpaOfflineQwen3Asr
+        )
+    }
 }
 
 /// Returns `true` when `model_name` supports periodic live preview with the active local model.
@@ -212,6 +231,18 @@ pub fn model_supports_active_preview(model_name: Option<&str>) -> bool {
         // Non-catalog names refer to custom Whisper GGML files, which support abort callbacks.
         None => true,
     }
+}
+
+/// Returns `true` when `model_name` resolves to an ultra-fast CoreML/ANE engine that benefits
+/// from tighter active-model live-preview intervals.
+pub fn model_prefers_fast_preview_cadence(model_name: Option<&str>) -> bool {
+    resolve_model_spec(model_name).is_some_and(|spec| spec.engine.prefers_fast_preview_cadence())
+}
+
+/// Returns `true` when `model_name` normalizes audio via `trim_leading_trailing_silence` before
+/// inference (`CoreMlParakeet` and offline `sherpa-onnx` engines; `false` for Whisper).
+pub fn model_trims_silence_before_inference(model_name: Option<&str>) -> bool {
+    resolve_model_spec(model_name).is_some_and(|spec| spec.engine.trims_silence_before_inference())
 }
 
 /// Immutable specification of a downloadable local ASR model.
@@ -902,5 +933,25 @@ mod tests {
         assert!(!model_supports_active_preview(Some("cohere-transcribe")));
         assert!(!model_supports_active_preview(Some("qwen3-asr-0.6b")));
         assert!(!model_supports_active_preview(Some("nemotron-streaming")));
+
+        assert!(!model_prefers_fast_preview_cadence(Some("large-v3-turbo")));
+        assert!(!model_prefers_fast_preview_cadence(Some("canary-1b-v2")));
+        assert_eq!(
+            model_prefers_fast_preview_cadence(Some("parakeet-ultra")),
+            cfg!(all(
+                target_os = "macos",
+                target_arch = "aarch64",
+                feature = "local-coreml"
+            ))
+        );
+
+        assert!(model_trims_silence_before_inference(Some("parakeet-ultra")));
+        assert!(model_trims_silence_before_inference(Some("parakeet-v3")));
+        assert!(!model_trims_silence_before_inference(Some(
+            "large-v3-turbo"
+        )));
+        assert!(!model_trims_silence_before_inference(Some(
+            "/custom/model.bin"
+        )));
     }
 }

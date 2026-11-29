@@ -23,7 +23,8 @@ use pulsescribe_core::{
     apply_vocabulary_corrections, DaemonErrorCode, DaemonStatusError, PromptsStore, VocabularyStore,
 };
 use pulsescribe_local_asr::{
-    model_supports_active_preview, resolve_model_spec, DownloadProgress, LocalAsrError,
+    model_prefers_fast_preview_cadence, model_supports_active_preview,
+    model_trims_silence_before_inference, resolve_model_spec, DownloadProgress, LocalAsrError,
     LocalAsrManager, LocalAsrRequest, LocalStreamingSession, ModelCache, ModelDownloader,
     ModelSpec,
 };
@@ -43,7 +44,9 @@ use tokio::sync::{mpsc, oneshot, watch, Mutex as AsyncMutex};
 use tokio::task::JoinHandle;
 
 use crate::config::{DaemonConfig, DaemonMode, LocalPreviewMode};
-use crate::local_preview::{run_active_model_preview_worker, ActiveModelPreviewParams};
+use crate::local_preview::{
+    run_active_model_preview_worker, ActiveModelPreviewParams, PreviewCadence, SettledPreviewStore,
+};
 use crate::runtime::{ActiveSession, DaemonHandle, DictationBackend, PipelineEvent};
 
 /// Normalized RMS threshold triggering `Listening -> Recording` VAD transition.
@@ -202,6 +205,18 @@ pub trait LocalTranscriber: Send + Sync {
         true
     }
 
+    /// Return `true` when `model` executes on Apple Neural Engine with sub-100 ms latency and
+    /// benefits from tighter live-preview draft spacing (`0.6 s` first draft, `0.35 s` interval).
+    fn prefers_fast_preview_cadence(&self, _model: Option<&str>) -> bool {
+        false
+    }
+
+    /// Return `true` when `model` applies `trim_leading_trailing_silence` before inference,
+    /// allowing settled-preview reuse whenever the trimmed audio slices match bit-for-bit.
+    fn trims_silence_before_inference(&self, _model: Option<&str>) -> bool {
+        true
+    }
+
     /// Open a live local streaming preview session (e.g., Nemotron 3.5) for one dictation run.
     ///
     /// Returns `Ok(None)` when live local preview is unavailable or not downloaded; errors are
@@ -312,6 +327,14 @@ impl LocalTranscriber for LocalAsrManagerTranscriber {
 
     fn supports_active_model_preview(&self, model: Option<&str>) -> bool {
         model_supports_active_preview(model)
+    }
+
+    fn prefers_fast_preview_cadence(&self, model: Option<&str>) -> bool {
+        model_prefers_fast_preview_cadence(model)
+    }
+
+    fn trims_silence_before_inference(&self, model: Option<&str>) -> bool {
+        model_trims_silence_before_inference(model)
     }
 
     fn open_streaming_preview(
@@ -2308,7 +2331,7 @@ async fn run_batch_session(
     let capture_control = Arc::clone(control);
     let capture_events = event_tx.clone();
 
-    let (preview_tx, mut preview_session) = match &backend {
+    let (preview_tx, mut preview_session, settled_preview) = match &backend {
         BatchBackend::Local(local) => match config.local_preview {
             LocalPreviewMode::Streaming => {
                 let (tx, rx) =
@@ -2328,7 +2351,7 @@ async fn run_batch_session(
                         &preview_events,
                     );
                 });
-                (Some(tx), Some((cancel, handle)))
+                (Some(tx), Some((cancel, handle)), None)
             }
             LocalPreviewMode::ActiveModel
                 if local.supports_active_model_preview(config.model.as_deref()) =>
@@ -2340,6 +2363,15 @@ async fn run_batch_session(
                 let model = config.model.clone();
                 let language = config.language.clone();
                 let preview_keywords = keywords.clone();
+                let cadence = if local.prefers_fast_preview_cadence(model.as_deref()) {
+                    PreviewCadence::FAST_ANE
+                } else {
+                    PreviewCadence::STANDARD
+                };
+                let settled = local
+                    .trims_silence_before_inference(model.as_deref())
+                    .then(|| Arc::new(SettledPreviewStore::default()));
+                let settled_for_worker = settled.clone();
                 let preview_events = event_tx.clone();
                 let cancel_worker = Arc::clone(&cancel);
                 let handle = tokio::task::spawn_blocking(move || {
@@ -2348,19 +2380,22 @@ async fn run_batch_session(
                         model,
                         language,
                         keywords: preview_keywords,
+                        cadence,
+                        settled: settled_for_worker,
                         rx,
                         run_id,
                         cancel_flag: cancel_worker,
                         event_tx: &preview_events,
                     });
                 });
-                (Some(tx), Some((cancel, handle)))
+                (Some(tx), Some((cancel, handle)), settled)
             }
-            LocalPreviewMode::ActiveModel | LocalPreviewMode::Off => (None, None),
+            LocalPreviewMode::ActiveModel | LocalPreviewMode::Off => (None, None, None),
         },
-        _ => (None, None),
+        _ => (None, None, None),
     };
 
+    let settled_for_capture = settled_preview.clone();
     let mut capture_handle = tokio::task::spawn_blocking(move || {
         capture_batch_loop(
             factory.as_ref(),
@@ -2369,6 +2404,7 @@ async fn run_batch_session(
             run_id,
             &capture_events,
             preview_tx,
+            settled_for_capture.as_deref(),
         )
     });
 
@@ -2409,6 +2445,16 @@ async fn run_batch_session(
 
     match backend {
         BatchBackend::Local(local) => {
+            if let Some(reused) = settled_preview
+                .as_ref()
+                .and_then(|store| store.take_reusable(&samples_16k))
+            {
+                tracing::debug!(
+                    chars = reused.len(),
+                    "reused settled active-model preview as final transcript"
+                );
+                return Ok((reused, post_stop_started));
+            }
             let cancel_flag = Arc::new(AtomicBool::new(false));
             // If the configured curated local model is not yet cached (for example, dictation
             // triggered before background download completed or after an offline start), download
@@ -2644,6 +2690,7 @@ fn capture_batch_loop(
     run_id: u64,
     event_tx: &mpsc::UnboundedSender<(u64, PipelineEvent)>,
     mut preview_tx: Option<std::sync::mpsc::SyncSender<Vec<f32>>>,
+    settled_preview: Option<&SettledPreviewStore>,
 ) -> Result<(Vec<f32>, bool, Instant), AudioError> {
     let mut samples_16k = Vec::with_capacity(TARGET_SAMPLE_RATE as usize * 4);
     let mut cap_warned = false;
@@ -2657,7 +2704,12 @@ fn capture_batch_loop(
         |chunk_16k| {
             if let Some(tx) = preview_tx.as_ref() {
                 match tx.try_send(chunk_16k.to_vec()) {
-                    Ok(()) | Err(std::sync::mpsc::TrySendError::Full(_)) => {}
+                    Ok(()) => {}
+                    Err(std::sync::mpsc::TrySendError::Full(_)) => {
+                        if let Some(store) = settled_preview {
+                            store.mark_chunk_dropped();
+                        }
+                    }
                     Err(std::sync::mpsc::TrySendError::Disconnected(_)) => {
                         // Preview worker exited (e.g., Nemotron not installed); stop cloning chunks.
                         preview_tx = None;
@@ -2665,6 +2717,11 @@ fn capture_batch_loop(
                 }
             }
             let remaining = MAX_BATCH_CAPTURE_SAMPLES.saturating_sub(samples_16k.len());
+            if remaining < chunk_16k.len() {
+                if let Some(store) = settled_preview {
+                    store.mark_chunk_dropped();
+                }
+            }
             if remaining == 0 {
                 if !cap_warned {
                     cap_warned = true;
