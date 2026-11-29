@@ -244,7 +244,7 @@ function createPreviewStore() {
     switch (cmd) {
       case "get_app_state":
         return {
-          version: "2.5.0",
+          version: "2.5.1",
           platform: "macos",
           paste_shortcut: "⌘V",
           config_dir: "~/.pulsescribe",
@@ -487,7 +487,7 @@ function createPreviewStore() {
           path: "~/.pulsescribe/diagnostics-preview.json",
           preview: JSON.stringify(
             {
-              version: "2.5.0",
+              version: "2.5.1",
               os: "macos",
               mode: settings.mode,
               permissions,
@@ -499,7 +499,7 @@ function createPreviewStore() {
         };
       case "get_update_state":
         return {
-          current_version: "2.5.0",
+          current_version: "2.5.1",
           status: "idle",
           latest_version: null,
           release_url: null,
@@ -515,9 +515,9 @@ function createPreviewStore() {
         };
       case "check_for_updates":
         return {
-          current_version: "2.5.0",
+          current_version: "2.5.1",
           status: "idle",
-          latest_version: "2.5.0",
+          latest_version: "2.5.1",
           release_url: "https://github.com/KLIEBHAN/pulsescribe/releases",
           release_notes: null,
           asset_name: null,
@@ -531,7 +531,7 @@ function createPreviewStore() {
         };
       case "download_update":
         return {
-          current_version: "2.5.0",
+          current_version: "2.5.1",
           status: "ready",
           latest_version: "2.6.0",
           release_url: "https://github.com/KLIEBHAN/pulsescribe/releases/tag/v2.6.0",
@@ -547,7 +547,7 @@ function createPreviewStore() {
         };
       case "install_update":
         return {
-          current_version: "2.5.0",
+          current_version: "2.5.1",
           status: "ready",
           latest_version: "2.6.0",
           release_url: "https://github.com/KLIEBHAN/pulsescribe/releases/tag/v2.6.0",
@@ -563,6 +563,19 @@ function createPreviewStore() {
         };
       case "get_changelog":
         return [
+          {
+            version: "2.5.1",
+            date: "2026-11-29",
+            summary: "WhatsApp & non-EOS Ogg Opus audio decoding fix",
+            changes: [
+              {
+                title: "Fix decoding for WhatsApp `.opus` voice notes",
+                body: "Treats an Ogg demuxer EOF right after the last decoded packet as a clean stream end so WhatsApp and other non-EOS Ogg Opus files transcribe cleanly.",
+              },
+            ],
+            note: null,
+            release_url: "https://github.com/KLIEBHAN/pulsescribe/releases/tag/v2.5.1",
+          },
           {
             version: "2.5.0",
             date: "2026-11-29",
