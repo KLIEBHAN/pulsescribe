@@ -51,6 +51,12 @@ pub enum AudioError {
 
     #[error("audio contains no samples")]
     EmptyAudio,
+
+    #[error("audio decoding cancelled")]
+    Cancelled,
+
+    #[error("audio exceeds maximum decoded size: {0}")]
+    TooLarge(String),
 }
 
 /// Interleaved `f32` audio buffer with validated sample rate, channel count, and frame alignment.
@@ -157,7 +163,11 @@ pub(crate) fn validate_format(
 }
 
 pub use capture::{AudioRecorder, CaptureConfig, CaptureStream};
-pub use decode::{decode_bytes, decode_file, decode_file_to_mono_16k};
+pub use decode::{
+    decode_bytes, decode_bytes_to_mono_16k_cancellable, decode_file, decode_file_to_mono_16k,
+    decode_file_to_mono_16k_cancellable, is_supported_audio_extension,
+    MAX_DECODED_AUDIO_SAMPLES_16K, SUPPORTED_AUDIO_EXTENSIONS,
+};
 pub use device::{
     list_input_devices, platform_audio_blocksize, preferred_device_from_env,
     select_input_device_index, windows_audio_blocksize, InputDeviceInfo, INPUT_DEVICE_ENV_VAR,

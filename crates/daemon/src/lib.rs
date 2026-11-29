@@ -26,9 +26,11 @@ pub use ipc::{
     IPC_COMMAND_FILENAME, IPC_POLL_INTERVAL, IPC_RESPONSE_FILENAME,
 };
 pub use live_backend::{
-    AudioSource, AudioSourceFactory, CpalAudioSourceFactory, LiveDictationBackend,
-    LocalAsrManagerTranscriber, LocalPreloadObserver, LocalTranscriber, LocalTranscriptionRequest,
-    ProviderEndpoints, AUDIO_LEVEL_EMIT_INTERVAL, CAPTURE_POLL_INTERVAL, MAX_BATCH_CAPTURE_SAMPLES,
+    cloud_provider_accepts_extension_directly, effective_model_name, AudioSource,
+    AudioSourceFactory, CpalAudioSourceFactory, FileTranscriptionError, FileTranscriptionProgress,
+    FileTranscriptionResult, LiveDictationBackend, LocalAsrManagerTranscriber,
+    LocalPreloadObserver, LocalTranscriber, LocalTranscriptionRequest, ProviderEndpoints,
+    AUDIO_LEVEL_EMIT_INTERVAL, CAPTURE_POLL_INTERVAL, MAX_BATCH_CAPTURE_SAMPLES,
     SPEECH_VAD_THRESHOLD_RMS,
 };
 pub use platform_bundle::{DaemonPlatform, NoopHotkeyBackend, NoopHotkeyRegistration};

@@ -1,20 +1,54 @@
-//! Multi-format audio file decoding via `symphonia` (WAV, MP3, AAC/M4A, OGG/Vorbis, FLAC).
+//! Multi-format audio file decoding via `symphonia` and `symphonia-opus`
+//! (OPUS, OGG/Vorbis, MP3/MP2/MP1, M4A/MP4/AAC/ALAC, WAV, FLAC, WebM/MKV, AIFF, CAF).
 
 use std::fs::File;
 use std::io::Cursor;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::OnceLock;
 
 use symphonia::core::codecs::audio::AudioDecoderOptions;
+use symphonia::core::codecs::registry::CodecRegistry;
 use symphonia::core::codecs::CodecParameters;
+use symphonia::core::common::Tier;
 use symphonia::core::errors::Error as SymphoniaError;
 use symphonia::core::formats::probe::Hint;
 use symphonia::core::formats::{FormatOptions, TrackType};
 use symphonia::core::io::{MediaSource, MediaSourceStream, MediaSourceStreamOptions};
 use symphonia::core::meta::MetadataOptions;
+use symphonia_opus::OpusDecoder;
 
-use crate::{AudioBuffer, AudioError};
+use crate::level::downmix_to_mono_into;
+use crate::resample::MonoResampler;
+use crate::{AudioBuffer, AudioError, TARGET_SAMPLE_RATE};
 
-/// Decode an audio file on disk (WAV, MP3, M4A/AAC, OGG/Vorbis, FLAC) into interleaved `f32` PCM.
+/// Maximum decoded 16 kHz mono sample count accepted by bounded file decoding (~2 hours, ~440 MiB).
+pub const MAX_DECODED_AUDIO_SAMPLES_16K: usize = (TARGET_SAMPLE_RATE as usize) * 60 * 120;
+
+/// File extensions supported by PulseScribe's audio decoder and file-transcription picker.
+pub const SUPPORTED_AUDIO_EXTENSIONS: &[&str] = &[
+    "opus", "ogg", "oga", "mp3", "mp2", "mp1", "m4a", "mp4", "aac", "wav", "flac", "webm", "mkv",
+    "aiff", "aif", "caf",
+];
+
+/// Return `true` when `ext` (with or without a leading `.`) is a supported audio file extension.
+pub fn is_supported_audio_extension(ext: &str) -> bool {
+    let normalized = ext.trim().trim_start_matches('.').to_ascii_lowercase();
+    SUPPORTED_AUDIO_EXTENSIONS.contains(&normalized.as_str())
+}
+
+fn codec_registry() -> &'static CodecRegistry {
+    static REGISTRY: OnceLock<CodecRegistry> = OnceLock::new();
+    REGISTRY.get_or_init(|| {
+        let mut registry = CodecRegistry::new();
+        symphonia::default::register_enabled_codecs(&mut registry);
+        registry.register_audio_decoder_at_tier::<OpusDecoder>(Tier::Fallback);
+        registry
+    })
+}
+
+/// Decode an audio file on disk (OPUS, MP3, M4A/AAC/ALAC, OGG/Vorbis, WAV, FLAC, WebM, AIFF, CAF)
+/// into interleaved `f32` PCM.
 pub fn decode_file(path: &Path) -> Result<AudioBuffer, AudioError> {
     let file = File::open(path)?;
     let ext = path.extension().and_then(|e| e.to_str());
@@ -31,13 +65,68 @@ pub fn decode_bytes(
 
 /// Decode any supported audio file directly into 16 kHz mono `f32` samples.
 pub fn decode_file_to_mono_16k(path: &Path) -> Result<Vec<f32>, AudioError> {
-    decode_file(path)?.into_mono_16k()
+    let never_cancel = AtomicBool::new(false);
+    decode_file_to_mono_16k_cancellable(path, &never_cancel, MAX_DECODED_AUDIO_SAMPLES_16K)
 }
 
-fn decode_media_source(
+/// Stream-decode any supported audio file directly into 16 kHz mono `f32` samples, downmixing and
+/// resampling packet-by-packet while honoring cooperative cancellation and a hard sample budget.
+pub fn decode_file_to_mono_16k_cancellable(
+    path: &Path,
+    cancel_flag: &AtomicBool,
+    max_samples_16k: usize,
+) -> Result<Vec<f32>, AudioError> {
+    if cancel_flag.load(Ordering::Acquire) {
+        return Err(AudioError::Cancelled);
+    }
+    let file = File::open(path)?;
+    let ext = path.extension().and_then(|e| e.to_str());
+    decode_media_source_to_mono_16k(Box::new(file), ext, cancel_flag, max_samples_16k)
+}
+
+/// Stream-decode an in-memory audio container directly into 16 kHz mono `f32` samples with
+/// cooperative cancellation and a hard output sample budget.
+pub fn decode_bytes_to_mono_16k_cancellable(
+    bytes: Vec<u8>,
+    extension_hint: Option<&str>,
+    cancel_flag: &AtomicBool,
+    max_samples_16k: usize,
+) -> Result<Vec<f32>, AudioError> {
+    if cancel_flag.load(Ordering::Acquire) {
+        return Err(AudioError::Cancelled);
+    }
+    decode_media_source_to_mono_16k(
+        Box::new(Cursor::new(bytes)),
+        extension_hint,
+        cancel_flag,
+        max_samples_16k,
+    )
+}
+
+fn select_audio_track_and_decoder(
+    format: &dyn symphonia::core::formats::FormatReader,
+) -> Result<(u32, Box<dyn symphonia::core::codecs::audio::AudioDecoder>), AudioError> {
+    let track = format
+        .default_track(TrackType::Audio)
+        .ok_or_else(|| AudioError::Decode("no supported audio track found".to_string()))?;
+    let audio_params = match &track.codec_params {
+        Some(CodecParameters::Audio(audio)) => audio.clone(),
+        _ => {
+            return Err(AudioError::Decode(
+                "selected track has no audio codec parameters".to_string(),
+            ));
+        }
+    };
+    let decoder = codec_registry()
+        .make_audio_decoder(&audio_params, &AudioDecoderOptions::default())
+        .map_err(|err| AudioError::Decode(format!("unsupported audio codec: {err}")))?;
+    Ok((track.id, decoder))
+}
+
+fn probe_media_source(
     source: Box<dyn MediaSource>,
     extension_hint: Option<&str>,
-) -> Result<AudioBuffer, AudioError> {
+) -> Result<Box<dyn symphonia::core::formats::FormatReader>, AudioError> {
     let mss = MediaSourceStream::new(source, MediaSourceStreamOptions::default());
 
     let mut hint = Hint::new();
@@ -45,43 +134,46 @@ fn decode_media_source(
         hint.with_extension(ext);
     }
 
-    let mut format = symphonia::default::get_probe()
+    symphonia::default::get_probe()
         .probe(
             &hint,
             mss,
             FormatOptions::default(),
             MetadataOptions::default(),
         )
-        .map_err(|err| AudioError::Decode(format!("failed to probe audio container: {err}")))?;
+        .map_err(|err| AudioError::Decode(format!("failed to probe audio container: {err}")))
+}
 
-    let (track_id, audio_params) = {
-        let track = format
-            .default_track(TrackType::Audio)
-            .ok_or_else(|| AudioError::Decode("no supported audio track found".to_string()))?;
-        let params = match &track.codec_params {
-            Some(CodecParameters::Audio(audio)) => audio.clone(),
-            _ => {
-                return Err(AudioError::Decode(
-                    "selected track has no audio codec parameters".to_string(),
-                ));
-            }
-        };
-        (track.id, params)
-    };
-
-    let mut decoder = symphonia::default::get_codecs()
-        .make_audio_decoder(&audio_params, &AudioDecoderOptions::default())
-        .map_err(|err| AudioError::Decode(format!("unsupported audio codec: {err}")))?;
+fn decode_media_source(
+    source: Box<dyn MediaSource>,
+    extension_hint: Option<&str>,
+) -> Result<AudioBuffer, AudioError> {
+    let mut format = probe_media_source(source, extension_hint)?;
+    let (mut track_id, mut decoder) = select_audio_track_and_decoder(format.as_ref())?;
 
     let mut samples = Vec::new();
     let mut packet_buf = Vec::new();
     let mut sample_rate: Option<u32> = None;
     let mut channels: Option<u16> = None;
 
-    while let Some(packet) = format
-        .next_packet()
-        .map_err(|err| AudioError::Decode(format!("failed reading audio packet: {err}")))?
-    {
+    loop {
+        let packet = match format.next_packet() {
+            Ok(Some(packet)) => packet,
+            Ok(None) => break,
+            Err(SymphoniaError::ResetRequired) => {
+                let (next_track_id, next_decoder) =
+                    select_audio_track_and_decoder(format.as_ref())?;
+                track_id = next_track_id;
+                decoder = next_decoder;
+                continue;
+            }
+            Err(err) => {
+                return Err(AudioError::Decode(format!(
+                    "failed reading audio packet: {err}"
+                )));
+            }
+        };
+
         if packet.track_id != track_id {
             continue;
         }
@@ -146,6 +238,139 @@ fn decode_media_source(
     AudioBuffer::new(samples, sample_rate, channels)
 }
 
+fn push_bounded_16k(
+    out: &mut Vec<f32>,
+    chunk: &[f32],
+    max_samples_16k: usize,
+) -> Result<(), AudioError> {
+    if out.len().saturating_add(chunk.len()) > max_samples_16k {
+        let max_mins = (max_samples_16k as f64 / f64::from(TARGET_SAMPLE_RATE)) / 60.0;
+        return Err(AudioError::TooLarge(format!(
+            "audio exceeds the {max_mins:.0}-minute decoding limit"
+        )));
+    }
+    out.extend_from_slice(chunk);
+    Ok(())
+}
+
+fn decode_media_source_to_mono_16k(
+    source: Box<dyn MediaSource>,
+    extension_hint: Option<&str>,
+    cancel_flag: &AtomicBool,
+    max_samples_16k: usize,
+) -> Result<Vec<f32>, AudioError> {
+    let mut format = probe_media_source(source, extension_hint)?;
+    let (mut track_id, mut decoder) = select_audio_track_and_decoder(format.as_ref())?;
+
+    let mut out_16k = Vec::new();
+    let mut packet_buf = Vec::new();
+    let mut mono_buf = Vec::new();
+    let mut resampled_buf = Vec::new();
+    let mut resampler: Option<(u32, MonoResampler)> = None;
+
+    loop {
+        if cancel_flag.load(Ordering::Acquire) {
+            return Err(AudioError::Cancelled);
+        }
+
+        let packet = match format.next_packet() {
+            Ok(Some(packet)) => packet,
+            Ok(None) => break,
+            Err(SymphoniaError::ResetRequired) => {
+                if let Some((_, mut active)) = resampler.take() {
+                    resampled_buf.clear();
+                    active.flush(&mut resampled_buf)?;
+                    push_bounded_16k(&mut out_16k, &resampled_buf, max_samples_16k)?;
+                }
+                let (next_track_id, next_decoder) =
+                    select_audio_track_and_decoder(format.as_ref())?;
+                track_id = next_track_id;
+                decoder = next_decoder;
+                continue;
+            }
+            Err(err) => {
+                return Err(AudioError::Decode(format!(
+                    "failed reading audio packet: {err}"
+                )));
+            }
+        };
+
+        if packet.track_id != track_id {
+            continue;
+        }
+
+        let decoded = match decoder.decode(&packet) {
+            Ok(decoded) => decoded,
+            Err(SymphoniaError::DecodeError(msg)) => {
+                tracing::warn!(%msg, "skipping corrupt audio frame during decode");
+                continue;
+            }
+            Err(err) => {
+                return Err(AudioError::Decode(format!(
+                    "failed decoding audio packet: {err}"
+                )));
+            }
+        };
+
+        if decoded.is_empty() {
+            continue;
+        }
+
+        let spec = decoded.spec();
+        let pkt_rate = spec.rate();
+        let pkt_channels = spec.channels().count();
+        if pkt_rate == 0 || pkt_channels == 0 {
+            return Err(AudioError::Decode(format!(
+                "decoded packet has invalid audio spec: rate={pkt_rate}, channels={pkt_channels}"
+            )));
+        }
+
+        packet_buf.clear();
+        decoded.copy_to_vec_interleaved(&mut packet_buf);
+        downmix_to_mono_into(&packet_buf, pkt_channels, &mut mono_buf)?;
+
+        if pkt_rate == TARGET_SAMPLE_RATE {
+            if let Some((_, mut active)) = resampler.take() {
+                resampled_buf.clear();
+                active.flush(&mut resampled_buf)?;
+                push_bounded_16k(&mut out_16k, &resampled_buf, max_samples_16k)?;
+            }
+            push_bounded_16k(&mut out_16k, &mono_buf, max_samples_16k)?;
+        } else {
+            let needs_new_resampler = !matches!(resampler, Some((r, _)) if r == pkt_rate);
+            if needs_new_resampler {
+                if let Some((_, mut prev)) = resampler.take() {
+                    resampled_buf.clear();
+                    prev.flush(&mut resampled_buf)?;
+                    push_bounded_16k(&mut out_16k, &resampled_buf, max_samples_16k)?;
+                }
+                resampler = Some((pkt_rate, MonoResampler::new(pkt_rate, TARGET_SAMPLE_RATE)?));
+            }
+            if let Some((_, active)) = resampler.as_mut() {
+                resampled_buf.clear();
+                active.push(&mono_buf, &mut resampled_buf)?;
+                push_bounded_16k(&mut out_16k, &resampled_buf, max_samples_16k)?;
+            }
+        }
+    }
+
+    if cancel_flag.load(Ordering::Acquire) {
+        return Err(AudioError::Cancelled);
+    }
+
+    if let Some((_, mut active)) = resampler.take() {
+        resampled_buf.clear();
+        active.flush(&mut resampled_buf)?;
+        push_bounded_16k(&mut out_16k, &resampled_buf, max_samples_16k)?;
+    }
+
+    if out_16k.is_empty() {
+        return Err(AudioError::EmptyAudio);
+    }
+
+    Ok(out_16k)
+}
+
 #[cfg(test)]
 mod tests {
     use std::f32::consts::TAU;
@@ -199,5 +424,181 @@ mod tests {
     fn rejects_invalid_container_bytes() {
         let err = decode_bytes(b"not an audio file".to_vec(), Some("mp3")).unwrap_err();
         assert!(matches!(err, AudioError::Decode(_)));
+    }
+
+    #[test]
+    fn supported_extension_check_is_case_insensitive_and_includes_opus() {
+        assert!(is_supported_audio_extension("opus"));
+        assert!(is_supported_audio_extension(".OPUS"));
+        assert!(is_supported_audio_extension("mp3"));
+        assert!(is_supported_audio_extension("m4a"));
+        assert!(is_supported_audio_extension("webm"));
+        assert!(is_supported_audio_extension("caf"));
+        assert!(!is_supported_audio_extension("txt"));
+        assert!(!is_supported_audio_extension(""));
+    }
+
+    fn ogg_crc(data: &[u8]) -> u32 {
+        let mut crc: u32 = 0;
+        for &byte in data {
+            crc ^= u32::from(byte) << 24;
+            for _ in 0..8 {
+                if (crc & 0x8000_0000) != 0 {
+                    crc = (crc << 1) ^ 0x04c1_1db7;
+                } else {
+                    crc <<= 1;
+                }
+            }
+        }
+        crc
+    }
+
+    fn build_ogg_page(
+        header_type: u8,
+        granule_pos: u64,
+        serial: u32,
+        page_seq: u32,
+        packets: &[&[u8]],
+    ) -> Vec<u8> {
+        let mut segment_table = Vec::new();
+        let mut payload_len = 0usize;
+        for pkt in packets {
+            payload_len += pkt.len();
+            let mut rem = pkt.len();
+            while rem >= 255 {
+                segment_table.push(255u8);
+                rem -= 255;
+            }
+            segment_table.push(rem as u8);
+        }
+
+        let mut page = Vec::with_capacity(27 + segment_table.len() + payload_len);
+        page.extend_from_slice(b"OggS");
+        page.push(0); // stream_structure_version
+        page.push(header_type);
+        page.extend_from_slice(&granule_pos.to_le_bytes());
+        page.extend_from_slice(&serial.to_le_bytes());
+        page.extend_from_slice(&page_seq.to_le_bytes());
+        page.extend_from_slice(&0u32.to_le_bytes()); // CRC placeholder
+        page.push(segment_table.len() as u8);
+        page.extend_from_slice(&segment_table);
+        for pkt in packets {
+            page.extend_from_slice(pkt);
+        }
+        let crc = ogg_crc(&page);
+        page[22..26].copy_from_slice(&crc.to_le_bytes());
+        page
+    }
+
+    #[test]
+    fn decodes_ogg_opus_to_16k_mono() {
+        let serial = 0x1234_5678u32;
+        // RFC 7845 OpusHead: version=1, channels=1, pre_skip=0, input_rate=48000, gain=0, map=0.
+        let opus_head: [u8; 19] = [
+            b'O', b'p', b'u', b's', b'H', b'e', b'a', b'd', //
+            1, 1, 0, 0, //
+            0x80, 0xBB, 0x00, 0x00, //
+            0, 0, 0,
+        ];
+        // Minimal RFC 7845 OpusTags packet.
+        let mut opus_tags = Vec::new();
+        opus_tags.extend_from_slice(b"OpusTags");
+        opus_tags.extend_from_slice(&4u32.to_le_bytes());
+        opus_tags.extend_from_slice(b"test");
+        opus_tags.extend_from_slice(&0u32.to_le_bytes());
+
+        // 10 valid 20 ms Fullband mono CELT silence frames (TOC 0xF8 = config 31, mono, 1 frame).
+        let audio_pkt: [u8; 3] = [0xF8, 0xFF, 0xFE];
+        let packets: Vec<&[u8]> = vec![&audio_pkt; 10];
+
+        let mut ogg_opus = Vec::new();
+        ogg_opus.extend_from_slice(&build_ogg_page(0x02, 0, serial, 0, &[&opus_head]));
+        ogg_opus.extend_from_slice(&build_ogg_page(0x00, 0, serial, 1, &[&opus_tags]));
+        ogg_opus.extend_from_slice(&build_ogg_page(0x04, 960 * 10, serial, 2, &packets));
+
+        let decoded = decode_bytes(ogg_opus.clone(), Some("opus")).unwrap();
+        assert_eq!(decoded.sample_rate(), 48_000);
+        assert_eq!(decoded.channels(), 1);
+        assert_eq!(decoded.frame_count(), 960 * 10);
+
+        let mono_16k = decoded.into_mono_16k().unwrap();
+        // 200 ms at 16 kHz = 3200 samples.
+        assert!((mono_16k.len() as isize - 3200).abs() <= 64);
+
+        // Also verify probing without extension hint.
+        let sniffed = decode_bytes(ogg_opus, None).unwrap();
+        assert_eq!(sniffed.sample_rate(), 48_000);
+        assert_eq!(sniffed.frame_count(), 960 * 10);
+    }
+
+    fn build_single_link_ogg_opus(serial: u32, frame_count: usize) -> Vec<u8> {
+        let opus_head: [u8; 19] = [
+            b'O', b'p', b'u', b's', b'H', b'e', b'a', b'd', //
+            1, 1, 0, 0, //
+            0x80, 0xBB, 0x00, 0x00, //
+            0, 0, 0,
+        ];
+        let mut opus_tags = Vec::new();
+        opus_tags.extend_from_slice(b"OpusTags");
+        opus_tags.extend_from_slice(&4u32.to_le_bytes());
+        opus_tags.extend_from_slice(b"test");
+        opus_tags.extend_from_slice(&0u32.to_le_bytes());
+
+        let audio_pkt: [u8; 3] = [0xF8, 0xFF, 0xFE];
+        let packets: Vec<&[u8]> = vec![&audio_pkt; frame_count];
+
+        let mut link = Vec::new();
+        link.extend_from_slice(&build_ogg_page(0x02, 0, serial, 0, &[&opus_head]));
+        link.extend_from_slice(&build_ogg_page(0x00, 0, serial, 1, &[&opus_tags]));
+        link.extend_from_slice(&build_ogg_page(
+            0x04,
+            960 * frame_count as u64,
+            serial,
+            2,
+            &packets,
+        ));
+        link
+    }
+
+    #[test]
+    fn decodes_chained_ogg_opus_links_preserving_both_links() {
+        let mut chained = build_single_link_ogg_opus(0x1111_1111, 5);
+        chained.extend_from_slice(&build_single_link_ogg_opus(0x2222_2222, 7));
+
+        let decoded = decode_bytes(chained.clone(), Some("opus")).unwrap();
+        assert_eq!(decoded.sample_rate(), 48_000);
+        assert_eq!(decoded.frame_count(), 960 * 12);
+
+        let never_cancel = AtomicBool::new(false);
+        let mono_16k = decode_bytes_to_mono_16k_cancellable(
+            chained,
+            Some("opus"),
+            &never_cancel,
+            MAX_DECODED_AUDIO_SAMPLES_16K,
+        )
+        .unwrap();
+        // 12 * 20 ms = 240 ms at 16 kHz = 3840 samples.
+        assert!((mono_16k.len() as isize - 3840).abs() <= 96);
+    }
+
+    #[test]
+    fn cancellable_decode_honors_cancel_flag_and_sample_budget() {
+        let ogg_opus = build_single_link_ogg_opus(0x3333_3333, 10);
+
+        let cancelled = AtomicBool::new(true);
+        let err = decode_bytes_to_mono_16k_cancellable(
+            ogg_opus.clone(),
+            Some("opus"),
+            &cancelled,
+            MAX_DECODED_AUDIO_SAMPLES_16K,
+        )
+        .unwrap_err();
+        assert!(matches!(err, AudioError::Cancelled));
+
+        let never_cancel = AtomicBool::new(false);
+        let too_large =
+            decode_bytes_to_mono_16k_cancellable(ogg_opus, Some("opus"), &never_cancel, 100)
+                .unwrap_err();
+        assert!(matches!(too_large, AudioError::TooLarge(_)));
     }
 }
