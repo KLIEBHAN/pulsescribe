@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.5.1] - 2026-11-29
+
+### Fixed
+
+- **WhatsApp & non-EOS Ogg Opus audio decoding** – Treat `UnexpectedEof` from the Ogg demuxer
+  after the last packet as a clean end-of-stream so Ogg Opus files that omit the final EOS page
+  flag (such as WhatsApp voice notes) decode and transcribe completely instead of failing with
+  `unexpected end of file` (#254). Empty or zero-sample files continue to return an empty-audio
+  error.
+
 ## [2.5.0] - 2026-11-29
 
 ### Added
