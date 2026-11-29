@@ -23,9 +23,10 @@ use pulsescribe_core::{
     apply_vocabulary_corrections, DaemonErrorCode, DaemonStatusError, PromptsStore, VocabularyStore,
 };
 use pulsescribe_local_asr::{
-    model_prefers_fast_preview_cadence, model_supports_active_preview, resolve_model_spec,
-    DownloadProgress, LocalAsrError, LocalAsrManager, LocalAsrRequest, LocalStreamingSession,
-    ModelCache, ModelDownloader, ModelSpec,
+    model_prefers_fast_preview_cadence, model_supports_active_preview,
+    model_trims_silence_before_inference, resolve_model_spec, DownloadProgress, LocalAsrError,
+    LocalAsrManager, LocalAsrRequest, LocalStreamingSession, ModelCache, ModelDownloader,
+    ModelSpec,
 };
 use pulsescribe_platform::{
     is_permission_related_message, AppDetector, MicrophonePermissionStatus, PermissionsChecker,
@@ -210,6 +211,12 @@ pub trait LocalTranscriber: Send + Sync {
         false
     }
 
+    /// Return `true` when `model` applies `trim_leading_trailing_silence` before inference,
+    /// allowing settled-preview reuse whenever the trimmed audio slices match bit-for-bit.
+    fn trims_silence_before_inference(&self, _model: Option<&str>) -> bool {
+        true
+    }
+
     /// Open a live local streaming preview session (e.g., Nemotron 3.5) for one dictation run.
     ///
     /// Returns `Ok(None)` when live local preview is unavailable or not downloaded; errors are
@@ -324,6 +331,10 @@ impl LocalTranscriber for LocalAsrManagerTranscriber {
 
     fn prefers_fast_preview_cadence(&self, model: Option<&str>) -> bool {
         model_prefers_fast_preview_cadence(model)
+    }
+
+    fn trims_silence_before_inference(&self, model: Option<&str>) -> bool {
+        model_trims_silence_before_inference(model)
     }
 
     fn open_streaming_preview(
@@ -2357,8 +2368,10 @@ async fn run_batch_session(
                 } else {
                     PreviewCadence::STANDARD
                 };
-                let settled = Arc::new(SettledPreviewStore::default());
-                let settled_for_worker = Arc::clone(&settled);
+                let settled = local
+                    .trims_silence_before_inference(model.as_deref())
+                    .then(|| Arc::new(SettledPreviewStore::default()));
+                let settled_for_worker = settled.clone();
                 let preview_events = event_tx.clone();
                 let cancel_worker = Arc::clone(&cancel);
                 let handle = tokio::task::spawn_blocking(move || {
@@ -2368,14 +2381,14 @@ async fn run_batch_session(
                         language,
                         keywords: preview_keywords,
                         cadence,
-                        settled: Some(settled_for_worker),
+                        settled: settled_for_worker,
                         rx,
                         run_id,
                         cancel_flag: cancel_worker,
                         event_tx: &preview_events,
                     });
                 });
-                (Some(tx), Some((cancel, handle)), Some(settled))
+                (Some(tx), Some((cancel, handle)), settled)
             }
             LocalPreviewMode::ActiveModel | LocalPreviewMode::Off => (None, None, None),
         },

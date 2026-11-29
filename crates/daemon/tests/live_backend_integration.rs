@@ -1788,6 +1788,7 @@ impl AudioSourceFactory for SpeechThenSilenceFactory {
 struct CountingFastAneEngine {
     transcribe_calls: Arc<AtomicUsize>,
     transcript: String,
+    trims_silence: bool,
 }
 
 impl LocalTranscriber for CountingFastAneEngine {
@@ -1799,6 +1800,10 @@ impl LocalTranscriber for CountingFastAneEngine {
 
     fn prefers_fast_preview_cadence(&self, _model: Option<&str>) -> bool {
         true
+    }
+
+    fn trims_silence_before_inference(&self, _model: Option<&str>) -> bool {
+        self.trims_silence
     }
 }
 
@@ -1826,6 +1831,7 @@ async fn active_model_settled_preview_is_reused_as_final_transcript_after_pause(
         Some(Arc::new(CountingFastAneEngine {
             transcribe_calls: Arc::clone(&transcribe_calls),
             transcript: "Hallo nach Pause.".to_owned(),
+            trims_silence: true,
         })),
         ProviderEndpoints::default(),
     )
@@ -1878,6 +1884,76 @@ async fn active_model_settled_preview_is_reused_as_final_transcript_after_pause(
     assert_eq!(
         *pasted.lock().unwrap(),
         vec!["Hallo nach Pause.".to_owned()]
+    );
+
+    runtime.shutdown().await;
+    backend.shutdown().await;
+}
+
+#[tokio::test]
+async fn active_model_settled_preview_is_not_reused_for_untrimmed_engines() {
+    let dir = TempDir::new("settled-preview-untrimmed");
+    let store = Arc::new(PreferencesStore::new(dir.path()));
+    let (_, clipboard) = RecordingClipboard::create();
+    let transcribe_calls = Arc::new(AtomicUsize::new(0));
+    let permissions = Arc::new(StaticPermissions {
+        mic: MicrophonePermissionStatus::Authorized,
+    });
+    let platform = DaemonPlatform {
+        permissions: Arc::clone(&permissions) as Arc<dyn PermissionsChecker>,
+        ..DaemonPlatform::noop(clipboard)
+    };
+    let backend = LiveDictationBackend::with_components(
+        dir.path(),
+        permissions,
+        Arc::new(SpeechThenSilenceFactory {
+            speech_chunks: 6,
+            silence_chunks: 5,
+        }),
+        Some(Arc::new(CountingFastAneEngine {
+            transcribe_calls: Arc::clone(&transcribe_calls),
+            transcript: "Hallo nach Pause.".to_owned(),
+            trims_silence: false,
+        })),
+        ProviderEndpoints::default(),
+    )
+    .unwrap();
+    let runtime = DaemonRuntime::spawn(
+        store,
+        DaemonConfig {
+            mode: DaemonMode::Local,
+            local_preview: pulsescribe_daemon::LocalPreviewMode::ActiveModel,
+            ..DaemonConfig::default()
+        },
+        platform,
+        Arc::new(backend.clone()),
+        DaemonRuntimeOptions {
+            enable_ipc: false,
+            enable_reload_watcher: false,
+            ..DaemonRuntimeOptions::default()
+        },
+    )
+    .await;
+    let handle = runtime.handle();
+    let mut events = handle.subscribe();
+
+    handle.start_recording();
+    next_matching_event(
+        &mut events,
+        |e| matches!(e, DaemonEvent::InterimText { text, .. } if text == "Hallo nach Pause."),
+    )
+    .await;
+    let calls_before_stop = transcribe_calls.load(Ordering::SeqCst);
+    assert!(calls_before_stop >= 1);
+
+    handle.stop_recording();
+    next_matching_event(&mut events, |e| {
+        matches!(e, DaemonEvent::TranscriptDelivered { .. })
+    })
+    .await;
+    assert!(
+        transcribe_calls.load(Ordering::SeqCst) > calls_before_stop,
+        "untrimmed engines like Whisper must still run a final decode on stop"
     );
 
     runtime.shutdown().await;

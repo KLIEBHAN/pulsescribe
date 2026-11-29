@@ -205,6 +205,19 @@ impl LocalEngineKind {
     pub const fn prefers_fast_preview_cadence(self) -> bool {
         matches!(self, Self::CoreMlParakeet)
     }
+
+    /// Returns `true` when this offline engine normalizes input via `trim_leading_trailing_silence`
+    /// before inference, so equal trimmed slices guarantee bit-for-bit identical model inputs.
+    pub const fn trims_silence_before_inference(self) -> bool {
+        matches!(
+            self,
+            Self::CoreMlParakeet
+                | Self::SherpaOfflineTransducer
+                | Self::SherpaOfflineCanary
+                | Self::SherpaOfflineCohere
+                | Self::SherpaOfflineQwen3Asr
+        )
+    }
 }
 
 /// Returns `true` when `model_name` supports periodic live preview with the active local model.
@@ -224,6 +237,12 @@ pub fn model_supports_active_preview(model_name: Option<&str>) -> bool {
 /// from tighter active-model live-preview intervals.
 pub fn model_prefers_fast_preview_cadence(model_name: Option<&str>) -> bool {
     resolve_model_spec(model_name).is_some_and(|spec| spec.engine.prefers_fast_preview_cadence())
+}
+
+/// Returns `true` when `model_name` normalizes audio via `trim_leading_trailing_silence` before
+/// inference (`CoreMlParakeet` and offline `sherpa-onnx` engines; `false` for Whisper).
+pub fn model_trims_silence_before_inference(model_name: Option<&str>) -> bool {
+    resolve_model_spec(model_name).is_some_and(|spec| spec.engine.trims_silence_before_inference())
 }
 
 /// Immutable specification of a downloadable local ASR model.
@@ -925,5 +944,14 @@ mod tests {
                 feature = "local-coreml"
             ))
         );
+
+        assert!(model_trims_silence_before_inference(Some("parakeet-ultra")));
+        assert!(model_trims_silence_before_inference(Some("parakeet-v3")));
+        assert!(!model_trims_silence_before_inference(Some(
+            "large-v3-turbo"
+        )));
+        assert!(!model_trims_silence_before_inference(Some(
+            "/custom/model.bin"
+        )));
     }
 }
