@@ -10,16 +10,15 @@ use std::collections::HashSet;
 use std::fmt;
 use std::time::Duration;
 
-use pulsescribe_core::vocabulary::LOCAL_KEYWORD_LIMIT;
 use reqwest::header::AUTHORIZATION;
 use reqwest::Client;
 use serde::Deserialize;
 use url::Url;
 
 use crate::http::{
-    is_loopback_url, join_base_url, parse_json_text_field, post_multipart_transcription,
-    read_checked_response, read_env_non_empty, validate_header_secret,
-    MultipartTranscriptionParams,
+    format_vocabulary_prompt_with_limit, is_loopback_url, join_base_url, parse_json_text_field,
+    post_multipart_transcription, read_checked_response, read_env_non_empty,
+    validate_header_secret, MultipartTranscriptionParams,
 };
 use crate::{
     normalize_auto_language, ProviderError, TranscriptionRequest, DEFAULT_OPENAI_COMPATIBLE_MODEL,
@@ -44,46 +43,7 @@ pub const MAX_PROMPT_CHARS: usize = 2000;
 /// and total Unicode character length (`MAX_PROMPT_CHARS`). Returns `None` when no usable terms
 /// remain so callers omit the `prompt` field completely.
 pub fn format_vocabulary_prompt(keywords: &[String]) -> Option<String> {
-    let mut seen = HashSet::with_capacity(keywords.len().min(LOCAL_KEYWORD_LIMIT));
-    let mut terms = Vec::with_capacity(keywords.len().min(LOCAL_KEYWORD_LIMIT));
-    let mut total_chars = 0usize;
-
-    for raw in keywords {
-        let cleaned: String = raw
-            .chars()
-            .filter(|&ch| ch != '\0')
-            .map(|ch| if ch.is_control() { ' ' } else { ch })
-            .collect();
-        let normalized = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
-        if normalized.is_empty() {
-            continue;
-        }
-        let lowered = normalized.to_lowercase();
-        if seen.contains(&lowered) {
-            continue;
-        }
-        let term_chars = normalized.chars().count();
-        let sep_chars = if terms.is_empty() { 0 } else { 2 }; // ", "
-        if total_chars
-            .saturating_add(sep_chars)
-            .saturating_add(term_chars)
-            > MAX_PROMPT_CHARS
-        {
-            continue;
-        }
-        seen.insert(lowered);
-        terms.push(normalized);
-        total_chars += sep_chars + term_chars;
-        if terms.len() >= LOCAL_KEYWORD_LIMIT {
-            break;
-        }
-    }
-
-    if terms.is_empty() {
-        None
-    } else {
-        Some(terms.join(", "))
-    }
+    format_vocabulary_prompt_with_limit(keywords, MAX_PROMPT_CHARS)
 }
 
 /// Returns `true` when a real (non-placeholder) key would travel over plain HTTP to a non-loopback host.
@@ -318,6 +278,8 @@ impl OpenAiCompatibleProvider {
 
 #[cfg(test)]
 mod tests {
+    use pulsescribe_core::vocabulary::LOCAL_KEYWORD_LIMIT;
+
     use super::*;
 
     #[test]

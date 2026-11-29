@@ -244,7 +244,7 @@ Erkennung von Fachbegriffen verbessern in `~/.pulsescribe/vocabulary.json`:
 }
 ```
 
-**Modell-Biasing:** Deepgram, Lokales Whisper, `qwen3-asr-0.6b`, Eigener Server (`openai_compatible`, als OpenAI-`prompt`)
+**Modell-Biasing:** Deepgram, OpenAI (`prompt`, außer `gpt-4o-transcribe-diarize`), Groq (`prompt`, begrenzt auf Whispers 224-Token-Fenster), Lokales Whisper, `qwen3-asr-0.6b`, Eigener Server (`openai_compatible`, als OpenAI-`prompt`)
 **Deterministische lokale Nachkorrektur:** Wird automatisch auf Klartext-Transkripte aller lokalen und Cloud-Modelle angewendet (inkl. `parakeet-ultra`, `parakeet-v3`, `canary-1b-v2`, `cohere-transcribe`, Groq und OpenAI) – noch vor einer optionalen LLM-Nachbearbeitung.
 
 ---

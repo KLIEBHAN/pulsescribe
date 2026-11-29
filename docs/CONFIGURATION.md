@@ -262,7 +262,7 @@ Improve recognition of domain-specific terms in `~/.pulsescribe/vocabulary.json`
 }
 ```
 
-**Model-level biasing:** Deepgram, Local Whisper, `qwen3-asr-0.6b`, Own Server (`openai_compatible`, sent as OpenAI `prompt`)
+**Model-level biasing:** Deepgram, OpenAI (`prompt`, except `gpt-4o-transcribe-diarize`), Groq (`prompt`, capped to Whisper's 224-token window), Local Whisper, `qwen3-asr-0.6b`, Own Server (`openai_compatible`, sent as OpenAI `prompt`)
 **Deterministic local post-correction:** Applied automatically to plain-text transcripts across all local and cloud models (including `parakeet-ultra`, `parakeet-v3`, `canary-1b-v2`, `cohere-transcribe`, Groq, and OpenAI) before optional LLM refinement.
 
 ---

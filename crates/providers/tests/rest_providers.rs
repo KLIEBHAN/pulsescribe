@@ -231,7 +231,88 @@ async fn openai_gpt4o_requests_json_and_extracts_plain_text() {
     assert!(body_text.contains("name=\"model\"\r\n\r\ngpt-4o-transcribe"));
     assert!(body_text.contains("name=\"response_format\"\r\n\r\njson"));
     assert!(body_text.contains("name=\"language\"\r\n\r\nde"));
+    assert!(!body_text.contains("name=\"prompt\""));
     assert!(body_text.contains("RIFF-fake-wav-bytes"));
+}
+
+#[tokio::test]
+async fn openai_and_groq_forward_vocabulary_prompt_and_respect_diarize_exclusion() {
+    let audio = TempAudioFile::new("wav", b"RIFF-vocab");
+    let client = build_http_client().unwrap();
+    let keywords = vec![
+        "PulseScribe".to_string(),
+        "pulsescribe".to_string(),
+        "TATEX GmbH".to_string(),
+        "Kliebhan".to_string(),
+    ];
+
+    // OpenAI gpt-4o-transcribe receives comma-separated prompt.
+    let (openai_url, openai_rx) =
+        spawn_mock_server(MockResponse::ok_json(r#"{"text":"PulseScribe"}"#)).await;
+    let openai = OpenAiProvider::with_base_url(client.clone(), openai_url, "sk-test").unwrap();
+    openai
+        .transcribe(&TranscriptionRequest::new(&audio.path).with_keywords(keywords.clone()))
+        .await
+        .unwrap();
+    let openai_body = String::from_utf8_lossy(&openai_rx.await.unwrap().body).into_owned();
+    assert!(openai_body.contains("name=\"prompt\"\r\n\r\nPulseScribe, TATEX GmbH, Kliebhan"));
+
+    // OpenAI gpt-4o-transcribe-diarize does not accept prompt; field must be omitted.
+    let (diarize_url, diarize_rx) =
+        spawn_mock_server(MockResponse::ok_json(r#"{"text":"Dialog"}"#)).await;
+    let diarize = OpenAiProvider::with_base_url(client.clone(), diarize_url, "sk-test").unwrap();
+    diarize
+        .transcribe(
+            &TranscriptionRequest::new(&audio.path)
+                .with_model("gpt-4o-transcribe-diarize")
+                .with_keywords(keywords.clone()),
+        )
+        .await
+        .unwrap();
+    let diarize_body = String::from_utf8_lossy(&diarize_rx.await.unwrap().body).into_owned();
+    assert!(!diarize_body.contains("name=\"prompt\""));
+
+    let many_long: Vec<String> = (0..30)
+        .map(|i| format!("Fachbegriff{i:02}ExtraTerm"))
+        .collect();
+    let extract_prompt = |body: &str| -> String {
+        let marker = "name=\"prompt\"\r\n\r\n";
+        let start = body
+            .find(marker)
+            .expect("request should contain prompt field")
+            + marker.len();
+        let end = body[start..]
+            .find("\r\n--")
+            .expect("multipart boundary after prompt");
+        body[start..start + end].to_string()
+    };
+
+    // OpenAI whisper-1 caps prompt to Whisper's 224-token budget (<= 500 Unicode chars).
+    let (whisper_url, whisper_rx) = spawn_mock_server(MockResponse::ok_text("Whisper ok")).await;
+    let whisper = OpenAiProvider::with_base_url(client.clone(), whisper_url, "sk-test").unwrap();
+    whisper
+        .transcribe(
+            &TranscriptionRequest::new(&audio.path)
+                .with_model("whisper-1")
+                .with_keywords(many_long.clone()),
+        )
+        .await
+        .unwrap();
+    let whisper_body = String::from_utf8_lossy(&whisper_rx.await.unwrap().body).into_owned();
+    let whisper_prompt = extract_prompt(&whisper_body);
+    assert!(whisper_prompt.starts_with("Fachbegriff00ExtraTerm, Fachbegriff01ExtraTerm"));
+    assert!(whisper_prompt.chars().count() <= pulsescribe_providers::groq::GROQ_PROMPT_MAX_CHARS);
+
+    // Groq Whisper receives prompt capped to GROQ_PROMPT_MAX_CHARS (<= 500 Unicode chars).
+    let (groq_url, groq_rx) = spawn_mock_server(MockResponse::ok_text("Groq ok")).await;
+    let groq = GroqProvider::with_base_url(client, groq_url, "gsk-test").unwrap();
+    groq.transcribe(&TranscriptionRequest::new(&audio.path).with_keywords(many_long))
+        .await
+        .unwrap();
+    let groq_body = String::from_utf8_lossy(&groq_rx.await.unwrap().body).into_owned();
+    let sent_prompt = extract_prompt(&groq_body);
+    assert!(sent_prompt.starts_with("Fachbegriff00ExtraTerm, Fachbegriff01ExtraTerm"));
+    assert!(sent_prompt.chars().count() <= pulsescribe_providers::groq::GROQ_PROMPT_MAX_CHARS);
 }
 
 #[tokio::test]
@@ -286,6 +367,7 @@ async fn groq_sends_temperature_zero_and_text_response_format() {
     assert!(body_text.contains("name=\"response_format\"\r\n\r\ntext"));
     assert!(body_text.contains("name=\"temperature\"\r\n\r\n0.0"));
     assert!(body_text.contains("name=\"language\"\r\n\r\nen"));
+    assert!(!body_text.contains("name=\"prompt\""));
     assert!(body_text.contains("groq-audio-payload"));
 }
 

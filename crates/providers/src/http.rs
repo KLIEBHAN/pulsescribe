@@ -1,7 +1,9 @@
 //! Shared HTTP transport, URL construction, multipart file streaming, and bounded response helpers.
 
+use std::collections::HashSet;
 use std::path::Path;
 
+use pulsescribe_core::vocabulary::LOCAL_KEYWORD_LIMIT;
 use reqwest::header::{AUTHORIZATION, CONTENT_TYPE};
 use reqwest::multipart::{Form, Part};
 use reqwest::{Body, Client, Response};
@@ -17,6 +19,62 @@ pub(crate) const MAX_ERROR_BODY_BYTES: usize = 16 * 1024;
 pub(crate) const MAX_RESPONSE_BODY_BYTES: usize = 16 * 1024 * 1024;
 /// Stream chunk size for disk-to-HTTP uploads without buffering whole audio files in RAM.
 pub(crate) const UPLOAD_STREAM_CHUNK_BYTES: usize = 64 * 1024;
+/// Conservative character budget for Whisper `prompt` fields (OpenAI `whisper-1` and Groq
+/// Whisper enforce a 224-token ceiling; 500 Unicode chars stay safely below 224 tokens even for
+/// dense proper nouns and acronyms).
+pub(crate) const WHISPER_PROMPT_MAX_CHARS: usize = 500;
+
+/// Format custom vocabulary keywords as a comma-separated OpenAI-style `prompt` string bounded
+/// by `LOCAL_KEYWORD_LIMIT` (`50`) and `max_chars` Unicode scalar values.
+///
+/// Strips interior NUL bytes, collapses control/whitespace sequences, deduplicates
+/// case-insensitively while preserving order, and skips oversized individual entries without
+/// dropping later terms that fit. Returns `None` when no usable terms remain.
+pub(crate) fn format_vocabulary_prompt_with_limit(
+    keywords: &[String],
+    max_chars: usize,
+) -> Option<String> {
+    let mut seen = HashSet::with_capacity(keywords.len().min(LOCAL_KEYWORD_LIMIT));
+    let mut terms = Vec::with_capacity(keywords.len().min(LOCAL_KEYWORD_LIMIT));
+    let mut total_chars = 0usize;
+
+    for raw in keywords {
+        let cleaned: String = raw
+            .chars()
+            .filter(|&ch| ch != '\0')
+            .map(|ch| if ch.is_control() { ' ' } else { ch })
+            .collect();
+        let normalized = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
+        if normalized.is_empty() {
+            continue;
+        }
+        let lowered = normalized.to_lowercase();
+        if seen.contains(&lowered) {
+            continue;
+        }
+        let term_chars = normalized.chars().count();
+        let sep_chars = if terms.is_empty() { 0 } else { 2 }; // ", "
+        if total_chars
+            .saturating_add(sep_chars)
+            .saturating_add(term_chars)
+            > max_chars
+        {
+            continue;
+        }
+        seen.insert(lowered);
+        terms.push(normalized);
+        total_chars += sep_chars + term_chars;
+        if terms.len() >= LOCAL_KEYWORD_LIMIT {
+            break;
+        }
+    }
+
+    if terms.is_empty() {
+        None
+    } else {
+        Some(terms.join(", "))
+    }
+}
 
 /// Read a trimmed, non-empty environment variable value.
 pub(crate) fn read_env_non_empty(var: &str) -> Option<String> {
