@@ -167,6 +167,13 @@ fn decode_media_source(
                 decoder = next_decoder;
                 continue;
             }
+            Err(SymphoniaError::IoError(err))
+                if err.kind() == std::io::ErrorKind::UnexpectedEof =>
+            {
+                // WhatsApp and streamed Ogg Opus files commonly omit the final page EOS flag
+                // (`0x04`), so Symphonia reports `UnexpectedEof` at clean end-of-stream.
+                break;
+            }
             Err(err) => {
                 return Err(AudioError::Decode(format!(
                     "failed reading audio packet: {err}"
@@ -287,6 +294,13 @@ fn decode_media_source_to_mono_16k(
                 track_id = next_track_id;
                 decoder = next_decoder;
                 continue;
+            }
+            Err(SymphoniaError::IoError(err))
+                if err.kind() == std::io::ErrorKind::UnexpectedEof =>
+            {
+                // WhatsApp and streamed Ogg Opus files commonly omit the final page EOS flag
+                // (`0x04`), so Symphonia reports `UnexpectedEof` at clean end-of-stream.
+                break;
             }
             Err(err) => {
                 return Err(AudioError::Decode(format!(
@@ -600,5 +614,45 @@ mod tests {
             decode_bytes_to_mono_16k_cancellable(ogg_opus, Some("opus"), &never_cancel, 100)
                 .unwrap_err();
         assert!(matches!(too_large, AudioError::TooLarge(_)));
+    }
+
+    #[test]
+    fn decodes_ogg_opus_without_eos_flag_like_whatsapp_voice_notes() {
+        let serial = 0x4444_4444u32;
+        let opus_head: [u8; 19] = [
+            b'O', b'p', b'u', b's', b'H', b'e', b'a', b'd', //
+            1, 1, 0, 0, //
+            0x80, 0xBB, 0x00, 0x00, //
+            0, 0, 0,
+        ];
+        let mut opus_tags = Vec::new();
+        opus_tags.extend_from_slice(b"OpusTags");
+        opus_tags.extend_from_slice(&4u32.to_le_bytes());
+        opus_tags.extend_from_slice(b"test");
+        opus_tags.extend_from_slice(&0u32.to_le_bytes());
+
+        let audio_pkt: [u8; 3] = [0xF8, 0xFF, 0xFE];
+        let packets: Vec<&[u8]> = vec![&audio_pkt; 8];
+
+        // Final audio page deliberately has header_type = 0x00 (no 0x04 EOS flag).
+        let mut ogg_no_eos = Vec::new();
+        ogg_no_eos.extend_from_slice(&build_ogg_page(0x02, 0, serial, 0, &[&opus_head]));
+        ogg_no_eos.extend_from_slice(&build_ogg_page(0x00, 0, serial, 1, &[&opus_tags]));
+        ogg_no_eos.extend_from_slice(&build_ogg_page(0x00, 960 * 8, serial, 2, &packets));
+
+        let decoded = decode_bytes(ogg_no_eos.clone(), Some("opus")).unwrap();
+        assert_eq!(decoded.sample_rate(), 48_000);
+        assert_eq!(decoded.frame_count(), 960 * 8);
+
+        let never_cancel = AtomicBool::new(false);
+        let mono_16k = decode_bytes_to_mono_16k_cancellable(
+            ogg_no_eos,
+            Some("opus"),
+            &never_cancel,
+            MAX_DECODED_AUDIO_SAMPLES_16K,
+        )
+        .unwrap();
+        // 8 * 20 ms = 160 ms at 16 kHz = 2560 samples.
+        assert!((mono_16k.len() as isize - 2560).abs() <= 64);
     }
 }
