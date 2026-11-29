@@ -272,9 +272,10 @@ async fn openai_and_groq_forward_vocabulary_prompt_and_respect_diarize_exclusion
     let diarize_body = String::from_utf8_lossy(&diarize_rx.await.unwrap().body).into_owned();
     assert!(!diarize_body.contains("name=\"prompt\""));
 
-    let many_long: Vec<String> = (0..30)
-        .map(|i| format!("Fachbegriff{i:02}ExtraTerm"))
-        .collect();
+    // Dense SKU acronyms (would exceed 224 Whisper tokens under a 500-char cap) and multibyte CJK
+    // vocabulary must both stay within the 224-UTF-8-byte bound on Whisper endpoints.
+    let sku_terms: Vec<String> = (0..40).map(|i| format!("SKU{i:02}-QX{i:02}")).collect();
+    let cjk_terms: Vec<String> = (0..25).map(|i| format!("日本語用語{i:02}")).collect();
     let extract_prompt = |body: &str| -> String {
         let marker = "name=\"prompt\"\r\n\r\n";
         let start = body
@@ -287,32 +288,34 @@ async fn openai_and_groq_forward_vocabulary_prompt_and_respect_diarize_exclusion
         body[start..start + end].to_string()
     };
 
-    // OpenAI whisper-1 caps prompt to Whisper's 224-token budget (<= 500 Unicode chars).
+    // OpenAI whisper-1 caps prompt to <= 224 UTF-8 bytes (provably <= 224 Whisper BPE tokens).
     let (whisper_url, whisper_rx) = spawn_mock_server(MockResponse::ok_text("Whisper ok")).await;
     let whisper = OpenAiProvider::with_base_url(client.clone(), whisper_url, "sk-test").unwrap();
     whisper
         .transcribe(
             &TranscriptionRequest::new(&audio.path)
                 .with_model("whisper-1")
-                .with_keywords(many_long.clone()),
+                .with_keywords(sku_terms),
         )
         .await
         .unwrap();
     let whisper_body = String::from_utf8_lossy(&whisper_rx.await.unwrap().body).into_owned();
     let whisper_prompt = extract_prompt(&whisper_body);
-    assert!(whisper_prompt.starts_with("Fachbegriff00ExtraTerm, Fachbegriff01ExtraTerm"));
-    assert!(whisper_prompt.chars().count() <= pulsescribe_providers::groq::GROQ_PROMPT_MAX_CHARS);
+    assert!(whisper_prompt.starts_with("SKU00-QX00, SKU01-QX01"));
+    assert!(whisper_prompt.len() <= pulsescribe_providers::groq::GROQ_PROMPT_MAX_BYTES);
+    assert!(whisper_prompt.split(", ").count() < 40);
 
-    // Groq Whisper receives prompt capped to GROQ_PROMPT_MAX_CHARS (<= 500 Unicode chars).
+    // Groq Whisper enforces the same 224-UTF-8-byte bound for multibyte CJK vocabulary.
     let (groq_url, groq_rx) = spawn_mock_server(MockResponse::ok_text("Groq ok")).await;
     let groq = GroqProvider::with_base_url(client, groq_url, "gsk-test").unwrap();
-    groq.transcribe(&TranscriptionRequest::new(&audio.path).with_keywords(many_long))
+    groq.transcribe(&TranscriptionRequest::new(&audio.path).with_keywords(cjk_terms))
         .await
         .unwrap();
     let groq_body = String::from_utf8_lossy(&groq_rx.await.unwrap().body).into_owned();
     let sent_prompt = extract_prompt(&groq_body);
-    assert!(sent_prompt.starts_with("Fachbegriff00ExtraTerm, Fachbegriff01ExtraTerm"));
-    assert!(sent_prompt.chars().count() <= pulsescribe_providers::groq::GROQ_PROMPT_MAX_CHARS);
+    assert!(sent_prompt.starts_with("日本語用語00, 日本語用語01"));
+    assert!(sent_prompt.len() <= pulsescribe_providers::groq::GROQ_PROMPT_MAX_BYTES);
+    assert!(sent_prompt.split(", ").count() < 25);
 }
 
 #[tokio::test]

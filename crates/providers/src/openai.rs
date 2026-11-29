@@ -7,9 +7,9 @@ use std::fmt;
 use reqwest::Client;
 
 use crate::http::{
-    format_vocabulary_prompt_with_limit, join_base_url, parse_json_text_field,
+    format_vocabulary_prompt_with_budget, join_base_url, parse_json_text_field,
     post_multipart_transcription, read_env_non_empty, validate_header_secret,
-    MultipartTranscriptionParams, WHISPER_PROMPT_MAX_CHARS,
+    MultipartTranscriptionParams, PromptBudget, WHISPER_PROMPT_MAX_UTF8_BYTES,
 };
 use crate::openai_compatible::MAX_PROMPT_CHARS;
 use crate::{
@@ -33,11 +33,11 @@ pub fn supports_prompt(model: &str) -> bool {
         .any(|prefix| normalized.starts_with(prefix))
 }
 
-fn prompt_max_chars_for_model(model: &str) -> usize {
+fn prompt_budget_for_model(model: &str) -> PromptBudget {
     if model.trim().to_ascii_lowercase().starts_with("whisper") {
-        WHISPER_PROMPT_MAX_CHARS
+        PromptBudget::Utf8Bytes(WHISPER_PROMPT_MAX_UTF8_BYTES)
     } else {
-        MAX_PROMPT_CHARS
+        PromptBudget::Chars(MAX_PROMPT_CHARS)
     }
 }
 
@@ -147,9 +147,9 @@ impl OpenAiProvider {
         let api_format = resolve_api_response_format(model, request.response_format)?;
         let prompt = supports_prompt(model)
             .then(|| {
-                format_vocabulary_prompt_with_limit(
+                format_vocabulary_prompt_with_budget(
                     &request.keywords,
-                    prompt_max_chars_for_model(model),
+                    prompt_budget_for_model(model),
                 )
             })
             .flatten();
@@ -264,16 +264,16 @@ mod tests {
         assert!(!supports_prompt(" GPT-4O-TRANSCRIBE-DIARIZE-2025 "));
 
         assert_eq!(
-            prompt_max_chars_for_model("whisper-1"),
-            WHISPER_PROMPT_MAX_CHARS
+            prompt_budget_for_model("whisper-1"),
+            PromptBudget::Utf8Bytes(WHISPER_PROMPT_MAX_UTF8_BYTES)
         );
         assert_eq!(
-            prompt_max_chars_for_model("WHISPER-1"),
-            WHISPER_PROMPT_MAX_CHARS
+            prompt_budget_for_model("WHISPER-1"),
+            PromptBudget::Utf8Bytes(WHISPER_PROMPT_MAX_UTF8_BYTES)
         );
         assert_eq!(
-            prompt_max_chars_for_model("gpt-4o-transcribe"),
-            MAX_PROMPT_CHARS
+            prompt_budget_for_model("gpt-4o-transcribe"),
+            PromptBudget::Chars(MAX_PROMPT_CHARS)
         );
     }
 }

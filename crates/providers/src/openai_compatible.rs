@@ -16,9 +16,9 @@ use serde::Deserialize;
 use url::Url;
 
 use crate::http::{
-    format_vocabulary_prompt_with_limit, is_loopback_url, join_base_url, parse_json_text_field,
+    format_vocabulary_prompt_with_budget, is_loopback_url, join_base_url, parse_json_text_field,
     post_multipart_transcription, read_checked_response, read_env_non_empty,
-    validate_header_secret, MultipartTranscriptionParams,
+    validate_header_secret, MultipartTranscriptionParams, PromptBudget,
 };
 use crate::{
     normalize_auto_language, ProviderError, TranscriptionRequest, DEFAULT_OPENAI_COMPATIBLE_MODEL,
@@ -43,7 +43,7 @@ pub const MAX_PROMPT_CHARS: usize = 2000;
 /// and total Unicode character length (`MAX_PROMPT_CHARS`). Returns `None` when no usable terms
 /// remain so callers omit the `prompt` field completely.
 pub fn format_vocabulary_prompt(keywords: &[String]) -> Option<String> {
-    format_vocabulary_prompt_with_limit(keywords, MAX_PROMPT_CHARS)
+    format_vocabulary_prompt_with_budget(keywords, PromptBudget::Chars(MAX_PROMPT_CHARS))
 }
 
 /// Returns `true` when a real (non-placeholder) key would travel over plain HTTP to a non-loopback host.
