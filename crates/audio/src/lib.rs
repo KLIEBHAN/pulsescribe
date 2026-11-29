@@ -157,7 +157,10 @@ pub(crate) fn validate_format(
 }
 
 pub use capture::{AudioRecorder, CaptureConfig, CaptureStream};
-pub use decode::{decode_bytes, decode_file, decode_file_to_mono_16k};
+pub use decode::{
+    decode_bytes, decode_file, decode_file_to_mono_16k, is_supported_audio_extension,
+    SUPPORTED_AUDIO_EXTENSIONS,
+};
 pub use device::{
     list_input_devices, platform_audio_blocksize, preferred_device_from_env,
     select_input_device_index, windows_audio_blocksize, InputDeviceInfo, INPUT_DEVICE_ENV_VAR,

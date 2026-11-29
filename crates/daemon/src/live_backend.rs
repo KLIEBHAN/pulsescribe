@@ -15,8 +15,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use bytes::Bytes;
 use pulsescribe_audio::{
-    encode_wav_i16_bytes, f32_to_pcm16_le_into, rms_f32, AudioError, CaptureConfig, CaptureStream,
-    MonoResampler, TARGET_CHANNELS, TARGET_SAMPLE_RATE,
+    decode_file_to_mono_16k, encode_wav_i16_bytes, f32_to_pcm16_le_into, rms_f32, AudioError,
+    CaptureConfig, CaptureStream, MonoResampler, TARGET_CHANNELS, TARGET_SAMPLE_RATE,
 };
 use pulsescribe_core::env::parse_bool;
 use pulsescribe_core::{
@@ -26,7 +26,7 @@ use pulsescribe_local_asr::{
     model_prefers_fast_preview_cadence, model_supports_active_preview,
     model_trims_silence_before_inference, resolve_model_spec, DownloadProgress, LocalAsrError,
     LocalAsrManager, LocalAsrRequest, LocalStreamingSession, ModelCache, ModelDownloader,
-    ModelSpec,
+    ModelSpec, DEFAULT_LOCAL_MODEL_ID,
 };
 use pulsescribe_platform::{
     is_permission_related_message, AppDetector, MicrophonePermissionStatus, PermissionsChecker,
@@ -37,9 +37,12 @@ use pulsescribe_providers::{
     DeepgramStreamEvent, DeepgramStreamTimeouts, DeepgramWarmConnectionManager, GroqProvider,
     LlmRefineProvider, OpenAiCompatibleProvider, OpenAiProvider, OpenRouterRouting, ProviderError,
     RefineProviderKind, TranscriptionRequest, DEEPGRAM_API_BASE_URL, DEEPGRAM_WS_URL,
-    DEFAULT_DEEPGRAM_MODEL, DEFAULT_REFINE_PROVIDER, GROQ_API_BASE_URL, OPENAI_API_BASE_URL,
+    DEFAULT_DEEPGRAM_MODEL, DEFAULT_GROQ_MODEL, DEFAULT_OPENAI_COMPATIBLE_MODEL,
+    DEFAULT_OPENAI_MODEL, DEFAULT_REFINE_PROVIDER, GROQ_API_BASE_URL, OPENAI_API_BASE_URL,
 };
 use reqwest::Client;
+use serde::Serialize;
+use thiserror::Error;
 use tokio::sync::{mpsc, oneshot, watch, Mutex as AsyncMutex};
 use tokio::task::JoinHandle;
 
@@ -68,6 +71,97 @@ const STREAM_EVENT_CHANNEL_CAPACITY: usize = 32;
 const LOCAL_PREVIEW_CHANNEL_CAPACITY: usize = 64;
 
 static TEMP_WAV_SEQ: AtomicU64 = AtomicU64::new(0);
+
+/// Progress stage emitted while transcribing a standalone audio file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "stage", rename_all = "snake_case")]
+pub enum FileTranscriptionProgress {
+    Decoding,
+    DownloadingModel {
+        model_id: String,
+        detail: String,
+        percent: Option<u8>,
+    },
+    Transcribing,
+    Refining,
+}
+
+/// Completed transcription result returned by [`LiveDictationBackend::transcribe_audio_file`].
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct FileTranscriptionResult {
+    pub text: String,
+    pub provider: String,
+    pub model: String,
+    pub language: Option<String>,
+    pub refined: bool,
+    pub elapsed_secs: f64,
+}
+
+/// Errors returned by [`LiveDictationBackend::transcribe_audio_file`].
+#[derive(Debug, Error)]
+pub enum FileTranscriptionError {
+    #[error("file transcription cancelled")]
+    Cancelled,
+    #[error("{}", .0.detail.as_deref().unwrap_or(.0.code.as_str()))]
+    Failed(DaemonStatusError),
+}
+
+/// Resolve the effective transcription model name for `config`'s currently active provider.
+pub fn effective_model_name(config: &DaemonConfig) -> String {
+    let configured = config
+        .model
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    match config.mode {
+        DaemonMode::Local => {
+            if let Some(spec) = resolve_model_spec(configured) {
+                spec.id.to_owned()
+            } else {
+                configured.unwrap_or(DEFAULT_LOCAL_MODEL_ID).to_owned()
+            }
+        }
+        DaemonMode::Deepgram => configured.unwrap_or(DEFAULT_DEEPGRAM_MODEL).to_owned(),
+        DaemonMode::OpenAi => configured.unwrap_or(DEFAULT_OPENAI_MODEL).to_owned(),
+        DaemonMode::Groq => configured.unwrap_or(DEFAULT_GROQ_MODEL).to_owned(),
+        DaemonMode::OpenAiCompatible => configured
+            .or_else(|| {
+                config
+                    .provider_env
+                    .get("OPENAI_COMPATIBLE_MODEL")
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            })
+            .unwrap_or(DEFAULT_OPENAI_COMPATIBLE_MODEL)
+            .to_owned(),
+    }
+}
+
+/// Return `true` when `mode` natively accepts files with `ext` without WAV transcoding.
+///
+/// Formats like `.opus`, `.caf`, `.aiff`, `.mkv`, or `.ogg` (for OpenAI/Groq) are decoded locally
+/// via `pulsescribe-audio` and uploaded as 16 kHz mono WAV so every provider handles them cleanly.
+pub fn cloud_provider_accepts_extension_directly(mode: DaemonMode, ext: Option<&str>) -> bool {
+    let Some(raw) = ext else {
+        return false;
+    };
+    let lower = raw.trim().trim_start_matches('.').to_ascii_lowercase();
+    match mode {
+        DaemonMode::Local => false,
+        DaemonMode::OpenAi => matches!(lower.as_str(), "mp3" | "mp4" | "m4a" | "wav" | "webm"),
+        DaemonMode::Groq | DaemonMode::OpenAiCompatible => {
+            matches!(
+                lower.as_str(),
+                "mp3" | "mp4" | "m4a" | "wav" | "webm" | "flac"
+            )
+        }
+        DaemonMode::Deepgram => matches!(
+            lower.as_str(),
+            "mp3" | "mp4" | "m4a" | "wav" | "webm" | "flac" | "ogg" | "oga" | "aac"
+        ),
+    }
+}
 
 /// Live mono audio source owned exclusively by the capture thread.
 pub trait AudioSource {
@@ -1202,6 +1296,305 @@ impl LiveDictationBackend {
         active_matched || superseded_matched
     }
 
+    /// Transcribe a standalone audio file on disk using the active provider/model from `config`.
+    ///
+    /// Supports local offline ASR (decoding to 16 kHz mono PCM and auto-downloading the curated
+    /// model if missing) as well as all cloud REST providers (automatically transcoding formats
+    /// like `.opus`, `.caf`, `.aiff`, or `.ogg` to 16 kHz mono WAV when the provider does not
+    /// accept the original container directly). Applies custom vocabulary corrections and optional
+    /// LLM refinement without biasing against the frontmost application.
+    pub async fn transcribe_audio_file<F>(
+        &self,
+        audio_path: &Path,
+        config: &DaemonConfig,
+        mut cancelled_rx: watch::Receiver<bool>,
+        mut on_progress: F,
+    ) -> Result<FileTranscriptionResult, FileTranscriptionError>
+    where
+        F: FnMut(FileTranscriptionProgress) + Send + 'static,
+    {
+        let started = Instant::now();
+        let mut shutdown_rx = self.inner.shutdown_tx.subscribe();
+        let check_cancelled = |c: &watch::Receiver<bool>, s: &watch::Receiver<bool>| {
+            is_cancelled(c) || is_cancelled(s)
+        };
+
+        if check_cancelled(&cancelled_rx, &shutdown_rx) {
+            return Err(FileTranscriptionError::Cancelled);
+        }
+
+        if let Some(bad_mode) = &config.invalid_mode {
+            return Err(FileTranscriptionError::Failed(DaemonStatusError::new(
+                DaemonErrorCode::InvalidProvider,
+                Some(format!("Unbekannter Transkriptionsmodus: '{bad_mode}'")),
+            )));
+        }
+
+        let meta = tokio::fs::metadata(audio_path).await.map_err(|err| {
+            FileTranscriptionError::Failed(DaemonStatusError::new(
+                DaemonErrorCode::Unknown,
+                Some(format!(
+                    "Audiodatei konnte nicht gelesen werden ({}): {err}",
+                    audio_path.display()
+                )),
+            ))
+        })?;
+        if !meta.is_file() {
+            return Err(FileTranscriptionError::Failed(DaemonStatusError::new(
+                DaemonErrorCode::Unknown,
+                Some(format!(
+                    "Pfad ist keine reguläre Datei: {}",
+                    audio_path.display()
+                )),
+            )));
+        }
+
+        let backend =
+            prepare_batch_backend(&self.inner, config).map_err(FileTranscriptionError::Failed)?;
+
+        let vocab_store = Arc::clone(&self.inner.vocabulary_store);
+        let keywords = tokio::task::spawn_blocking(move || vocab_store.load_keywords())
+            .await
+            .unwrap_or_default();
+
+        if check_cancelled(&cancelled_rx, &shutdown_rx) {
+            return Err(FileTranscriptionError::Cancelled);
+        }
+
+        let raw_transcript = match backend {
+            BatchBackend::Local(local) => {
+                on_progress(FileTranscriptionProgress::Decoding);
+                let decode_path = audio_path.to_path_buf();
+                let mut decode_handle =
+                    tokio::task::spawn_blocking(move || decode_file_to_mono_16k(&decode_path));
+                let decoded = tokio::select! {
+                    biased;
+                    _ = wait_either_cancelled(&mut cancelled_rx, &mut shutdown_rx) => {
+                        return Err(FileTranscriptionError::Cancelled);
+                    }
+                    res = &mut decode_handle => res,
+                };
+                let samples_16k = decoded
+                    .map_err(|err| {
+                        FileTranscriptionError::Failed(DaemonStatusError::new(
+                            DaemonErrorCode::Unknown,
+                            Some(format!("audio decode task panicked: {err}")),
+                        ))
+                    })?
+                    .map_err(|err| FileTranscriptionError::Failed(map_audio_error(&err)))?;
+
+                let cancel_flag = Arc::new(AtomicBool::new(false));
+                if let Some((cache, downloader)) = local.auto_downloader() {
+                    let local_probe = Arc::clone(&local);
+                    let model_probe = config.model.clone();
+                    let missing = tokio::task::spawn_blocking(move || {
+                        local_probe.missing_download_spec(model_probe.as_deref())
+                    })
+                    .await
+                    .map_err(|err| {
+                        FileTranscriptionError::Failed(DaemonStatusError::new(
+                            DaemonErrorCode::Unknown,
+                            Some(format!("local model cache probe panicked: {err}")),
+                        ))
+                    })?
+                    .map_err(FileTranscriptionError::Failed)?;
+
+                    if let Some(spec) = missing {
+                        let initial_detail = format!("Downloading {}", spec.id);
+                        on_progress(FileTranscriptionProgress::DownloadingModel {
+                            model_id: spec.id.to_owned(),
+                            detail: initial_detail,
+                            percent: Some(0),
+                        });
+                        let dl_cancel = Arc::clone(&cancel_flag);
+                        let (dl_tx, mut dl_rx) =
+                            mpsc::unbounded_channel::<FileTranscriptionProgress>();
+                        let dl_fut = downloader.ensure_downloaded_observing(
+                            &cache,
+                            spec,
+                            &dl_cancel,
+                            || {},
+                            move |progress, _from_peer| {
+                                let detail = format_model_download_status(spec.id, &progress);
+                                let percent = progress.total_bytes.filter(|&t| t > 0).map(|t| {
+                                    ((progress.bytes_downloaded.saturating_mul(100)) / t).min(100)
+                                        as u8
+                                });
+                                let _ = dl_tx.send(FileTranscriptionProgress::DownloadingModel {
+                                    model_id: spec.id.to_owned(),
+                                    detail,
+                                    percent,
+                                });
+                            },
+                        );
+                        tokio::pin!(dl_fut);
+                        let dl_res = loop {
+                            tokio::select! {
+                                biased;
+                                _ = wait_either_cancelled(&mut cancelled_rx, &mut shutdown_rx) => {
+                                    cancel_flag.store(true, Ordering::Release);
+                                    let _ = dl_fut.await;
+                                    return Err(FileTranscriptionError::Cancelled);
+                                }
+                                Some(update) = dl_rx.recv() => {
+                                    on_progress(update);
+                                }
+                                res = &mut dl_fut => break res,
+                            }
+                        };
+                        match dl_res {
+                            Ok(_) => {}
+                            Err(LocalAsrError::Cancelled) => {
+                                return Err(FileTranscriptionError::Cancelled);
+                            }
+                            Err(err) => {
+                                return Err(FileTranscriptionError::Failed(map_local_asr_error(
+                                    &err,
+                                )));
+                            }
+                        }
+                    }
+                }
+
+                on_progress(FileTranscriptionProgress::Transcribing);
+                let request = LocalTranscriptionRequest {
+                    samples_16k,
+                    model: config.model.clone(),
+                    language: config.language.clone(),
+                    keywords: keywords.clone(),
+                    cancel_flag: Arc::clone(&cancel_flag),
+                };
+                let mut local_handle =
+                    tokio::task::spawn_blocking(move || local.transcribe(request));
+                let res = tokio::select! {
+                    biased;
+                    _ = wait_either_cancelled(&mut cancelled_rx, &mut shutdown_rx) => {
+                        cancel_flag.store(true, Ordering::Release);
+                        let tracker = tokio::spawn(async move {
+                            let _ = local_handle.await;
+                        });
+                        let mut reg = self.inner.registry.lock().unwrap_or_else(|e| e.into_inner());
+                        reg.detached_blocking.retain(|h| !h.is_finished());
+                        reg.detached_blocking.push(tracker);
+                        return Err(FileTranscriptionError::Cancelled);
+                    }
+                    res = &mut local_handle => res,
+                };
+                match res {
+                    Ok(Ok(text)) => text,
+                    Ok(Err(err)) => return Err(FileTranscriptionError::Failed(err)),
+                    Err(join_err) => {
+                        return Err(FileTranscriptionError::Failed(DaemonStatusError::new(
+                            DaemonErrorCode::Unknown,
+                            Some(format!("local transcription task panicked: {join_err}")),
+                        )));
+                    }
+                }
+            }
+            BatchBackend::Cloud(provider) => {
+                let ext = audio_path.extension().and_then(|e| e.to_str());
+                let temp_wav = if cloud_provider_accepts_extension_directly(config.mode, ext) {
+                    None
+                } else {
+                    on_progress(FileTranscriptionProgress::Decoding);
+                    let decode_path = audio_path.to_path_buf();
+                    let mut transcode_handle = tokio::task::spawn_blocking(move || {
+                        let samples_16k = decode_file_to_mono_16k(&decode_path)?;
+                        write_private_temp_wav(&samples_16k)
+                    });
+                    let res = tokio::select! {
+                        biased;
+                        _ = wait_either_cancelled(&mut cancelled_rx, &mut shutdown_rx) => {
+                            return Err(FileTranscriptionError::Cancelled);
+                        }
+                        res = &mut transcode_handle => res,
+                    };
+                    let guard = res
+                        .map_err(|err| {
+                            FileTranscriptionError::Failed(DaemonStatusError::new(
+                                DaemonErrorCode::Unknown,
+                                Some(format!("audio transcode task panicked: {err}")),
+                            ))
+                        })?
+                        .map_err(|err| FileTranscriptionError::Failed(map_audio_error(&err)))?;
+                    Some(guard)
+                };
+
+                if check_cancelled(&cancelled_rx, &shutdown_rx) {
+                    if let Some(guard) = temp_wav {
+                        guard.remove_async().await;
+                    }
+                    return Err(FileTranscriptionError::Cancelled);
+                }
+
+                on_progress(FileTranscriptionProgress::Transcribing);
+                let upload_path = temp_wav
+                    .as_ref()
+                    .map(|g| g.path().to_path_buf())
+                    .unwrap_or_else(|| audio_path.to_path_buf());
+                let mut request =
+                    TranscriptionRequest::new(upload_path).with_keywords(keywords.clone());
+                if let Some(model) = config.model.as_deref() {
+                    request = request.with_model(model);
+                }
+                if let Some(language) = config.language.as_deref() {
+                    request = request.with_language(language);
+                }
+
+                let transcribe_res = {
+                    let fut = provider.transcribe(&request);
+                    tokio::pin!(fut);
+                    tokio::select! {
+                        biased;
+                        _ = wait_either_cancelled(&mut cancelled_rx, &mut shutdown_rx) => None,
+                        res = &mut fut => Some(res),
+                    }
+                };
+                if let Some(guard) = temp_wav {
+                    guard.remove_async().await;
+                }
+
+                match transcribe_res {
+                    None => return Err(FileTranscriptionError::Cancelled),
+                    Some(Ok(text)) => text,
+                    Some(Err(err)) => {
+                        return Err(FileTranscriptionError::Failed(map_provider_error(&err)));
+                    }
+                }
+            }
+        };
+
+        if check_cancelled(&cancelled_rx, &shutdown_rx) {
+            return Err(FileTranscriptionError::Cancelled);
+        }
+
+        let corrected = apply_vocabulary_corrections(&raw_transcript, &keywords);
+        let (final_text, refined) = if config.refine && !corrected.trim().is_empty() {
+            on_progress(FileTranscriptionProgress::Refining);
+            let mut refine_cancel_rx = cancelled_rx.clone();
+            let refined_opt = tokio::select! {
+                biased;
+                _ = wait_cancelled(&mut shutdown_rx) => None,
+                res = refine_transcript(&self.inner, config, &corrected, None, &mut refine_cancel_rx) => res,
+            };
+            match refined_opt {
+                Some(pair) => pair,
+                None => return Err(FileTranscriptionError::Cancelled),
+            }
+        } else {
+            (corrected, false)
+        };
+
+        Ok(FileTranscriptionResult {
+            text: final_text,
+            provider: config.mode.as_str().to_owned(),
+            model: effective_model_name(config),
+            language: config.language.clone(),
+            refined,
+            elapsed_secs: started.elapsed().as_secs_f64(),
+        })
+    }
+
     /// Cancel all active sessions, await audio/network/local-ASR teardown, abort background
     /// re-warm and preloads, and gracefully close any prewarmed Deepgram socket.
     pub async fn shutdown(&self) {
@@ -1578,12 +1971,12 @@ async fn run_session(
             &state,
             &config,
             &raw_transcript,
-            app_detector,
+            Some(app_detector),
             &mut cancelled_rx,
         )
         .await
         {
-            Some(refined) => refined,
+            Some((refined, _)) => refined,
             None => return, // Cancelled mid-refinement.
         }
     } else {
@@ -1638,6 +2031,13 @@ async fn prepare_transcription_backend(
         return Ok(PreparedBackend::DeepgramStream(manager, warm_gen));
     }
 
+    prepare_batch_backend(state, config).map(PreparedBackend::Batch)
+}
+
+fn prepare_batch_backend(
+    state: &LiveBackendState,
+    config: &DaemonConfig,
+) -> Result<BatchBackend, DaemonStatusError> {
     match config.mode {
         DaemonMode::Local => {
             let local = state.local_transcriber.clone().ok_or_else(|| {
@@ -1646,7 +2046,7 @@ async fn prepare_transcription_backend(
                     Some("Local ASR engine is not configured in this build".to_owned()),
                 )
             })?;
-            Ok(PreparedBackend::Batch(BatchBackend::Local(local)))
+            Ok(BatchBackend::Local(local))
         }
         DaemonMode::OpenAi => {
             let api_key = config.provider_env.get("OPENAI_API_KEY").ok_or_else(|| {
@@ -1661,9 +2061,7 @@ async fn prepare_transcription_backend(
                 api_key,
             )
             .map_err(|err| map_provider_error(&err))?;
-            Ok(PreparedBackend::Batch(BatchBackend::Cloud(
-                CloudProvider::OpenAi(provider),
-            )))
+            Ok(BatchBackend::Cloud(CloudProvider::OpenAi(provider)))
         }
         DaemonMode::Groq => {
             let api_key = config.provider_env.get("GROQ_API_KEY").ok_or_else(|| {
@@ -1678,9 +2076,7 @@ async fn prepare_transcription_backend(
                 api_key,
             )
             .map_err(|err| map_provider_error(&err))?;
-            Ok(PreparedBackend::Batch(BatchBackend::Cloud(
-                CloudProvider::Groq(provider),
-            )))
+            Ok(BatchBackend::Cloud(CloudProvider::Groq(provider)))
         }
         DaemonMode::Deepgram => {
             let api_key = config.provider_env.get("DEEPGRAM_API_KEY").ok_or_else(|| {
@@ -1695,9 +2091,7 @@ async fn prepare_transcription_backend(
                 api_key,
             )
             .map_err(|err| map_provider_error(&err))?;
-            Ok(PreparedBackend::Batch(BatchBackend::Cloud(
-                CloudProvider::Deepgram(provider),
-            )))
+            Ok(BatchBackend::Cloud(CloudProvider::Deepgram(provider)))
         }
         DaemonMode::OpenAiCompatible => {
             let base_url = config
@@ -1724,8 +2118,8 @@ async fn prepare_transcription_backend(
                 default_model,
             )
             .map_err(|err| map_openai_compatible_config_error(&err))?;
-            Ok(PreparedBackend::Batch(BatchBackend::Cloud(
-                CloudProvider::OpenAiCompatible(provider),
+            Ok(BatchBackend::Cloud(CloudProvider::OpenAiCompatible(
+                provider,
             )))
         }
     }
@@ -2910,9 +3304,9 @@ async fn refine_transcript(
     state: &LiveBackendState,
     config: &DaemonConfig,
     transcript: &str,
-    app_detector: Arc<dyn AppDetector>,
+    app_detector: Option<Arc<dyn AppDetector>>,
     cancelled_rx: &mut watch::Receiver<bool>,
-) -> Option<String> {
+) -> Option<(String, bool)> {
     let provider = match build_refine_provider(state, config) {
         Ok(p) => p,
         Err(err) => {
@@ -2920,13 +3314,13 @@ async fn refine_transcript(
                 reason = %safe_provider_error_summary(&err),
                 "LLM refinement skipped; keeping original transcript"
             );
-            return Some(transcript.to_owned());
+            return Some((transcript.to_owned(), false));
         }
     };
 
     let prompts_store = Arc::clone(&state.prompts_store);
     let context_load = tokio::task::spawn_blocking(move || {
-        let frontmost = app_detector.frontmost_app();
+        let frontmost = app_detector.and_then(|d| d.frontmost_app());
         let prompts = prompts_store.load();
         (frontmost, prompts)
     });
@@ -2938,7 +3332,7 @@ async fn refine_transcript(
             Ok(pair) => pair,
             Err(err) => {
                 tracing::warn!(error = %err, "failed to load refinement context; keeping original");
-                return Some(transcript.to_owned());
+                return Some((transcript.to_owned(), false));
             }
         }
     };
@@ -2974,10 +3368,10 @@ async fn refine_transcript(
     };
 
     match refine_res {
-        Ok(refined) if !refined.trim().is_empty() => Some(refined),
+        Ok(refined) if !refined.trim().is_empty() => Some((refined, true)),
         Ok(_) => {
             tracing::warn!("LLM refinement returned empty text; keeping original transcript");
-            Some(transcript.to_owned())
+            Some((transcript.to_owned(), false))
         }
         Err(err) => {
             tracing::warn!(
@@ -2985,7 +3379,7 @@ async fn refine_transcript(
                 reason = %safe_provider_error_summary(&err),
                 "LLM refinement failed; keeping original transcript"
             );
-            Some(transcript.to_owned())
+            Some((transcript.to_owned(), false))
         }
     }
 }
@@ -3333,6 +3727,16 @@ async fn wait_cancelled(cancelled_rx: &mut watch::Receiver<bool>) {
     std::future::pending::<()>().await;
 }
 
+async fn wait_either_cancelled(
+    cancelled_rx: &mut watch::Receiver<bool>,
+    shutdown_rx: &mut watch::Receiver<bool>,
+) {
+    tokio::select! {
+        _ = wait_cancelled(cancelled_rx) => {}
+        _ = wait_cancelled(shutdown_rx) => {}
+    }
+}
+
 fn emit_if_active(
     event_tx: &mpsc::UnboundedSender<(u64, PipelineEvent)>,
     cancelled_rx: &watch::Receiver<bool>,
@@ -3424,5 +3828,326 @@ mod tests {
             map_local_asr_error(&LocalAsrError::Download("offline".to_owned())).code,
             DaemonErrorCode::Connection
         );
+    }
+
+    #[test]
+    fn effective_model_name_resolves_defaults_and_aliases_across_modes() {
+        let mut cfg = DaemonConfig {
+            mode: DaemonMode::Deepgram,
+            ..DaemonConfig::default()
+        };
+        assert_eq!(effective_model_name(&cfg), DEFAULT_DEEPGRAM_MODEL);
+
+        cfg.mode = DaemonMode::OpenAi;
+        assert_eq!(effective_model_name(&cfg), DEFAULT_OPENAI_MODEL);
+
+        cfg.mode = DaemonMode::Groq;
+        assert_eq!(effective_model_name(&cfg), DEFAULT_GROQ_MODEL);
+
+        cfg.mode = DaemonMode::OpenAiCompatible;
+        assert_eq!(effective_model_name(&cfg), DEFAULT_OPENAI_COMPATIBLE_MODEL);
+        cfg.provider_env
+            .insert("OPENAI_COMPATIBLE_MODEL", "mlx-whisper");
+        assert_eq!(effective_model_name(&cfg), "mlx-whisper");
+
+        cfg.mode = DaemonMode::Local;
+        cfg.model = None;
+        assert_eq!(effective_model_name(&cfg), DEFAULT_LOCAL_MODEL_ID);
+        cfg.model = Some("turbo".to_owned());
+        assert_eq!(effective_model_name(&cfg), "large-v3-turbo");
+        cfg.model = Some("parakeet-ultra".to_owned());
+        assert_eq!(effective_model_name(&cfg), "parakeet-ultra");
+    }
+
+    #[test]
+    fn cloud_extension_passthrough_transcodes_opus_and_unsupported_containers() {
+        assert!(!cloud_provider_accepts_extension_directly(
+            DaemonMode::Local,
+            Some("wav")
+        ));
+        assert!(!cloud_provider_accepts_extension_directly(
+            DaemonMode::OpenAi,
+            Some("opus")
+        ));
+        assert!(!cloud_provider_accepts_extension_directly(
+            DaemonMode::OpenAi,
+            Some("ogg")
+        ));
+        assert!(!cloud_provider_accepts_extension_directly(
+            DaemonMode::OpenAi,
+            Some("flac")
+        ));
+        assert!(cloud_provider_accepts_extension_directly(
+            DaemonMode::OpenAi,
+            Some("MP3")
+        ));
+        assert!(cloud_provider_accepts_extension_directly(
+            DaemonMode::Groq,
+            Some("flac")
+        ));
+        assert!(!cloud_provider_accepts_extension_directly(
+            DaemonMode::Groq,
+            Some("opus")
+        ));
+        assert!(cloud_provider_accepts_extension_directly(
+            DaemonMode::Deepgram,
+            Some("ogg")
+        ));
+        assert!(!cloud_provider_accepts_extension_directly(
+            DaemonMode::Deepgram,
+            Some("opus")
+        ));
+        assert!(!cloud_provider_accepts_extension_directly(
+            DaemonMode::Deepgram,
+            Some("caf")
+        ));
+        assert!(!cloud_provider_accepts_extension_directly(
+            DaemonMode::OpenAiCompatible,
+            None
+        ));
+    }
+
+    fn build_minimal_ogg_opus_bytes() -> Vec<u8> {
+        fn ogg_crc(data: &[u8]) -> u32 {
+            let mut crc: u32 = 0;
+            for &byte in data {
+                crc ^= u32::from(byte) << 24;
+                for _ in 0..8 {
+                    crc = if (crc & 0x8000_0000) != 0 {
+                        (crc << 1) ^ 0x04c1_1db7
+                    } else {
+                        crc << 1
+                    };
+                }
+            }
+            crc
+        }
+        fn page(header_type: u8, granule: u64, seq: u32, packets: &[&[u8]]) -> Vec<u8> {
+            let mut segs = Vec::new();
+            let mut payload_len = 0usize;
+            for pkt in packets {
+                payload_len += pkt.len();
+                segs.push(pkt.len() as u8);
+            }
+            let mut out = Vec::with_capacity(27 + segs.len() + payload_len);
+            out.extend_from_slice(b"OggS");
+            out.push(0);
+            out.push(header_type);
+            out.extend_from_slice(&granule.to_le_bytes());
+            out.extend_from_slice(&0x1122_3344u32.to_le_bytes());
+            out.extend_from_slice(&seq.to_le_bytes());
+            out.extend_from_slice(&0u32.to_le_bytes());
+            out.push(segs.len() as u8);
+            out.extend_from_slice(&segs);
+            for pkt in packets {
+                out.extend_from_slice(pkt);
+            }
+            let crc = ogg_crc(&out);
+            out[22..26].copy_from_slice(&crc.to_le_bytes());
+            out
+        }
+        let opus_head: [u8; 19] = [
+            b'O', b'p', b'u', b's', b'H', b'e', b'a', b'd', 1, 1, 0, 0, 0x80, 0xBB, 0, 0, 0, 0, 0,
+        ];
+        let mut opus_tags = Vec::new();
+        opus_tags.extend_from_slice(b"OpusTags");
+        opus_tags.extend_from_slice(&4u32.to_le_bytes());
+        opus_tags.extend_from_slice(b"test");
+        opus_tags.extend_from_slice(&0u32.to_le_bytes());
+        let pkt: [u8; 3] = [0xF8, 0xFF, 0xFE];
+        let packets: [&[u8]; 5] = [&pkt; 5];
+        let mut out = Vec::new();
+        out.extend_from_slice(&page(0x02, 0, 0, &[&opus_head]));
+        out.extend_from_slice(&page(0x00, 0, 1, &[&opus_tags]));
+        out.extend_from_slice(&page(0x04, 960 * 5, 2, &packets));
+        out
+    }
+
+    struct StubPermissions;
+    impl PermissionsChecker for StubPermissions {
+        fn microphone_status(&self) -> MicrophonePermissionStatus {
+            MicrophonePermissionStatus::Authorized
+        }
+        fn has_accessibility(&self) -> bool {
+            true
+        }
+        fn has_input_monitoring(&self) -> bool {
+            true
+        }
+    }
+
+    struct StubLocalTranscriber {
+        seen_samples: Arc<Mutex<usize>>,
+        response: String,
+    }
+    impl LocalTranscriber for StubLocalTranscriber {
+        fn transcribe(
+            &self,
+            request: LocalTranscriptionRequest,
+        ) -> Result<String, DaemonStatusError> {
+            *self.seen_samples.lock().unwrap() = request.samples_16k.len();
+            Ok(self.response.clone())
+        }
+    }
+
+    #[tokio::test]
+    async fn transcribe_audio_file_decodes_opus_for_local_model_and_applies_vocabulary() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let tmp = std::env::temp_dir().join(format!(
+            "pulsescribe-file-local-test-{}-{nanos}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&tmp).unwrap();
+        let opus_path = tmp.join("voice.opus");
+        fs::write(&opus_path, build_minimal_ogg_opus_bytes()).unwrap();
+        fs::write(
+            tmp.join("vocabulary.json"),
+            r#"{"keywords":["PulseScribe"]}"#,
+        )
+        .unwrap();
+
+        let seen_samples = Arc::new(Mutex::new(0usize));
+        let backend = LiveDictationBackend::with_components(
+            &tmp,
+            Arc::new(StubPermissions),
+            Arc::new(CpalAudioSourceFactory),
+            Some(Arc::new(StubLocalTranscriber {
+                seen_samples: Arc::clone(&seen_samples),
+                response: "Hallo von Pulses Kriebe".to_owned(),
+            })),
+            ProviderEndpoints::default(),
+        )
+        .unwrap();
+
+        let config = DaemonConfig {
+            mode: DaemonMode::Local,
+            model: Some("parakeet-ultra".to_owned()),
+            language: Some("de".to_owned()),
+            refine: false,
+            ..DaemonConfig::default()
+        };
+
+        let stages = Arc::new(Mutex::new(Vec::new()));
+        let stages_cb = Arc::clone(&stages);
+        let (_cancel_tx, cancel_rx) = watch::channel(false);
+        let result = backend
+            .transcribe_audio_file(&opus_path, &config, cancel_rx, move |p| {
+                stages_cb.lock().unwrap().push(p);
+            })
+            .await
+            .unwrap();
+
+        assert_eq!(result.text, "Hallo von PulseScribe");
+        assert_eq!(result.provider, "local");
+        assert_eq!(result.model, "parakeet-ultra");
+        assert_eq!(result.language.as_deref(), Some("de"));
+        assert!(!result.refined);
+        assert!(*seen_samples.lock().unwrap() > 1000);
+        let observed = stages.lock().unwrap().clone();
+        assert_eq!(
+            observed,
+            vec![
+                FileTranscriptionProgress::Decoding,
+                FileTranscriptionProgress::Transcribing
+            ]
+        );
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[tokio::test]
+    async fn transcribe_audio_file_transcodes_opus_to_wav_for_openai_and_honors_cancel() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let uploaded_filename = Arc::new(Mutex::new(String::new()));
+        let filename_capture = Arc::clone(&uploaded_filename);
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut buf = vec![0u8; 65536];
+            let mut total = Vec::new();
+            loop {
+                let n = stream.read(&mut buf).await.unwrap();
+                if n == 0 {
+                    break;
+                }
+                total.extend_from_slice(&buf[..n]);
+                if total.windows(4).any(|w| w == b"RIFF") && total.len() > 200 {
+                    break;
+                }
+            }
+            let raw = String::from_utf8_lossy(&total).into_owned();
+            *filename_capture.lock().unwrap() = raw;
+            let body = r#"{"text":"Transcribed from Opus"}"#;
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = stream.write_all(resp.as_bytes()).await;
+        });
+
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let tmp = std::env::temp_dir().join(format!(
+            "pulsescribe-file-cloud-test-{}-{nanos}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&tmp).unwrap();
+        let opus_path = tmp.join("note.opus");
+        fs::write(&opus_path, build_minimal_ogg_opus_bytes()).unwrap();
+
+        let backend = LiveDictationBackend::with_components(
+            &tmp,
+            Arc::new(StubPermissions),
+            Arc::new(CpalAudioSourceFactory),
+            None,
+            ProviderEndpoints {
+                openai_base_url: Some(format!("http://{addr}/v1")),
+                ..ProviderEndpoints::default()
+            },
+        )
+        .unwrap();
+
+        let mut config = DaemonConfig {
+            mode: DaemonMode::OpenAi,
+            model: Some("gpt-4o-transcribe".to_owned()),
+            refine: false,
+            ..DaemonConfig::default()
+        };
+        config.provider_env.insert("OPENAI_API_KEY", "sk-test-key");
+
+        let (_tx, rx) = watch::channel(false);
+        let result = backend
+            .transcribe_audio_file(&opus_path, &config, rx, |_| {})
+            .await
+            .unwrap();
+        let _ = server.await;
+
+        assert_eq!(result.text, "Transcribed from Opus");
+        assert_eq!(result.provider, "openai");
+        assert_eq!(result.model, "gpt-4o-transcribe");
+        let captured = uploaded_filename.lock().unwrap().clone();
+        assert!(
+            captured.contains(".wav\"") && captured.contains("audio/wav"),
+            "expected transcoded WAV upload, got: {}",
+            &captured[..captured.len().min(400)]
+        );
+
+        // Verify immediate cancellation short-circuits before decoding or network calls.
+        let (_tx2, cancelled_rx) = watch::channel(true);
+        let cancelled = backend
+            .transcribe_audio_file(&opus_path, &config, cancelled_rx, |_| {})
+            .await;
+        assert!(matches!(cancelled, Err(FileTranscriptionError::Cancelled)));
+
+        let _ = fs::remove_dir_all(&tmp);
     }
 }

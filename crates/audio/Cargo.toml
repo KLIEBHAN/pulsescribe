@@ -13,6 +13,7 @@ hound.workspace = true
 ringbuf.workspace = true
 rubato.workspace = true
 symphonia.workspace = true
+symphonia-opus.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 
