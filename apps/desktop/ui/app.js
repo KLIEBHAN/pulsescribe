@@ -830,7 +830,7 @@ function renderServerModelRowContent(rowNode) {
         el("button", {
           type: "button",
           id: "btn-server-models-list",
-          className: "btn btn-sm",
+          className: "btn",
           text: t("general.customModelPickList", { count: models.length }),
           onClick: () => {
             state.serverModels.customInput = false;
@@ -849,7 +849,7 @@ function renderServerModelRowContent(rowNode) {
     el("button", {
       type: "button",
       id: "btn-refresh-server-models",
-      className: "btn btn-sm",
+      className: "btn",
       disabled: sm.loading || !hasUrl,
       "aria-label": t("general.customModelRefreshAria"),
       title: t("general.customModelRefreshAria"),
@@ -1023,6 +1023,11 @@ function renderGeneralView() {
       }
       return t("general.localPreviewDescActive");
     };
+    const modelOptions = offlineModels.length > 0
+      ? offlineModels
+      : [{ id: d.local_model || "large-v3-turbo", display_name: d.local_model || "large-v3-turbo" }];
+    const formatLocalModelOption = (m) => `${m.display_name || m.id}${m.installed ? t("general.installedSuffix") : ""}`;
+    const selectedLocalModel = modelOptions.find((m) => m.id === d.local_model) || modelOptions[0];
     providerPanel.append(
       el("div", { className: "panel-row" }, [
         el("div", { className: "row-copy" }, [
@@ -1034,8 +1039,11 @@ function renderGeneralView() {
             className: "select",
             id: "setting-local-model",
             "aria-label": t("general.localModelTitle"),
+            title: selectedLocalModel ? formatLocalModelOption(selectedLocalModel) : "",
             onChange: (e) => {
               setDraftField("local_model", e.target.value);
+              const picked = modelOptions.find((m) => m.id === e.target.value);
+              e.target.title = picked ? formatLocalModelOption(picked) : "";
               const hint = document.getElementById("local-preview-hint");
               if (hint) {
                 hint.textContent = localPreviewHintText(
@@ -1044,10 +1052,10 @@ function renderGeneralView() {
                 );
               }
             },
-          }, (offlineModels.length > 0 ? offlineModels : [{ id: d.local_model || "large-v3-turbo", display_name: d.local_model || "large-v3-turbo" }]).map((m) =>
-            el("option", { value: m.id, text: `${m.display_name || m.id}${m.installed ? t("general.installedSuffix") : ""}`, selected: d.local_model === m.id }),
+          }, modelOptions.map((m) =>
+            el("option", { value: m.id, text: formatLocalModelOption(m), selected: d.local_model === m.id }),
           )),
-          el("button", { type: "button", className: "btn btn-sm", text: t("common.manage"), onClick: () => navigate("models") }),
+          el("button", { type: "button", className: "btn", text: t("common.manage"), onClick: () => navigate("models") }),
         ]),
       ]),
       el("div", { className: "panel-row" }, [
