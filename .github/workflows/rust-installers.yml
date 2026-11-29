@@ -3,6 +3,15 @@ name: Rust Installers
 on:
   push:
     tags: ["v*"]
+    branches: [master, main]
+    paths:
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "apps/**"
+      - "crates/**"
+      - "assets/icon*"
+      - "macos/entitlements.plist"
+      - ".github/workflows/rust-installers.yml"
   pull_request:
     branches: [master, main]
     paths:
@@ -44,8 +53,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: rust-installers-${{ github.event_name == 'pull_request' && 'pr' || 'release' }}-${{ inputs.tag || github.event.pull_request.number || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: rust-installers-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || (github.event_name == 'push' && github.ref_type == 'branch' && format('warmup-{0}', github.ref_name)) || format('release-{0}', inputs.tag || github.ref) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref_type == 'branch') }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -69,12 +78,14 @@ jobs:
       is_prerelease: ${{ steps.meta.outputs.is_prerelease }}
       build_slim: ${{ steps.meta.outputs.build_slim }}
       build_full: ${{ steps.meta.outputs.build_full }}
+      variants: ${{ steps.meta.outputs.variants }}
+      cache_warmup: ${{ steps.meta.outputs.cache_warmup }}
       publish: ${{ steps.meta.outputs.publish }}
       clobber: ${{ steps.meta.outputs.clobber }}
     env:
-      REQUESTED_REF: ${{ inputs.tag || github.event.pull_request.head.sha || github.ref_name }}
+      REQUESTED_REF: ${{ inputs.tag || github.event.pull_request.head.sha || (github.event_name == 'push' && github.ref_type == 'branch' && github.sha) || github.ref_name }}
       PULL_REQUEST_NUMBER: ${{ github.event.pull_request.number }}
-      VARIANT: ${{ inputs.variant || 'all' }}
+      VARIANT: ${{ inputs.variant || '' }}
       UPLOAD_TO_RELEASE: ${{ inputs.upload_to_release || 'false' }}
       REPLACE_EXISTING_ASSETS: ${{ inputs.replace_existing_assets || 'false' }}
 
@@ -111,8 +122,11 @@ jobs:
 
           publish=false
           clobber=false
-          if [[ "$GITHUB_EVENT_NAME" == "push" ]]; then
+          cache_warmup=false
+          if [[ "$GITHUB_EVENT_NAME" == "push" && "$GITHUB_REF_TYPE" == "tag" ]]; then
             publish=true
+          elif [[ "$GITHUB_EVENT_NAME" == "push" && "$GITHUB_REF_TYPE" == "branch" ]]; then
+            cache_warmup=true
           elif [[ "$UPLOAD_TO_RELEASE" == "true" ]]; then
             if [[ -z "${REQUESTED_REF:-}" ]]; then
               echo "upload_to_release requires a non-empty tag input" >&2
@@ -133,6 +147,8 @@ jobs:
               echo "Checked-out commit $head_commit does not match PR head $REQUESTED_REF" >&2
               exit 1
             fi
+          elif [[ "$cache_warmup" == "true" ]]; then
+            tag="warmup-${GITHUB_REF_NAME}"
           elif [[ "$publish" == "true" ]]; then
             tag="$REQUESTED_REF"
             if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]; then
@@ -159,12 +175,29 @@ jobs:
             tag="${REQUESTED_REF:-manual}"
           fi
 
+          # Default variants:
+          # - PRs & default-branch cache warmups build only Full (Slim compilation is already
+          #   verified by rust.yml, and Full warms 100% of Slim + local-ASR dependencies).
+          # - Tag releases build Slim + Full in parallel.
+          # - workflow_dispatch honors the explicit `variant` input.
+          effective_variant="$VARIANT"
+          if [[ -z "$effective_variant" ]]; then
+            if [[ "$GITHUB_EVENT_NAME" == "pull_request" || "$cache_warmup" == "true" ]]; then
+              effective_variant="full"
+            else
+              effective_variant="all"
+            fi
+          fi
+
           build_slim=true
           build_full=true
-          if [[ "$VARIANT" == "slim" ]]; then
+          variants='["Slim","Full"]'
+          if [[ "$effective_variant" == "slim" ]]; then
             build_full=false
-          elif [[ "$VARIANT" == "full" ]]; then
+            variants='["Slim"]'
+          elif [[ "$effective_variant" == "full" ]]; then
             build_slim=false
+            variants='["Full"]'
           fi
 
           {
@@ -174,6 +207,8 @@ jobs:
             echo "is_prerelease=$is_prerelease"
             echo "build_slim=$build_slim"
             echo "build_full=$build_full"
+            echo "variants=$variants"
+            echo "cache_warmup=$cache_warmup"
             echo "publish=$publish"
             echo "clobber=$clobber"
           } >> "$GITHUB_OUTPUT"
@@ -185,16 +220,21 @@ jobs:
             echo "- Version: \`$version\`"
             echo "- Prerelease: \`$is_prerelease\`"
             echo "- Commit: \`$head_commit\`"
+            echo "- Cache warmup only: \`$cache_warmup\`"
             echo "- Slim (cloud-only): \`$build_slim\`"
             echo "- Full (whisper-rs + sherpa-onnx): \`$build_full\`"
             echo "- Publish to release: \`$publish\`"
           } >> "$GITHUB_STEP_SUMMARY"
 
   build-macos:
-    name: Rust macOS DMG (arm64)
+    name: Rust macOS DMG (arm64, ${{ matrix.variant }})
     needs: metadata
     runs-on: macos-15
     timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: ${{ fromJson(needs.metadata.outputs.variants) }}
     # Signing secrets live only in `macos-signing`, matching legacy build-installers.yml
     # so macOS keeps Microphone / Accessibility / Input Monitoring permissions across updates.
     environment: ${{ needs.metadata.outputs.publish == 'true' && 'macos-signing' || '' }}
@@ -202,8 +242,8 @@ jobs:
       VERSION: ${{ needs.metadata.outputs.version }}
       RELEASE_TAG: ${{ needs.metadata.outputs.tag }}
       RELEASE_COMMIT: ${{ needs.metadata.outputs.commit }}
-      BUILD_SLIM: ${{ needs.metadata.outputs.build_slim }}
-      BUILD_FULL: ${{ needs.metadata.outputs.build_full }}
+      VARIANT: ${{ matrix.variant }}
+      CACHE_WARMUP: ${{ needs.metadata.outputs.cache_warmup }}
       PUBLISH: ${{ needs.metadata.outputs.publish }}
       MACOS_SIGNING_CERT_SHA1: 7241EB994E2F876853BEEE24D56EF802F9AE2AB0
 
@@ -223,6 +263,7 @@ jobs:
           }
 
       - name: Select Xcode 26 for Swift 6.2 FluidAudio traits
+        if: matrix.variant == 'Full'
         shell: bash
         run: |
           set -euo pipefail
@@ -244,16 +285,29 @@ jobs:
 
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: rust-release
+          save-if: ${{ github.ref == 'refs/heads/master' }}
 
-      - name: Cache SwiftPM FluidAudio bridge
-        if: needs.metadata.outputs.build_full == 'true'
+      - name: Cache SwiftPM FluidAudio bridge (master write)
+        if: matrix.variant == 'Full' && github.ref == 'refs/heads/master'
         uses: actions/cache@v4
         with:
           path: |
             ~/.cache/org.swift.swiftpm
             ~/.swiftpm-scratch
-          key: swiftpm-macos-installer-${{ hashFiles('crates/local-asr/swift/Package*.swift') }}
-          restore-keys: swiftpm-macos-installer-
+          key: swiftpm-${{ runner.os }}-${{ hashFiles('crates/local-asr/swift/Package*.swift') }}
+          restore-keys: swiftpm-${{ runner.os }}-
+
+      - name: Restore SwiftPM FluidAudio bridge
+        if: matrix.variant == 'Full' && github.ref != 'refs/heads/master'
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cache/org.swift.swiftpm
+            ~/.swiftpm-scratch
+          key: swiftpm-${{ runner.os }}-${{ hashFiles('crates/local-asr/swift/Package*.swift') }}
+          restore-keys: swiftpm-${{ runner.os }}-
 
       - name: Install prebuilt cargo-tauri CLI
         shell: bash
@@ -271,6 +325,7 @@ jobs:
           "$bin_dir/cargo-tauri" --version
 
       - name: Import stable signing certificate
+        if: needs.metadata.outputs.cache_warmup != 'true'
         shell: bash
         env:
           MACOS_CERTIFICATE_P12: ${{ secrets.MACOS_CERTIFICATE_P12 }}
@@ -311,7 +366,7 @@ jobs:
           echo "CODESIGN_IDENTITY=$MACOS_SIGNING_CERT_SHA1" >> "$GITHUB_ENV"
 
       - name: Fetch pinned sherpa-onnx shared libraries (Full variant)
-        if: needs.metadata.outputs.build_full == 'true'
+        if: matrix.variant == 'Full' && needs.metadata.outputs.cache_warmup != 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -478,17 +533,28 @@ jobs:
             echo "| macOS arm64 | ${variant} | \`${dmg_name}\` | ${bin_mb} MB bin | ${dmg_mb} MB DMG |" >> "$GITHUB_STEP_SUMMARY"
           }
 
+          if [[ "$CACHE_WARMUP" == "true" ]]; then
+            echo "=== Warming macOS Full release cache ==="
+            (
+              cd apps/desktop
+              PULSESCRIBE_SWIFT_SCRATCH_DIR="$HOME/.swiftpm-scratch" \
+                MACOSX_DEPLOYMENT_TARGET=14.0 \
+                cargo tauri build --target aarch64-apple-darwin --no-bundle --features all-local
+            )
+            echo "Warmed macOS arm64 Full release & SwiftPM caches on \`$GITHUB_REF_NAME\`." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
           {
-            echo "### macOS Artifacts"
+            echo "### macOS Artifacts (${VARIANT})"
             echo
             echo "| Platform | Variant | File | Binary | Installer |"
             echo "| --- | --- | --- | ---: | ---: |"
           } >> "$GITHUB_STEP_SUMMARY"
 
-          if [[ "$BUILD_SLIM" == "true" ]]; then
+          if [[ "$VARIANT" == "Slim" ]]; then
             package_and_verify Slim
-          fi
-          if [[ "$BUILD_FULL" == "true" ]]; then
+          else
             PULSESCRIBE_SWIFT_SCRATCH_DIR="$HOME/.swiftpm-scratch" \
               MACOSX_DEPLOYMENT_TARGET=14.0 \
               package_and_verify Full --features all-local --config "$RUNNER_TEMP/full-macos.json"
@@ -500,9 +566,10 @@ jobs:
         run: security delete-keychain "$SIGNING_KEYCHAIN"
 
       - name: Upload macOS Rust installer artifacts
+        if: needs.metadata.outputs.cache_warmup != 'true'
         uses: actions/upload-artifact@v7
         with:
-          name: PulseScribe-macOS-arm64-${{ needs.metadata.outputs.version }}
+          name: PulseScribe-macOS-arm64-${{ matrix.variant }}-${{ needs.metadata.outputs.version }}
           path: |
             dist/PulseScribe-*.dmg
             dist/PulseScribe-*.dmg.sha256
@@ -511,14 +578,18 @@ jobs:
           retention-days: 14
 
   build-windows:
-    name: Rust Windows Installer (x64 NSIS)
+    name: Rust Windows Installer (x64 NSIS, ${{ matrix.variant }})
     needs: metadata
     runs-on: windows-latest
     timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: ${{ fromJson(needs.metadata.outputs.variants) }}
     env:
       VERSION: ${{ needs.metadata.outputs.version }}
-      BUILD_SLIM: ${{ needs.metadata.outputs.build_slim }}
-      BUILD_FULL: ${{ needs.metadata.outputs.build_full }}
+      VARIANT: ${{ matrix.variant }}
+      CACHE_WARMUP: ${{ needs.metadata.outputs.cache_warmup }}
 
     steps:
       - name: Check out validated commit
@@ -533,6 +604,9 @@ jobs:
 
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: rust-release
+          save-if: ${{ github.ref == 'refs/heads/master' }}
 
       - name: Install prebuilt cargo-tauri CLI
         shell: pwsh
@@ -551,7 +625,7 @@ jobs:
           & (Join-Path $binDir "cargo-tauri.exe") --version
 
       - name: Fetch pinned sherpa-onnx DLLs (Full variant)
-        if: needs.metadata.outputs.build_full == 'true'
+        if: matrix.variant == 'Full' && needs.metadata.outputs.cache_warmup != 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -568,7 +642,7 @@ jobs:
           tar -xjf "$archive" -C "$sherpa_dir"
 
       - name: Prepare Windows Full bundle overlay
-        if: needs.metadata.outputs.build_full == 'true'
+        if: matrix.variant == 'Full' && needs.metadata.outputs.cache_warmup != 'true'
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
@@ -593,10 +667,25 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
+
+          if ($env:CACHE_WARMUP -eq "true") {
+            Write-Host "=== Warming Windows Full release cache ==="
+            Push-Location apps\desktop
+            try {
+              & cargo tauri build --target x86_64-pc-windows-msvc --no-bundle --features all-local
+              if ($LASTEXITCODE -ne 0) { throw "cargo tauri cache warmup build failed" }
+            } finally {
+              Pop-Location
+            }
+            "Warmed Windows x64 Full release cache on ``$env:GITHUB_REF_NAME``." |
+              Add-Content -Path $env:GITHUB_STEP_SUMMARY -Encoding utf8
+            exit 0
+          }
+
           New-Item -ItemType Directory -Force -Path dist | Out-Null
 
           @(
-            "### Windows Artifacts",
+            "### Windows Artifacts ($env:VARIANT)",
             "",
             "| Platform | Variant | File | Binary | Installer |",
             "| --- | --- | --- | ---: | ---: |"
@@ -642,23 +731,18 @@ jobs:
             return $bytes.Length
           }
 
-          $slimSize = 0
-          $fullSize = 0
-          if ($env:BUILD_SLIM -eq "true") {
-            $slimSize = Build-Variant -Variant "Slim"
-          }
-          if ($env:BUILD_FULL -eq "true") {
+          if ($env:VARIANT -eq "Slim") {
+            $null = Build-Variant -Variant "Slim"
+          } else {
             $cfgPath = Join-Path $env:RUNNER_TEMP "full-windows.json"
-            $fullSize = Build-Variant -Variant "Full" -ExtraArgs @("--features", "all-local", "--config", $cfgPath)
-          }
-          if ($slimSize -gt 0 -and $fullSize -gt 0 -and $fullSize -le $slimSize) {
-            throw "Expected Full installer ($fullSize bytes) to exceed Slim installer ($slimSize bytes)"
+            $null = Build-Variant -Variant "Full" -ExtraArgs @("--features", "all-local", "--config", $cfgPath)
           }
 
       - name: Upload Windows Rust installer artifacts
+        if: needs.metadata.outputs.cache_warmup != 'true'
         uses: actions/upload-artifact@v7
         with:
-          name: PulseScribe-Windows-x64-${{ needs.metadata.outputs.version }}
+          name: PulseScribe-Windows-x64-${{ matrix.variant }}-${{ needs.metadata.outputs.version }}
           path: |
             dist/PulseScribe-*-Setup.exe
             dist/PulseScribe-*-Setup.exe.sha256
@@ -692,7 +776,7 @@ jobs:
           merge-multiple: true
 
       - name: Check out release tag for annotated release notes
-        if: github.event_name == 'push'
+        if: github.event_name == 'push' && github.ref_type == 'tag'
         uses: actions/checkout@v4
         with:
           ref: ${{ needs.metadata.outputs.tag }}
@@ -713,6 +797,16 @@ jobs:
             cd release-assets
             found=(PulseScribe-*.dmg PulseScribe-*-Setup.exe)
             [[ "${#found[@]}" -gt 0 ]] || { echo "No Rust installers found to publish" >&2; exit 1; }
+            win_slim="PulseScribe-${VERSION}-Windows-x64-Slim-Setup.exe"
+            win_full="PulseScribe-${VERSION}-Windows-x64-Full-Setup.exe"
+            if [[ -f "$win_slim" && -f "$win_full" ]]; then
+              slim_size="$(stat -c%s "$win_slim")"
+              full_size="$(stat -c%s "$win_full")"
+              if (( full_size <= slim_size )); then
+                echo "Expected Full Windows installer ($full_size bytes) to exceed Slim installer ($slim_size bytes)" >&2
+                exit 1
+              fi
+            fi
             sha256sum "${found[@]}" > SHA256SUMS.txt
           )
 
