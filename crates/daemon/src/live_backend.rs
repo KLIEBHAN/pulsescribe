@@ -143,6 +143,9 @@ pub fn effective_model_name(config: &DaemonConfig) -> String {
 ///
 /// Formats like `.opus`, `.caf`, `.aiff`, `.mkv`, or `.oga` are decoded locally via
 /// `pulsescribe-audio` and uploaded as 16 kHz mono WAV so every provider handles them cleanly.
+/// Self-hosted `OpenAiCompatible` servers often rely on `libsndfile`/WAV decoders without
+/// `ffmpeg`, so containers such as `.m4a`, `.mp4`, `.webm`, and `.ogg` are transcoded locally
+/// too (which also strips video tracks before upload).
 pub fn cloud_provider_accepts_extension_directly(mode: DaemonMode, ext: Option<&str>) -> bool {
     let Some(raw) = ext else {
         return false;
@@ -154,12 +157,7 @@ pub fn cloud_provider_accepts_extension_directly(mode: DaemonMode, ext: Option<&
             lower.as_str(),
             "mp3" | "mp4" | "m4a" | "wav" | "webm" | "flac" | "ogg"
         ),
-        DaemonMode::OpenAiCompatible => {
-            matches!(
-                lower.as_str(),
-                "mp3" | "mp4" | "m4a" | "wav" | "webm" | "flac"
-            )
-        }
+        DaemonMode::OpenAiCompatible => matches!(lower.as_str(), "mp3" | "wav" | "flac"),
         DaemonMode::Deepgram => matches!(
             lower.as_str(),
             "mp3" | "mp4" | "m4a" | "wav" | "webm" | "flac" | "ogg" | "oga" | "aac"
@@ -3970,6 +3968,34 @@ mod tests {
         assert!(!cloud_provider_accepts_extension_directly(
             DaemonMode::Deepgram,
             Some("caf")
+        ));
+        assert!(cloud_provider_accepts_extension_directly(
+            DaemonMode::OpenAiCompatible,
+            Some("wav")
+        ));
+        assert!(cloud_provider_accepts_extension_directly(
+            DaemonMode::OpenAiCompatible,
+            Some("flac")
+        ));
+        assert!(cloud_provider_accepts_extension_directly(
+            DaemonMode::OpenAiCompatible,
+            Some("MP3")
+        ));
+        assert!(!cloud_provider_accepts_extension_directly(
+            DaemonMode::OpenAiCompatible,
+            Some("m4a")
+        ));
+        assert!(!cloud_provider_accepts_extension_directly(
+            DaemonMode::OpenAiCompatible,
+            Some("mp4")
+        ));
+        assert!(!cloud_provider_accepts_extension_directly(
+            DaemonMode::OpenAiCompatible,
+            Some("webm")
+        ));
+        assert!(!cloud_provider_accepts_extension_directly(
+            DaemonMode::OpenAiCompatible,
+            Some("ogg")
         ));
         assert!(!cloud_provider_accepts_extension_directly(
             DaemonMode::OpenAiCompatible,

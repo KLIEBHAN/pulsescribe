@@ -249,7 +249,8 @@ pub use groq::GroqProvider;
 pub use openai::OpenAiProvider;
 pub use openai_compatible::{
     format_vocabulary_prompt, is_unencrypted_remote_key, list_server_models,
-    OpenAiCompatibleProvider, DEFAULT_LIST_MODELS_TIMEOUT, MAX_PROMPT_CHARS,
+    OpenAiCompatibleProvider, DEFAULT_BUSY_RETRY_DELAYS, DEFAULT_LIST_MODELS_TIMEOUT,
+    MAX_PROMPT_CHARS,
 };
 pub use refine::{
     context_for_app, detect_context_from_env, detect_context_with, maybe_refine,
