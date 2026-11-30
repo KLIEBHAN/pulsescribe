@@ -1,7 +1,7 @@
 // Thin Tauri v2 IPC client with a deterministic in-memory browser preview fallback
 // so the UI works identically inside Tauri WebView and in headless/browser verification.
 
-export const FALLBACK_APP_VERSION = "2.5.3";
+export const FALLBACK_APP_VERSION = "2.5.4";
 
 const hasTauri = () => Boolean(window.__TAURI__?.core?.invoke);
 
@@ -565,6 +565,27 @@ function createPreviewStore() {
         };
       case "get_changelog":
         return [
+          {
+            version: "2.5.4",
+            date: "2026-11-30",
+            summary: "Hardened desktop logging, .env no-op saves, and TMPDIR single-instance sockets",
+            changes: [
+              {
+                title: "Descriptor-based fail-closed log permissions and .env no-op tightening",
+                body: "Desktop log opening now verifies and tightens `0600` permissions on the open file descriptor before truncating or writing, and `.env` saves tighten loose `0644` files and `0755` directories even when values did not change.",
+              },
+              {
+                title: "Symlink-safe private `$TMPDIR` single-instance socket directory",
+                body: "Long `config_dir` paths now place the Unix single-instance socket in a UID-scoped `0700` directory validated via `lstat`, rejecting symlinks and foreign owners before binding.",
+              },
+              {
+                title: "Release version consistency and macOS DMG packaging reliability",
+                body: "Centralized desktop UI fallback version handling with automated Cargo/Tauri/changelog parity checks and added bounded backoff retries for transient macOS `hdiutil` busy errors in CI.",
+              },
+            ],
+            note: null,
+            release_url: "https://github.com/KLIEBHAN/pulsescribe/releases/tag/v2.5.4",
+          },
           {
             version: "2.5.3",
             date: "2026-11-30",
