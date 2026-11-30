@@ -1,6 +1,8 @@
 // Thin Tauri v2 IPC client with a deterministic in-memory browser preview fallback
 // so the UI works identically inside Tauri WebView and in headless/browser verification.
 
+export const FALLBACK_APP_VERSION = "2.5.3";
+
 const hasTauri = () => Boolean(window.__TAURI__?.core?.invoke);
 
 const previewListeners = new Map();
@@ -244,7 +246,7 @@ function createPreviewStore() {
     switch (cmd) {
       case "get_app_state":
         return {
-          version: "2.5.3",
+          version: FALLBACK_APP_VERSION,
           platform: "macos",
           paste_shortcut: "⌘V",
           config_dir: "~/.pulsescribe",
@@ -487,7 +489,7 @@ function createPreviewStore() {
           path: "~/.pulsescribe/diagnostics-preview.json",
           preview: JSON.stringify(
             {
-              version: "2.5.3",
+              version: FALLBACK_APP_VERSION,
               os: "macos",
               mode: settings.mode,
               permissions,
@@ -499,7 +501,7 @@ function createPreviewStore() {
         };
       case "get_update_state":
         return {
-          current_version: "2.5.3",
+          current_version: FALLBACK_APP_VERSION,
           status: "idle",
           latest_version: null,
           release_url: null,
@@ -515,9 +517,9 @@ function createPreviewStore() {
         };
       case "check_for_updates":
         return {
-          current_version: "2.5.3",
+          current_version: FALLBACK_APP_VERSION,
           status: "idle",
-          latest_version: "2.5.3",
+          latest_version: FALLBACK_APP_VERSION,
           release_url: "https://github.com/KLIEBHAN/pulsescribe/releases",
           release_notes: null,
           asset_name: null,
@@ -531,7 +533,7 @@ function createPreviewStore() {
         };
       case "download_update":
         return {
-          current_version: "2.5.3",
+          current_version: FALLBACK_APP_VERSION,
           status: "ready",
           latest_version: "2.6.0",
           release_url: "https://github.com/KLIEBHAN/pulsescribe/releases/tag/v2.6.0",
@@ -547,7 +549,7 @@ function createPreviewStore() {
         };
       case "install_update":
         return {
-          current_version: "2.5.3",
+          current_version: FALLBACK_APP_VERSION,
           status: "ready",
           latest_version: "2.6.0",
           release_url: "https://github.com/KLIEBHAN/pulsescribe/releases/tag/v2.6.0",
