@@ -332,4 +332,70 @@ PulseScribe 2.4.2 – Fast preview and layout polish
             Some("**Upgrade note:** Automatic in-app updates apply from v2.2.0+.")
         );
     }
+
+    #[test]
+    fn release_version_is_consistent_across_manifests_ui_and_changelog() {
+        let pkg_version = env!("CARGO_PKG_VERSION");
+        let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+
+        // 1. Tauri bundle config must match workspace Cargo.toml version.
+        let tauri_raw = std::fs::read_to_string(manifest_dir.join("tauri.conf.json"))
+            .expect("read apps/desktop/tauri.conf.json");
+        let tauri_json: serde_json::Value =
+            serde_json::from_str(&tauri_raw).expect("parse apps/desktop/tauri.conf.json");
+        assert_eq!(
+            tauri_json["version"].as_str(),
+            Some(pkg_version),
+            "apps/desktop/tauri.conf.json version must match Cargo.toml ({pkg_version})"
+        );
+
+        // 2. Desktop UI fallback version constant must match workspace Cargo.toml version,
+        //    and app.js must consume it instead of hardcoding version literals.
+        let api_js = std::fs::read_to_string(manifest_dir.join("ui/api.js"))
+            .expect("read apps/desktop/ui/api.js");
+        let expected_const = format!("export const FALLBACK_APP_VERSION = \"{pkg_version}\";");
+        assert!(
+            api_js.lines().any(|line| line.trim() == expected_const),
+            "apps/desktop/ui/api.js must declare `{expected_const}`"
+        );
+
+        let app_js = std::fs::read_to_string(manifest_dir.join("ui/app.js"))
+            .expect("read apps/desktop/ui/app.js");
+        assert!(
+            app_js.contains("FALLBACK_APP_VERSION"),
+            "apps/desktop/ui/app.js must reference FALLBACK_APP_VERSION"
+        );
+        assert!(
+            !app_js.contains("app.version || \""),
+            "apps/desktop/ui/app.js must not hardcode fallback version literals"
+        );
+
+        // 3. Stable releases must have matching release notes (`docs/releases/vX.Y.Z.md`)
+        //    and a matching dated heading in `CHANGELOG.md`.
+        if !pkg_version.contains('-') {
+            let entries = bundled_changelog();
+            let latest = entries
+                .first()
+                .expect("bundled_changelog must contain at least one release");
+            assert_eq!(
+                latest.version, pkg_version,
+                "newest docs/releases/v*.md ({}) must match Cargo.toml ({pkg_version})",
+                latest.version
+            );
+            let release_date = latest
+                .date
+                .as_deref()
+                .expect("latest bundled release must declare a Release Date");
+
+            let changelog_md = std::fs::read_to_string(manifest_dir.join("../../CHANGELOG.md"))
+                .expect("read root CHANGELOG.md");
+            let expected_heading = format!("## [{pkg_version}] - {release_date}");
+            assert!(
+                changelog_md
+                    .lines()
+                    .any(|line| line.trim() == expected_heading),
+                "CHANGELOG.md must contain `{expected_heading}` matching docs/releases/v{pkg_version}.md"
+            );
+        }
+    }
 }

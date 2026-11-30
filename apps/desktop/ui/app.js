@@ -1,4 +1,4 @@
-import { invoke, listen } from "./api.js";
+import { FALLBACK_APP_VERSION, invoke, listen } from "./api.js";
 import {
   applyStaticTranslations,
   detectSystemLanguage,
@@ -2452,7 +2452,7 @@ function renderDiagnosticsView() {
       el("div", { className: "metrics-grid" }, [
         el("div", { className: "metric-cell" }, [
           el("span", { className: "metric-label", text: t("diag.metricVersion") }),
-          el("span", { className: "metric-value tabular", text: `v${app.version || "2.5.3"}` }),
+          el("span", { className: "metric-value tabular", text: `v${app.version || FALLBACK_APP_VERSION}` }),
         ]),
         el("div", { className: "metric-cell" }, [
           el("span", { className: "metric-label", text: t("diag.metricPlatform") }),
@@ -2476,7 +2476,7 @@ function renderDiagnosticsView() {
   const upd = state.updateState;
   const updStatus = upd?.status || "idle";
   const updBusy = updStatus === "checking" || updStatus === "downloading" || updStatus === "preparing";
-  const curVer = upd?.current_version || app.version || "2.5.3";
+  const curVer = upd?.current_version || app.version || FALLBACK_APP_VERSION;
   const latVer = upd?.latest_version || "";
   const updateSubtitle = (() => {
     if (!upd) return t("diag.checkPrompt");
