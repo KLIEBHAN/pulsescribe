@@ -402,11 +402,66 @@ jobs:
           set -euo pipefail
           mkdir -p dist
 
-          # Retry transient macOS `diskimages-helper` busy errors with bounded exponential
-          # backoff (2s, 4s, 8s) while failing immediately on genuine DMG/integrity errors.
+          # Disable Spotlight indexing on the ephemeral runner VM so `mds_stores` never
+          # races `hdiutil create`/`verify`/`attach` for file or volume locks on macOS 15.
+          sudo mdutil -a -i off >/dev/null 2>&1 || true
+
+          # Clear lingering runner-owned `diskimages-helper` processes or dangling mounts
+          # for `target_dmg` when macOS 15 hits `Resource temporarily unavailable` / `Resource busy`.
+          clear_stuck_hdiutil_helpers() {
+            local target_dmg="${1:-}"
+            local dmg_base=""
+            [[ -n "$target_dmg" ]] && dmg_base="$(basename "$target_dmg")"
+
+            echo "Diagnosing stuck hdiutil/diskimages state..." >&2
+            hdiutil info >&2 || true
+            if [[ -n "$target_dmg" && -e "$target_dmg" ]]; then
+              lsof "$target_dmg" >&2 || true
+            fi
+            if [[ -n "$dmg_base" ]]; then
+              local dev
+              while IFS= read -r dev; do
+                [[ -n "$dev" ]] && hdiutil detach "$dev" -force >/dev/null 2>&1 || true
+              done < <(
+                hdiutil info 2>/dev/null | awk -v img="$dmg_base" '
+                  /^===/ { matched=0; next }
+                  /^image-path[[:space:]]*:/ && index($0, img) > 0 { matched=1; next }
+                  matched && /^\/dev\/disk/ { print $1; matched=0 }
+                '
+              )
+            fi
+
+            local current_user pids pid pid_csv
+            current_user="$(id -un)"
+            pids="$(
+              ps -axo pid=,user=,comm= 2>/dev/null | awk -v me="$current_user" '
+                $2 == me && ($3 == "/System/Library/PrivateFrameworks/DiskImages.framework/Resources/diskimages-helper" || $3 == "diskimages-helper") {
+                  print $1
+                }
+              ' || true
+            )"
+            if [[ -n "$pids" ]]; then
+              pid_csv="$(printf '%s\n' "$pids" | tr '\n' ',' | sed 's/,$//')"
+              echo "Terminating stuck runner-owned diskimages-helper PID(s): ${pid_csv}" >&2
+              ps -o pid=,ppid=,user=,stat=,comm= -p "$pid_csv" >&2 || true
+              for pid in $pids; do
+                kill -TERM "$pid" 2>/dev/null || true
+              done
+              sleep 1
+              for pid in $pids; do
+                if kill -0 "$pid" 2>/dev/null; then
+                  kill -KILL "$pid" 2>/dev/null || true
+                fi
+              done
+            fi
+          }
+
+          # Retry transient macOS `diskimages-helper` busy errors with active cleanup and
+          # bounded exponential backoff (2s, 4s, 8s); fail immediately on genuine DMG errors.
           retry_hdiutil() {
             local label="$1"
-            shift
+            local target_dmg="$2"
+            shift 2
             local attempt delay=2 out status
             for attempt in 1 2 3 4; do
               if out="$("$@" 2>&1)"; then
@@ -419,7 +474,8 @@ jobs:
               fi
               [[ -n "$out" ]] && printf '%s\n' "$out" >&2
               if [[ "$attempt" -lt 4 ]] && grep -Eqi 'Resource temporarily unavailable|Resource busy' <<< "$out"; then
-                echo "hdiutil ${label} failed transiently (attempt ${attempt}/4); retrying in ${delay}s..." >&2
+                echo "hdiutil ${label} failed transiently (attempt ${attempt}/4); cleaning up stuck helpers and retrying in ${delay}s..." >&2
+                clear_stuck_hdiutil_helpers "$target_dmg"
                 sleep "$delay"
                 delay=$((delay * 2))
                 continue
@@ -458,7 +514,10 @@ jobs:
             mkdir -p "$staging"
             cp -R "$app_src" "$staging/PulseScribe.app"
             ln -s /Applications "$staging/Applications"
-            retry_hdiutil create hdiutil create -volname "PulseScribe ${VERSION} (${variant})" \
+            # Explicit HFS+ avoids APFS container synthesis & Disk Arbitration teardown races
+            # on macOS 15 runners while remaining standard for read-only UDZO app DMGs.
+            retry_hdiutil create "$dmg_path" hdiutil create -fs HFS+ \
+              -volname "PulseScribe ${VERSION} (${variant})" \
               -srcfolder "$staging" -ov -format UDZO "$dmg_path"
             rm -rf "$staging"
 
@@ -466,7 +525,7 @@ jobs:
               codesign --force --sign "$CODESIGN_IDENTITY" "$dmg_path"
             fi
 
-            retry_hdiutil verify hdiutil verify "$dmg_path"
+            retry_hdiutil verify "$dmg_path" hdiutil verify -nocache "$dmg_path"
             local bin_bytes dmg_bytes
             dmg_bytes="$(stat -f%z "$dmg_path")"
 
@@ -475,6 +534,7 @@ jobs:
             bin_bytes="$(
               set -euo pipefail
               mount_point="$(mktemp -d)"
+              mounted=false
               detached=false
               detach_dmg() {
                 detached=true
@@ -484,16 +544,17 @@ jobs:
                   fi
                   sleep 2
                 done
-                return 1
+                hdiutil detach "$mount_point" -force >/dev/null
               }
               cleanup_mount() {
-                if [[ "$detached" == false ]]; then
+                if [[ "$mounted" == true && "$detached" == false ]]; then
                   detach_dmg >/dev/null 2>&1 || true
                 fi
                 rmdir "$mount_point" >/dev/null 2>&1 || true
               }
               trap cleanup_mount EXIT
-              retry_hdiutil attach hdiutil attach -readonly -nobrowse -mountpoint "$mount_point" "$dmg_path"
+              retry_hdiutil attach "$dmg_path" hdiutil attach -verify -readonly -nobrowse -mountpoint "$mount_point" "$dmg_path"
+              mounted=true
 
               mounted_app="$mount_point/PulseScribe.app"
               plist="$mounted_app/Contents/Info.plist"
