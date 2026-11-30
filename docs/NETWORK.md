@@ -2,76 +2,84 @@
 
 [🇩🇪 Deutsche Version](NETZWERK.md)
 
-This document describes the network requirements for PulseScribe, including required endpoints, proxy configuration, and offline mode details.
+This document describes PulseScribe's network endpoints, proxy behavior, offline mode, timeouts, and bandwidth usage.
 
 ## Required Endpoints
+
+Allow only the endpoints for the providers and features you use.
 
 ### Transcription Providers
 
 | Provider | Endpoint | Port | Protocol |
 |----------|----------|------|----------|
-| **Deepgram** | `api.deepgram.com` | 443 | HTTPS / WSS |
+| **Deepgram** *(default)* | `api.deepgram.com` | 443 | HTTPS / WSS |
 | **OpenAI** | `api.openai.com` | 443 | HTTPS |
 | **Groq** | `api.groq.com` | 443 | HTTPS |
-| **Own server** (`openai_compatible`) | Host from `OPENAI_COMPATIBLE_BASE_URL` | as configured | HTTPS recommended; HTTP (unencrypted audio and key) only in a trusted LAN |
+| **Own server** (`openai_compatible`) | Host from `OPENAI_COMPATIBLE_BASE_URL` | as configured | HTTPS recommended; plain HTTP (unencrypted audio & key) only in a trusted LAN |
 
-### LLM Refine Providers
+### LLM Refine Providers (Optional)
 
 | Provider | Endpoint | Port | Protocol |
 |----------|----------|------|----------|
+| **Groq** *(default)* | `api.groq.com` | 443 | HTTPS |
 | **OpenAI** | `api.openai.com` | 443 | HTTPS |
-| **Groq** | `api.groq.com` | 443 | HTTPS |
 | **OpenRouter** | `openrouter.ai` | 443 | HTTPS |
+| **Google Gemini** | `generativelanguage.googleapis.com` | 443 | HTTPS |
 
-### Model Downloads (Local Mode)
+### Local Model Downloads (One-Time Setup)
 
-| Backend | Endpoint | Purpose |
-|---------|----------|---------|
-| **Whisper/MLX** | `huggingface.co` | Model weights download |
-| **Lightning** | `huggingface.co` | Model weights download |
+| Engine / Model | Endpoint | Port | Purpose |
+|----------------|----------|------|---------|
+| **FluidAudio CoreML / `whisper-rs` / `sherpa-onnx`** | `huggingface.co`, `*.hf.co` | 443 (HTTPS) | Curated model weights download (Hugging Face Hub & CDN redirects) |
+| **`parakeet-ultra` (Windows / non-CoreML builds)** | `github.com`, `*.githubusercontent.com` | 443 (HTTPS) | Pinned GitHub Release weights (`model-parakeet-ultra-pr4179`) |
+
+### App Update Checks (Installed Desktop Builds)
+
+| Feature | Endpoint | Port | Purpose |
+|---------|----------|------|---------|
+| **Automatic & manual update checks** | `api.github.com` | 443 (HTTPS) | Checks `/repos/KLIEBHAN/pulsescribe/releases/latest` (15 s after startup, then hourly; disabled for `cargo run` source runs) |
+| **Verified installer & checksum download** | `github.com`, `*.githubusercontent.com` | 443 (HTTPS) | Downloads matching signed DMG/EXE installer and `SHA256SUMS.txt` |
 
 ## Firewall Configuration
 
-### Minimum Required (Cloud Mode)
+### Cloud Transcription & Refinement (Allow Used Providers Only)
 
-Allow outbound HTTPS (port 443) to:
-```
+Outbound TCP 443 (HTTPS; plus WSS for Deepgram streaming):
+
+```text
 api.deepgram.com
 api.openai.com
 api.groq.com
 openrouter.ai
+generativelanguage.googleapis.com
 ```
 
-### For Local Mode Setup
+### Local Model Downloads & App Updates
 
-Additionally allow:
-```
+```text
 huggingface.co
 *.hf.co
+api.github.com
+github.com
+*.githubusercontent.com
 ```
 
-> **Note:** After initial model download, local mode works completely offline.
+> **Note:** After downloading a local model, offline dictation (`PULSESCRIBE_MODE=local`, `PULSESCRIBE_REFINE=false`) requires no internet connection. Background update checks fail silently when offline and never block dictation.
 
 ## Proxy Configuration
 
-PulseScribe respects standard environment variables for proxy configuration:
+HTTP/HTTPS requests (`reqwest` with `system-proxy` — cloud REST transcription, LLM refinement, local model downloads, and GitHub update checks) respect OS system proxy settings as well as standard environment variables:
 
 ```bash
-# HTTP/HTTPS Proxy
 export HTTP_PROXY=http://proxy.example.com:8080
 export HTTPS_PROXY=http://proxy.example.com:8080
-
-# No proxy for specific hosts
 export NO_PROXY=localhost,127.0.0.1
 ```
 
-### WebSocket Proxy (Deepgram Streaming)
+### Deepgram WebSocket Streaming Behind a Proxy
 
-For Deepgram's WebSocket streaming, ensure your proxy supports:
-- WebSocket upgrade (HTTP 101)
-- WSS (WebSocket Secure) connections
+Deepgram live streaming (`tokio-tungstenite`) connects directly to `wss://api.deepgram.com/v1/listen` over TCP/TLS and does **not** tunnel through `HTTP_PROXY`/`HTTPS_PROXY`. If your network blocks direct outbound port 443 connections and requires an HTTP proxy, switch Deepgram to REST mode manually:
 
-If WebSocket proxying fails, PulseScribe falls back to REST API automatically:
 ```bash
 PULSESCRIBE_STREAMING=false
 ```
@@ -80,70 +88,84 @@ PULSESCRIBE_STREAMING=false
 
 ### Complete Offline Operation
 
-With `PULSESCRIBE_MODE=local`, PulseScribe works entirely offline **after downloading a local model**:
+With a **Full** installer (or source build with `--features all-local`) and `PULSESCRIBE_MODE=local`, dictation works completely offline once a model is cached:
 
 ```bash
-# One-time setup (requires internet to download the selected local model)
-export PULSESCRIBE_MODE=local
-export PULSESCRIBE_LOCAL_MODEL=turbo
-# Launch the Full PulseScribe app (or download via Settings → Local Models)
-
-# After model download: works offline
+# In ~/.pulsescribe/.env (requires internet once to download the model)
+PULSESCRIBE_MODE=local
+PULSESCRIBE_LOCAL_MODEL=parakeet-ultra   # or large-v3-turbo
 ```
 
 ### Model Cache Locations
 
-| Engine | Cache Location |
-|--------|----------------|
-| **whisper-rs (GGML)** | `~/.pulsescribe/models/` |
-| **sherpa-onnx (Parakeet / Canary / Nemotron)** | `~/.pulsescribe/models/` |
+| Engine | Managed Cache | Read-Only Reuse |
+|--------|---------------|-----------------|
+| **FluidAudio CoreML** (`parakeet-ultra`, `parakeet-v3` on macOS arm64) | `~/.pulsescribe/models/<id>/` | `~/.cache/huggingface/hub/` |
+| **`whisper-rs`** (GGML models) | `~/.pulsescribe/models/<id>/` | `~/.cache/huggingface/hub/` |
+| **`sherpa-onnx`** (Parakeet CPU, Canary, Cohere, Qwen3-ASR, Nemotron) | `~/.pulsescribe/models/<id>/` | `~/.cache/huggingface/hub/` *(Hugging Face-hosted models only)* |
+
+Hugging Face cache discovery also honors `HF_HUB_CACHE`, `HUGGINGFACE_HUB_CACHE`, `HF_HOME`, and `XDG_CACHE_HOME`.
 
 ### Offline Limitations
 
-- **LLM Refine:** Requires network (no local LLM support yet)
-- **Model downloads:** First run requires internet
-- **Custom vocabulary:** Works offline (stored locally)
+- **LLM Refine:** Requires network (cloud providers only).
+- **Model downloads:** Initial download requires internet (or pre-populated cache / local Whisper GGML `.bin` file).
+- **Custom vocabulary:** Works fully offline (`~/.pulsescribe/vocabulary.json`).
 
-## Connection Behavior
+## Connection Behavior & Timeouts
 
-### Deepgram Streaming
+### Behavior on Network Errors
 
 | Scenario | Behavior |
 |----------|----------|
-| Connection lost during recording | Automatic reconnect attempt |
-| Server timeout | Falls back to REST API |
-| DNS failure | Error shown, recording stopped |
+| **Warm Deepgram socket expires or fails KeepAlive** | Discarded and replaced automatically before the next dictation |
+| **Deepgram WebSocket drops during recording** | Capture stops cleanly and displays a connection error (no mid-recording reconnect or automatic REST fallback; use `PULSESCRIBE_STREAMING=false` on unreliable/proxied networks) |
+| **Deepgram `Finalize` returns no final text** | Falls back to the latest interim transcript if available |
+| **Own server (`openai_compatible`) returns HTTP 503** | Retries automatically with bounded backoff (`250 / 500 / 1000 / 2000 ms`) |
+| **LLM Refine timeout or network error** | Logs warning and delivers the original unrefined transcript |
+| **Background update check fails offline** | Stays silent in the tray menu; never interrupts dictation |
 
 ### Timeouts
 
 | Operation | Timeout |
 |-----------|---------|
-| WebSocket connect | 10 seconds |
-| REST API call | 30 seconds |
-| Model download | No timeout (progress shown) |
+| **Deepgram WebSocket connect** | 10 s |
+| **Deepgram `Finalize` ack / empty grace** | 5 s / 0.25 s *(configurable via `PULSESCRIBE_DEEPGRAM_EMPTY_FINALIZE_GRACE_SECONDS`)* |
+| **Deepgram control sends & close handshake** | 1.0 s (`Finalize` / `KeepAlive`), 0.5 s (`CloseStream` / close) *(configurable)* |
+| **Cloud REST transcription** (Deepgram REST, OpenAI, Groq, `openai_compatible`) | 15 s connect, 120 s total request |
+| **Own server model discovery** (`GET /models`) | 2 s |
+| **LLM Refine** (Groq, OpenAI, OpenRouter, Gemini) | 30 s |
+| **Local model download** | 20 s connect, 60 s read inactivity per chunk (no overall wall-clock cap) |
+| **App update check & download** | 15 s metadata request & connect, 30 s read inactivity |
 
 ## Bandwidth Usage
 
-### Typical Usage (Deepgram Streaming)
+### Deepgram Streaming (16 kHz Mono, 16-bit PCM ≈ 32 KB/s)
 
 | Audio Duration | Upload | Download |
 |----------------|--------|----------|
-| 10 seconds | ~160 KB | ~5 KB |
-| 1 minute | ~960 KB | ~10 KB |
-| 5 minutes | ~4.8 MB | ~20 KB |
+| 10 seconds | ~320 KB | ~5 KB |
+| 1 minute | ~1.9 MB | ~10 KB |
+| 5 minutes | ~9.6 MB | ~20 KB |
 
-> Audio is streamed at 16kHz mono, 16-bit PCM (~32 KB/sec).
-
-### Model Download Sizes
+### Curated Local Model Download Sizes
 
 | Model | Size |
 |-------|------|
-| tiny | ~75 MB |
-| base | ~150 MB |
-| small | ~500 MB |
-| medium | ~1.5 GB |
-| large/large-v3 | ~3 GB |
-| turbo | ~1.5 GB |
+| `tiny` | 75 MB |
+| `base` | 142 MB |
+| `small` | 466 MB |
+| `large-v3-turbo-q5_0` / `large-v3-turbo-german` | 574 MB |
+| `parakeet-ultra` / `parakeet-v3` | 632–633 MB *(macOS CoreML)* / 670–672 MB *(CPU `sherpa-onnx`)* |
+| `nemotron-streaming` *(optional live preview)* | 682 MB |
+| `large-v3-turbo` *(default)* | 874 MB |
+| `qwen3-asr-0.6b` | 987 MB |
+| `canary-1b-v2` | 1.02 GB |
+| `large-v3` | 1.08 GB |
+| `medium` | 1.53 GB |
+| `cohere-transcribe` | 2.89 GB |
+
+See [Local Backends](LOCAL_BACKENDS.md) for engine details and aliases.
 
 ## Troubleshooting
 
@@ -151,33 +173,25 @@ export PULSESCRIBE_LOCAL_MODEL=turbo
 
 | Problem | Solution |
 |---------|----------|
-| `Connection refused` | Check firewall, verify endpoint is reachable |
-| `SSL certificate error` | Update CA certificates, check system time |
-| `Timeout` | Check proxy settings, try REST fallback |
-| `DNS resolution failed` | Check network connection, try direct IP (not recommended) |
+| `Connection refused` | Check firewall rules and verify the target endpoint is reachable |
+| `SSL certificate error` | Update OS root CA certificates and verify system clock |
+| WebSocket blocked behind proxy | Set `PULSESCRIBE_STREAMING=false` to use Deepgram REST through `HTTPS_PROXY` |
+| `DNS resolution failed` | Check network/DNS configuration |
 
 ### Testing Connectivity
 
 ```bash
-# Test Deepgram
 curl -I https://api.deepgram.com
-
-# Test OpenAI
 curl -I https://api.openai.com
-
-# Test Groq
 curl -I https://api.groq.com
-
-# Test with proxy
+curl -I https://generativelanguage.googleapis.com
 curl -I --proxy http://proxy:8080 https://api.deepgram.com
 ```
 
 ### Diagnostic Logs
 
-Network issues are logged in `~/.pulsescribe/logs/pulsescribe.log`:
+Network errors are logged in `~/.pulsescribe/logs/pulsescribe.log`:
 
 ```bash
-# View recent network errors
 grep -i "connection\|timeout\|error" ~/.pulsescribe/logs/pulsescribe.log | tail -20
 ```
-
