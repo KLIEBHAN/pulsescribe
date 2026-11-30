@@ -75,6 +75,7 @@ pub struct ModelStatus {
 /// Model cache locator supporting both `~/.pulsescribe/models/` and `~/.cache/huggingface/hub/`.
 #[derive(Debug, Clone)]
 pub struct ModelCache {
+    config_dir: Option<PathBuf>,
     models_dir: PathBuf,
     hf_hub_cache_dir: Option<PathBuf>,
 }
@@ -83,6 +84,7 @@ impl ModelCache {
     /// Construct a cache bound to `AppPaths` plus the standard Hugging Face Hub cache directory.
     pub fn from_app_paths(paths: &AppPaths) -> Self {
         Self {
+            config_dir: Some(paths.config_dir().to_path_buf()),
             models_dir: paths.config_dir().join(PULSESCRIBE_MODELS_SUBDIR),
             hf_hub_cache_dir: default_hf_hub_cache_dir(),
         }
@@ -91,9 +93,15 @@ impl ModelCache {
     /// Construct a cache with explicit directories (ideal for isolated tests).
     pub fn new(models_dir: impl Into<PathBuf>, hf_hub_cache_dir: Option<PathBuf>) -> Self {
         Self {
+            config_dir: None,
             models_dir: models_dir.into(),
             hf_hub_cache_dir,
         }
+    }
+
+    /// Associated PulseScribe config directory (`~/.pulsescribe`), when bound via `AppPaths`.
+    pub fn config_dir(&self) -> Option<&Path> {
+        self.config_dir.as_deref()
     }
 
     /// Managed directory where PulseScribe stores downloaded weights (`~/.pulsescribe/models/`).

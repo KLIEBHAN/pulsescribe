@@ -612,9 +612,7 @@ impl HistoryStore {
         let _write_guard = self.write_lock.lock().unwrap_or_else(|e| e.into_inner());
         let history_file = self.paths.history_file();
 
-        if let Some(parent) = history_file.parent() {
-            fs::create_dir_all(parent)?;
-        }
+        self.paths.ensure_config_dir()?;
 
         let mut rotation_warning = match self.rotate_if_needed_locked(&history_file) {
             Ok(_) => None,
@@ -664,6 +662,7 @@ impl HistoryStore {
         if !kept.is_empty() && kept.len() < lines.len() {
             let mut content = kept.join("\n");
             content.push('\n');
+            self.paths.ensure_config_dir()?;
             write_text_atomic_restricted(history_file, &content)?;
             return Ok(true);
         }
@@ -795,6 +794,7 @@ impl HistoryStore {
         if !content.is_empty() {
             content.push('\n');
         }
+        self.paths.ensure_config_dir()?;
         write_text_atomic_restricted(&history_file, &content)?;
         Ok(true)
     }

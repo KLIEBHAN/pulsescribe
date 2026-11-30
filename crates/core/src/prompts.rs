@@ -13,7 +13,7 @@ use std::sync::Mutex;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use crate::atomic_io::write_text_atomic;
+use crate::atomic_io::write_text_atomic_restricted;
 use crate::paths::{build_file_signature, file_signature_from_metadata, AppPaths, FileSignature};
 
 /// Known rewrite prompt context keys.
@@ -839,15 +839,17 @@ impl PromptsStore {
         self.load().app_contexts
     }
 
-    /// Persist prompt overrides atomically and return the merged configuration.
+    /// Persist prompt overrides atomically with owner-only (`0600` on Unix) permissions
+    /// and return the merged configuration.
     pub fn save_overrides(
         &self,
         overrides: &PromptOverrides,
     ) -> Result<PromptsConfig, PromptsError> {
         let _write_guard = self.write_lock.lock().unwrap_or_else(|e| e.into_inner());
+        self.paths.ensure_config_dir()?;
         let prompts_file = self.paths.prompts_file();
 
-        write_text_atomic(&prompts_file, &overrides.to_toml_string())?;
+        write_text_atomic_restricted(&prompts_file, &overrides.to_toml_string())?;
         self.invalidate_cache();
 
         Ok(overrides.merge_with_defaults())
@@ -1094,6 +1096,46 @@ mod tests {
         let raw = fs::read_to_string(store.paths().prompts_file()).unwrap();
         let parsed = parse_and_merge_prompts_toml(&raw).expect("final prompts.toml must be valid");
         assert!(parsed.prompt_for_context("chat").starts_with("worker "));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn save_overrides_enforces_0700_config_dir_and_0600_prompts_file() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let mode_of =
+            |path: &std::path::Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "pulsescribe-core-prompts-perms-{}-{nanos}",
+            std::process::id()
+        ));
+        let store = PromptsStore::new(&dir);
+        let prompts_path = store.paths().prompts_file();
+
+        let mut ov = PromptOverrides::default();
+        ov.prompts
+            .insert("default".to_string(), "Custom prompt".to_string());
+
+        // 1. Fresh creation secures both config dir (0700) and prompts.toml (0600).
+        store.save_overrides(&ov).unwrap();
+        assert_eq!(mode_of(&dir), 0o700);
+        assert_eq!(mode_of(&prompts_path), 0o600);
+
+        // 2. Pre-existing loose permissions (0755 dir / 0644 file) are tightened on next save.
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::set_permissions(&prompts_path, fs::Permissions::from_mode(0o644)).unwrap();
+        ov.prompts
+            .insert("email".to_string(), "Custom email prompt".to_string());
+        store.save_overrides(&ov).unwrap();
+        assert_eq!(mode_of(&dir), 0o700);
+        assert_eq!(mode_of(&prompts_path), 0o600);
 
         let _ = fs::remove_dir_all(&dir);
     }

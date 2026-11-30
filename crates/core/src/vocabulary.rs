@@ -645,6 +645,8 @@ impl VocabularyStore {
 
         let on_disk_issues = build_keyword_issues(0, 0, analysis.normalized.len());
 
+        self.paths.ensure_config_dir()?;
+
         if existing_owner_only {
             if let (Some(sig), Some(existing)) = (existing_sig, existing_object.as_ref()) {
                 if existing == &data {
@@ -811,6 +813,8 @@ mod tests {
 
         let saved = store.save_state(&["PulseScribe"]).unwrap();
         assert_eq!(saved.signature, None);
+        let dir_mode = fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
+        assert_eq!(dir_mode, 0o700);
         let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600);
 

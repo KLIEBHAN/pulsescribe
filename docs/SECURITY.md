@@ -54,7 +54,7 @@ OPENAI_COMPATIBLE_API_KEY=...   # optional; OPENAI_API_KEY is never sent to own 
 
 ### Unix File Permissions & Recommendations
 
-When written by PulseScribe's Settings UI or stores, sensitive files (`~/.pulsescribe/.env`, `history.jsonl`, `vocabulary.json`, `logs/pulsescribe.log`, `diagnostics-*.json`, and daemon IPC files) are created atomically or opened with owner-only permissions (`0600` on Unix; pre-existing `history.jsonl` files are tightened on the next write).
+When created or updated by PulseScribe, `~/.pulsescribe/` (and `~/.pulsescribe/logs/`) is enforced as owner-only (`0700` on Unix) and all managed user files (`.env`, `preferences.json`, `prompts.toml`, `history.jsonl`, `vocabulary.json`, `logs/pulsescribe.log`, `diagnostics-*.json`, and daemon IPC files) are created atomically or opened with owner-only permissions (`0600` on Unix; pre-existing directories and files with looser permissions are tightened on the next write).
 
 1. **Restrict manually created `.env` files:** If you create `~/.pulsescribe/.env` manually, set owner-only permissions:
    ```bash

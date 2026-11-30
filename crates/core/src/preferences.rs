@@ -13,7 +13,7 @@ use std::sync::Mutex;
 use serde_json::{Map, Value};
 use thiserror::Error;
 
-use crate::atomic_io::{write_text_atomic, write_text_atomic_restricted};
+use crate::atomic_io::write_text_atomic_restricted;
 use crate::env::{
     apply_env_updates_to_lines, parse_bool, read_env_file_values, render_env_lines, EnvError,
 };
@@ -128,7 +128,8 @@ impl PreferencesStore {
         loaded
     }
 
-    /// Persist `preferences.json` atomically as pretty-printed JSON.
+    /// Persist `preferences.json` atomically as pretty-printed JSON with owner-only
+    /// (`0600` on Unix) permissions.
     pub fn save_preferences(&self, prefs: &Map<String, Value>) -> Result<(), PreferencesError> {
         let _write_guard = self
             .prefs_write_lock
@@ -138,8 +139,9 @@ impl PreferencesStore {
     }
 
     fn save_preferences_locked(&self, prefs: &Map<String, Value>) -> Result<(), PreferencesError> {
+        self.paths.ensure_config_dir()?;
         let serialized = serde_json::to_string_pretty(prefs)?;
-        write_text_atomic(&self.paths.preferences_file(), &serialized)?;
+        write_text_atomic_restricted(&self.paths.preferences_file(), &serialized)?;
         self.invalidate_preferences_cache();
         Ok(())
     }
@@ -368,6 +370,7 @@ impl PreferencesStore {
             return Ok(false);
         }
 
+        self.paths.ensure_config_dir()?;
         write_text_atomic_restricted(&env_path, &render_env_lines(&new_lines))?;
         self.invalidate_env_cache();
         Ok(true)
@@ -539,6 +542,47 @@ mod tests {
             Some("local")
         );
         assert_eq!(store.get_api_key("REMOVED_KEY"), None);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn save_preferences_and_env_enforce_0700_config_dir_and_0600_files() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let mode_of =
+            |path: &std::path::Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "pulsescribe-core-prefs-perms-{}-{nanos}",
+            std::process::id()
+        ));
+        let store = PreferencesStore::new(&dir);
+        let prefs_path = store.paths().preferences_file();
+        let env_path = store.paths().env_file();
+
+        // 1. Fresh creation via preferences write secures config dir (0700) and preferences.json (0600).
+        store.set_onboarding_seen(true).unwrap();
+        assert_eq!(mode_of(&dir), 0o700);
+        assert_eq!(mode_of(&prefs_path), 0o600);
+
+        // 2. Pre-existing loose permissions (0755 dir / 0644 preferences.json) are tightened on next save.
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::set_permissions(&prefs_path, fs::Permissions::from_mode(0o644)).unwrap();
+        store.set_show_welcome_on_startup(false).unwrap();
+        assert_eq!(mode_of(&dir), 0o700);
+        assert_eq!(mode_of(&prefs_path), 0o600);
+
+        // 3. Writing .env also tightens config dir (0700) and writes .env with 0600.
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+        store.save_env_setting("PULSESCRIBE_MODE", "local").unwrap();
+        assert_eq!(mode_of(&dir), 0o700);
+        assert_eq!(mode_of(&env_path), 0o600);
 
         let _ = fs::remove_dir_all(&dir);
     }

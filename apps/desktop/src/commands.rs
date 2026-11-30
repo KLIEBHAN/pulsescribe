@@ -17,6 +17,7 @@ use pulsescribe_core::hotkey::{
     normalize_windows_hotkey, validate_macos_hotkey_change, windows_hotkeys_conflict,
 };
 use pulsescribe_core::onboarding::{OnboardingChoice, OnboardingStep};
+use pulsescribe_core::paths::{ensure_private_dir, AppPaths};
 use pulsescribe_core::prompts::{
     build_prompt_overrides_from_editor_state, PromptEditorContext, PromptsConfig,
 };
@@ -600,10 +601,7 @@ where
 
 /// Open a local directory in Finder (macOS) or Explorer (Windows), reaping the launcher child.
 pub fn open_directory_in_os(dir: &Path) -> Result<(), String> {
-    if !dir.exists() {
-        fs::create_dir_all(dir)
-            .map_err(|err| format!("Failed to create config directory: {err}"))?;
-    }
+    ensure_private_dir(dir).map_err(|err| format!("Failed to prepare config directory: {err}"))?;
     if !dir.is_dir() {
         return Err(format!("Config path is not a directory: {}", dir.display()));
     }
@@ -1406,6 +1404,9 @@ pub async fn export_diagnostics(
         let pretty = serde_json::to_string_pretty(&report)
             .map_err(|err| format!("Failed to serialize diagnostics: {err}"))?;
         let out_path = config_dir.join(format!("diagnostics-{stamp}.json"));
+        AppPaths::new(&config_dir)
+            .ensure_config_dir()
+            .map_err(|err| format!("Failed to secure config directory: {err}"))?;
         write_text_atomic_restricted(&out_path, &pretty)
             .map_err(|err| format!("Failed to write diagnostics bundle: {err}"))?;
 
