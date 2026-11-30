@@ -22,7 +22,7 @@ This document describes how PulseScribe handles your audio, transcripts, credent
 |--------|----------|
 | **Local history (Desktop & Daemon)** | Saved locally in `~/.pulsescribe/history.jsonl` (timestamp, transcript text, mode, language, optional app context, and `refined` flag; size-rotated at 10 MiB). View, delete single entries, or clear all under **Settings → History** |
 | **CLI (`pulsescribe`)** | Writes to `stdout` (and optionally clipboard via `--copy`); does **not** write to `history.jsonl` |
-| **Clipboard** | In the desktop app, `PULSESCRIBE_AUTO_PASTE=true` pastes via `⌘V`/`Ctrl+V` and **automatically restores the previous clipboard contents** afterward. Set `PULSESCRIBE_AUTO_PASTE=false` to copy without pasting (headless `pulsescribe-daemon` accepts `--no-clipboard-restore`) |
+| **Clipboard** | In the desktop app, `PULSESCRIBE_AUTO_PASTE=true` pastes via `⌘V`/`Ctrl+V` and restores **previously readable plain text** from the clipboard afterward; if the clipboard was empty or held only non-text data (such as an image), the transcript remains on the clipboard. Set `PULSESCRIBE_AUTO_PASTE=false` to copy without pasting (headless `pulsescribe-daemon` accepts `--no-clipboard-restore`) |
 | **Logs** | Normal logs record metadata (character counts, durations, status) rather than full transcripts; provider errors redact credentials and response bodies |
 
 ### Log Files

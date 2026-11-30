@@ -22,7 +22,7 @@ Dieses Dokument beschreibt, wie PulseScribe mit Audio, Transkripten, Zugangsdate
 |--------|-----------|
 | **Lokaler Verlauf (Desktop & Daemon)** | Wird lokal in `~/.pulsescribe/history.jsonl` gespeichert (Zeitstempel, Text, Modus, Sprache, optionaler App-Kontext und `refined`-Flag; Rotation bei 10 MiB). Einzelne Einträge oder den gesamten Verlauf kannst du unter **Einstellungen → Verlauf** einsehen und löschen |
 | **CLI (`pulsescribe`)** | Gibt Text auf `stdout` aus (und kopiert optional per `--copy` in die Zwischenablage); schreibt **nicht** in `history.jsonl` |
-| **Zwischenablage** | In der Desktop-App fügt `PULSESCRIBE_AUTO_PASTE=true` per `⌘V`/`Ctrl+V` ein und **stellt den vorherigen Inhalt der Zwischenablage anschließend automatisch wieder her**. Mit `PULSESCRIBE_AUTO_PASTE=false` wird nur kopiert (der Headless-Daemon `pulsescribe-daemon` kennt `--no-clipboard-restore`) |
+| **Zwischenablage** | In der Desktop-App fügt `PULSESCRIBE_AUTO_PASTE=true` per `⌘V`/`Ctrl+V` ein und stellt danach **zuvor lesbaren Klartext** aus der Zwischenablage wieder her; war die Zwischenablage leer oder enthielt nur Nicht-Text-Daten (z. B. ein Bild), verbleibt das Transkript in der Zwischenablage. Mit `PULSESCRIBE_AUTO_PASTE=false` wird nur kopiert (der Headless-Daemon `pulsescribe-daemon` kennt `--no-clipboard-restore`) |
 | **Logs** | Normale Logs protokollieren Metadaten (Zeichenzahl, Dauer, Status) statt vollständiger Transkripte; Provider-Fehler maskieren Zugangsdaten und Antwort-Bodys |
 
 ### Log-Dateien
