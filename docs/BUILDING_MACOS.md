@@ -1,12 +1,14 @@
 # Building PulseScribe on macOS
 
-PulseScribe ships as a native Rust/Tauri v2 `.app` bundle and drag-and-drop `.dmg` (`apps/desktop`, bundle ID `com.kliebhan.pulsescribe`). It combines a zero-build lazy WebView settings UI (0 MB WebView RAM when closed), a native monochrome template menu bar icon, and a native 60 FPS `NSPanel`/`CALayer` overlay.
+PulseScribe ships as a native Rust/Tauri v2 `.app` bundle and drag-and-drop `.dmg` (`apps/desktop`, bundle ID `com.kliebhan.pulsescribe`, minimum macOS 14.0). It combines a zero-build lazy WebView settings UI (0 MB WebView RAM when closed), a native monochrome template menu bar icon, and a native 60 FPS `NSPanel`/`CALayer` overlay.
 
 ## Prerequisites
 
 - Rust toolchain (`rustc` ≥ 1.88, `aarch64-apple-darwin` target) and `cargo-tauri` v2 (`cargo install tauri-cli --version ^2 --locked` or prebuilt binary from `tauri-apps/tauri`)
 - Xcode Command Line Tools (`xcrun`, `codesign`, `hdiutil`)
-- `cmake` — required **only** for the Full variant (`--features all-local`, compiling `whisper.cpp` with Metal)
+- **Full variant (`--features all-local`) only:**
+  - `cmake` — for compiling `whisper.cpp` with Metal (`local-whisper`)
+  - Xcode / Swift 6 toolchain (macOS 14+) — for building the statically linked `PulseScribeFluidBridge` SwiftPM wrapper around FluidAudio CoreML/ANE (`local-coreml`)
 
 ## Build Variants
 
@@ -17,23 +19,28 @@ cargo build --release -p pulsescribe-desktop -p pulsescribe-cli
 # Packaged .app bundle (Slim / cloud-only)
 (cd apps/desktop && cargo tauri build --target aarch64-apple-darwin --bundles app)
 
-# Packaged .app bundle (Full: static whisper-rs Metal + dynamic sherpa-onnx C-API)
+# Packaged .app bundle (Full: static FluidAudio CoreML/ANE + static whisper-rs Metal + dynamic sherpa-onnx C-API)
 (cd apps/desktop && cargo tauri build --target aarch64-apple-darwin --bundles app --features all-local)
 ```
 
-- **Bundle metadata & entitlements:** `apps/desktop/Info.plist` carries `NSMicrophoneUsageDescription` and `NSAppleEventsUsageDescription`; `macos/entitlements.plist` supplies `com.apple.security.cs.disable-library-validation`.
-- **`sherpa-onnx` runtime (Full):** `crates/local-asr` loads `libsherpa-onnx-c-api.dylib` (`2.0.x` ABI) from `$PULSESCRIBE_SHERPA_LIB_DIR`, `<exe_dir>`, `PulseScribe.app/Contents/Frameworks/`, or `~/.pulsescribe/libs/`. The CI Full build bundles `libsherpa-onnx-c-api.dylib` and `libonnxruntime.dylib` directly into `Contents/Frameworks/`.
+- **Bundle metadata & entitlements:** `apps/desktop/tauri.conf.json` sets `minimumSystemVersion: "14.0"` and `hardenedRuntime: false`; `apps/desktop/Info.plist` carries `NSMicrophoneUsageDescription` and `NSAppleEventsUsageDescription`; `macos/entitlements.plist` supplies `com.apple.security.cs.disable-library-validation`.
+- **FluidAudio CoreML/ANE bridge (Full):** `crates/local-asr/build.rs` compiles `PulseScribeFluidBridge` (`crates/local-asr/swift/`) as a static library and links `CoreML.framework`. Set `PULSESCRIBE_SWIFT_SCRATCH_DIR` optionally to reuse the SwiftPM build cache across builds.
+- **`sherpa-onnx` runtime (Full):** `crates/local-asr` dynamically loads `libsherpa-onnx-c-api.dylib` (`2.0.x` ABI) from `$PULSESCRIBE_SHERPA_LIB_DIR`, `<exe_dir>`, `PulseScribe.app/Contents/Frameworks/`, `~/.pulsescribe/libs/`, or the OS loader path. A plain local `cargo tauri build --features all-local` does not bundle the dylibs automatically — download `sherpa-onnx-v2.0.2-osx-arm64-shared-no-tts-lib.tar.bz2` from `k2-fsa/sherpa-onnx` and place `libsherpa-onnx-c-api.dylib` and `libonnxruntime.dylib` in `~/.pulsescribe/libs/` (or set `PULSESCRIBE_SHERPA_LIB_DIR`). The CI Full build injects both dylibs directly into `Contents/Frameworks/`.
 - **App & menu bar icons:** Checked-in icons live in `assets/` (`assets/icon.svg`, `assets/icon.icns`, `assets/icon.iconset/`, and `assets/icon_tray_macos_template.{svg,png}`). Normal builds consume them directly without regenerating them.
 
 ## CI Build
 
-[`.github/workflows/rust-installers.yml`](../.github/workflows/rust-installers.yml) builds, signs, packages, and verifies both `PulseScribe-<version>-macOS-arm64-Slim.dmg` and `PulseScribe-<version>-macOS-arm64-Full.dmg` (+ `SHA256SUMS.txt`) on `macos-15` for PRs, manual dispatches, and `v*` release tags.
+[`.github/workflows/rust-installers.yml`](../.github/workflows/rust-installers.yml) runs on `macos-15`:
+
+- **Pull requests:** builds, packages, and verifies the **Full** DMG (`Slim` compilation is verified by [`.github/workflows/rust.yml`](../.github/workflows/rust.yml)).
+- **`master` cache warmups:** runs the Full release build with `--no-bundle` to warm Cargo/SwiftPM caches without packaging or verifying a DMG.
+- **`v*` release tags (and manual dispatches with `variant=all`):** builds, packages, and verifies both `PulseScribe-<version>-macOS-arm64-Slim.dmg` and `PulseScribe-<version>-macOS-arm64-Full.dmg` with per-asset `.sha256` files. Publishing runs (`v*` tags or `upload_to_release=true`) sign the releases with the pinned certificate and generate the aggregate `SHA256SUMS.txt`.
 
 To rebuild an existing release manually:
 
 ```bash
 gh workflow run rust-installers.yml \
-  -f tag=v2.1.0 \
+  -f tag=vX.Y.Z \
   -f variant=all \
   -f upload_to_release=true
 ```
