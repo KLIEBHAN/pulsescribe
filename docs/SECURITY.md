@@ -2,7 +2,7 @@
 
 [🇩🇪 Deutsche Version](SICHERHEIT.md)
 
-This document describes how PulseScribe handles your data, what permissions it requires, and security best practices.
+This document describes how PulseScribe handles your audio, transcripts, credentials, permissions, updates, and diagnostics.
 
 ## Data Handling
 
@@ -10,65 +10,60 @@ This document describes how PulseScribe handles your data, what permissions it r
 
 | Aspect | Behavior |
 |--------|----------|
-| **Storage** | Audio is **never stored locally** by default |
-| **Transmission** | Streamed directly to the selected provider (Deepgram/OpenAI/Groq) |
-| **Local Mode** | With `PULSESCRIBE_MODE=local`, audio stays on your device |
-| **Retention** | Check your provider's data retention policy |
+| **Permanent storage** | Audio is **never permanently stored** by PulseScribe |
+| **In-memory vs. temp files** | Deepgram streaming and local ASR keep captured audio in memory; cloud REST uploads (`openai`, `groq`, `deepgram` REST, `openai_compatible`) and CLI `--record` / transcoding write a short-lived temporary WAV with owner-only Unix permissions (`0600` file in desktop/daemon; `0700` temp directory in CLI) and delete it immediately after use |
+| **Transmission** | Sent directly to your configured provider (`deepgram`, `openai`, `groq`, or `openai_compatible`) |
+| **Offline mode** | With `PULSESCRIBE_MODE=local` and `PULSESCRIBE_REFINE=false`, both audio and transcripts stay strictly on your device |
+| **Retention** | Check your chosen cloud provider's API data retention policy |
 
 ### Transcripts
 
 | Aspect | Behavior |
 |--------|----------|
-| **Clipboard** | Copied to system clipboard after transcription |
-| **Logs** | May appear in debug logs (if `--debug` enabled) |
-| **Storage** | Not stored permanently by PulseScribe |
+| **Local history (Desktop & Daemon)** | Saved locally in `~/.pulsescribe/history.jsonl` (timestamp, transcript text, mode, language, optional app context, and `refined` flag; size-rotated at 10 MiB). View, delete single entries, or clear all under **Settings → History** |
+| **CLI (`pulsescribe`)** | Writes to `stdout` (and optionally clipboard via `--copy`); does **not** write to `history.jsonl` |
+| **Clipboard** | In the desktop app, `PULSESCRIBE_AUTO_PASTE=true` pastes via `⌘V`/`Ctrl+V` and **automatically restores the previous clipboard contents** afterward. Set `PULSESCRIBE_AUTO_PASTE=false` to copy without pasting (headless `pulsescribe-daemon` accepts `--no-clipboard-restore`) |
+| **Logs** | Normal logs record metadata (character counts, durations, status) rather than full transcripts; provider errors redact credentials and response bodies |
 
 ### Log Files
 
-Logs are stored in `~/.pulsescribe/logs/`:
+Logs are written to `~/.pulsescribe/logs/`:
 
+```text
+~/.pulsescribe/logs/
+├── pulsescribe.log     # Active log (Unix mode 0600, logs/ dir 0700)
+└── pulsescribe.log.1   # Single backup rotated at 5 MiB
 ```
-~/.pulsescribe/
-├── logs/
-│   └── pulsescribe.log    # Rotating, max 1MB, 3 backups
-└── startup.log            # Emergency startup log
-```
 
-**Log contents:**
-- Timestamps and status messages
-- Provider responses (without full transcripts in normal mode)
-- Error messages and stack traces
-
-**Logs do NOT contain:**
-- API keys (masked in diagnostics export)
-- Raw audio data
+- **Log contents:** Timestamps, status transitions, timing metadata, and sanitized error summaries.
+- **Not logged:** Raw audio data and API keys (`RedactedEnv` and provider error summaries strip credentials).
 
 ## API Key Storage
 
-API keys are stored in **plaintext** in `~/.pulsescribe/.env`:
+API keys are stored in **plaintext** in `~/.pulsescribe/.env` (the CLI `pulsescribe` also loads `./.env` from the current working directory at lower priority if present):
 
 ```bash
-~/.pulsescribe/.env
-├── DEEPGRAM_API_KEY=dg_...
-├── OPENAI_API_KEY=sk-...
-├── GROQ_API_KEY=gsk_...
-└── OPENROUTER_API_KEY=sk-or-...
+# ~/.pulsescribe/.env (only keys for providers you use)
+DEEPGRAM_API_KEY=...
+OPENAI_API_KEY=...
+GROQ_API_KEY=...
+OPENROUTER_API_KEY=...
+GEMINI_API_KEY=...
+OPENAI_COMPATIBLE_API_KEY=...   # optional; OPENAI_API_KEY is never sent to own servers
 ```
 
-### Security Recommendations
+### Unix File Permissions & Recommendations
 
-1. **File permissions:** Ensure the file is only readable by you:
+When written by PulseScribe's Settings UI or stores, sensitive files (`~/.pulsescribe/.env`, `vocabulary.json`, `logs/pulsescribe.log`, `diagnostics-*.json`, and daemon IPC files) are created atomically with owner-only permissions (`0600` on Unix).
+
+1. **Restrict manually created files:** If you create `~/.pulsescribe/.env` manually or want to restrict `~/.pulsescribe/history.jsonl`, set owner-only permissions:
    ```bash
-   chmod 600 ~/.pulsescribe/.env
+   chmod 600 ~/.pulsescribe/.env ~/.pulsescribe/history.jsonl
    ```
+2. **Never commit secrets:** Keep `.env` out of version control (`.gitignore` already excludes it in this repository).
+3. **Least privilege & rotation:** Scope API keys narrowly and rotate them periodically.
 
-2. **Never commit:** Add `.env` to `.gitignore` (already done in this repo)
-
-3. **Use least privilege:** Create API keys with minimal required permissions
-
-4. **Rotate regularly:** Periodically regenerate API keys
-
-> **Note:** OS keychain integration is planned for a future release.
+> **Note:** OS keychain integration is not yet implemented.
 
 ## Required Permissions
 
@@ -76,80 +71,76 @@ API keys are stored in **plaintext** in `~/.pulsescribe/.env`:
 
 | Permission | Reason | How to Enable |
 |------------|--------|---------------|
-| **Microphone** | Audio recording | System Settings → Privacy & Security → Microphone → Enable PulseScribe |
-| **Accessibility** | Keyboard simulation for auto-paste (Cmd+V) | System Settings → Privacy & Security → Accessibility → Add PulseScribe |
-| **Input Monitoring** | Hold-to-record hotkeys (Quartz Event Taps) | System Settings → Privacy & Security → Input Monitoring → Enable PulseScribe |
+| **Microphone** | Audio recording (`NSMicrophoneUsageDescription`) | System Settings → Privacy & Security → Microphone → Enable PulseScribe |
+| **Accessibility** | Keyboard simulation for auto-paste (`⌘V`) | System Settings → Privacy & Security → Accessibility → Add PulseScribe |
+| **Input Monitoring** | `CGEventTap` for hold-to-record hotkeys and modifier-only shortcuts (`fn`, `capslock`) | System Settings → Privacy & Security → Input Monitoring → Enable PulseScribe |
 
 **Notes:**
-- **Toggle hotkeys** (press-to-start, press-to-stop) do **not** require Accessibility/Input Monitoring – they use the Carbon API (`RegisterEventHotKey`)
-- **Hold hotkeys** (push-to-talk) require Input Monitoring
-- After rebuilding an unsigned app, you must re-authorize in Accessibility settings
+- Standard **toggle shortcuts** (such as `f19` or `cmd+shift+r`) use Carbon `RegisterEventHotKey` and require neither Accessibility nor Input Monitoring.
+- **Hold hotkeys** and modifier shortcuts (`fn`, `capslock`) use Quartz `CGEventTap`.
+- Official macOS releases are signed with a pinned certificate so permissions survive updates; local ad-hoc builds require re-authorizing Accessibility after each rebuild.
 
 ### Windows
 
 | Permission | Reason | How to Enable |
 |------------|--------|---------------|
-| **Microphone** | Audio recording | Granted on first use via Windows prompt |
+| **Microphone** | Audio recording | Granted via Windows privacy prompt on first use |
 
 **Notes:**
-- No special permissions required for global hotkeys
-- Some enterprise environments may block global hotkey listeners
+- Global hotkeys require no elevated permissions, but Windows UIPI prevents non-elevated hooks from firing inside elevated (Administrator) windows.
+
+## Application & Update Security
+
+- **Verified In-App Updates:** Installed desktop builds fetch GitHub Release metadata and packages over HTTPS-only redirects, enforce strict size caps, and verify every download against its SHA-256 checksum before staging (macOS DMGs also pass `codesign --verify --deep --strict`; Windows NSIS `.exe` installers are unsigned and verified by SHA-256). See [UPDATES.md](UPDATES.md).
+- **WebView Hardening:** The Tauri v2 settings UI runs lazily (0 WebViews when closed) under a local-only CSP (`default-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'`).
 
 ## Network Security
 
-See [NETWORK.md](NETWORK.md) for:
-- Required endpoints and ports
-- Proxy configuration
-- Firewall rules
-- Offline mode details
+See [NETWORK.md](NETWORK.md) for required endpoints, firewall rules, proxy behavior, and complete offline setup.
 
 ## Provider Security
 
-| Provider | Data Handling | Privacy Policy |
-|----------|---------------|----------------|
-| **Deepgram** | Audio processed, not stored by default | [deepgram.com/privacy](https://deepgram.com/privacy) |
-| **OpenAI** | Check API data usage policy | [openai.com/policies/privacy-policy](https://openai.com/policies/privacy-policy) |
-| **Groq** | Check data retention settings | [groq.com/privacy-policy](https://groq.com/privacy-policy) |
-| **Local** | All processing on-device | No external transmission |
-
-> **Recommendation:** For sensitive data, use `PULSESCRIBE_MODE=local` to keep everything on your device.
+| Provider | Role | Data Handling | Privacy Policy |
+|----------|------|---------------|----------------|
+| **Deepgram** | Transcription | Audio streamed/uploaded to `api.deepgram.com` | [deepgram.com/privacy](https://deepgram.com/privacy) |
+| **OpenAI** | Transcription / Refine | Check OpenAI API data usage policy | [openai.com/policies/privacy-policy](https://openai.com/policies/privacy-policy) |
+| **Groq** | Transcription / Refine | Check Groq API data retention settings | [groq.com/privacy-policy](https://groq.com/privacy-policy) |
+| **OpenRouter** | Refine | Routes transcript to selected upstream LLM providers | [openrouter.ai/privacy](https://openrouter.ai/privacy) |
+| **Google Gemini** | Refine | Check Gemini API data usage terms | [ai.google.dev/gemini-api/terms](https://ai.google.dev/gemini-api/terms) |
+| **Own server** (`openai_compatible`) | Transcription | Stays on your own server; use HTTPS outside a trusted LAN | Self-hosted |
+| **Local** (`PULSESCRIBE_MODE=local`, `PULSESCRIBE_REFINE=false`) | Transcription | All processing stays on-device | No external transmission |
 
 ## Diagnostics Export
 
-The "Export Diagnostics" feature (Menu Bar → Export Diagnostics…) creates a ZIP file with:
+**Settings → Diagnostics → Export Diagnostics** writes a restricted (`0600` on Unix) JSON bundle to `~/.pulsescribe/diagnostics-YYYYMMDD-HHMMSS.json` containing:
 
-- System information
-- Sanitized configuration (API keys masked)
-- Recent log entries (last 100 lines)
+- App version, OS, architecture, compiled local ASR capabilities, and OS permission status
+- Redacted settings snapshot
+- Audio input device list and local model installation statuses
+- The last **120 lines** of `~/.pulsescribe/logs/pulsescribe.log`
 
-**Masked in export:**
-- All API keys replaced with `***REDACTED***`
-- User paths anonymized where possible
+**Automatic redaction:**
+- API keys are never exported raw — only a short masked hint (`mask_secret`, e.g. `abc…wxyz` or `••••`) and configured booleans are included.
+- `OPENAI_COMPATIBLE_BASE_URL` strips embedded credentials, query parameters, and fragments.
+- Log lines matching `api_key=`, `bearer `, `authorization:`, `token=`, `sk-`, or `gsk_` are replaced with `[REDACTED_LOG_LINE]`.
+
+> **Review before sharing:** Local directory paths (such as installed model paths) and microphone names remain in the JSON export — review the file before posting it publicly.
 
 ## Security Best Practices
 
-1. **Use local mode for sensitive content**
+1. **Use fully offline mode for sensitive content:**
    ```bash
+   # In ~/.pulsescribe/.env
    PULSESCRIBE_MODE=local
+   PULSESCRIBE_REFINE=false
    ```
-
-2. **Disable auto-paste in sensitive apps**
-   - Use `--no-paste` flag or clipboard-only mode
-
-3. **Review logs before sharing**
-   - Check `~/.pulsescribe/logs/` for sensitive content
-
-4. **Keep PulseScribe updated**
-   - Security fixes are included in updates
-
-5. **Use strong API key hygiene**
-   - Different keys for different purposes
-   - Regular rotation
-   - Monitor usage dashboards
+2. **Disable auto-paste in sensitive workflows:** Turn off **Auto-Paste Transcript** in **Settings → General** (or set `PULSESCRIBE_AUTO_PASTE=false`) so text is only copied to the clipboard.
+3. **Manage local transcript history:** Delete sensitive entries or clear `~/.pulsescribe/history.jsonl` under **Settings → History → Clear All**.
+4. **Use HTTPS for own servers:** Only use plain `http://` for `OPENAI_COMPATIBLE_BASE_URL` inside a trusted private LAN.
+5. **Review diagnostics & logs before sharing** and keep PulseScribe updated.
 
 ## Reporting Security Issues
 
 For security vulnerabilities, please **do not** open a public GitHub issue.
 
-Instead, contact the maintainers directly via email or use GitHub's private vulnerability reporting feature.
-
+Instead, report them privately via GitHub's private vulnerability reporting feature or contact the maintainer directly.
