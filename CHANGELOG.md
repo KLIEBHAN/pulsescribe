@@ -7,6 +7,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.5.4] - 2026-11-30
+
+### Security
+
+- **Fail-closed desktop log open, `.env` no-op tightening, and symlink-safe `$TMPDIR` single-instance socket** –
+  Upgraded `open_log_file` in `apps/desktop/src/logging.rs` to check and tighten `0600` permissions
+  on the open file descriptor (deferring truncation until after tightening), refactored
+  `PreferencesStore::update_env_file_impl` to single-handle `File::open` so no-op saves still
+  tighten loose `0644` `.env` files and `0755` config directories while preserving unreadable files,
+  moved the long-path Unix `SingleInstanceGuard` fallback into a UID-scoped `0700` directory
+  validated via `lstat` against symlinks and foreign owners (with fail-closed socket `0600`
+  enforcement), and removed the unused unrestricted `write_text_atomic` helper (#272).
+
+### Changed
+
+- **Centralized UI fallback version & release metadata parity test** – Exported a single
+  `FALLBACK_APP_VERSION` constant from `apps/desktop/ui/api.js` (reused across preview mocks and
+  `apps/desktop/ui/app.js`) and added `release_version_is_consistent_across_manifests_ui_and_changelog`
+  to verify parity across `Cargo.toml`, `tauri.conf.json`, `api.js`/`app.js`, `docs/releases/v*.md`,
+  and `CHANGELOG.md` (#273).
+- **Resilient macOS DMG packaging in CI** – Added Bash 3.2-safe exponential-backoff retries
+  (`2s`, `4s`, `8s`) in `.github/workflows/rust-installers.yml` for transient macOS
+  `diskimages-helper` busy errors on `hdiutil create`, `verify`, and `attach` (#274).
+
 ## [2.5.3] - 2026-11-30
 
 ### Security
