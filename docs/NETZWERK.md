@@ -38,7 +38,7 @@ Gib jeweils nur die Endpunkte für die tatsächlich genutzten Anbieter und Funkt
 | Funktion | Endpunkt | Port | Zweck |
 |----------|----------|------|-------|
 | **Automatische & manuelle Update-Prüfung** | `api.github.com` | 443 (HTTPS) | Prüft `/repos/KLIEBHAN/pulsescribe/releases/latest` (15 s nach Start, danach stündlich; deaktiviert bei `cargo run`) |
-| **Geprüfter Installer- & Prüfsummen-Download** | `github.com`, `*.githubusercontent.com` | 443 (HTTPS) | Lädt passenden signierten DMG-/EXE-Installer und `SHA256SUMS.txt` |
+| **Geprüfter Installer- & Prüfsummen-Download** | `github.com`, `*.githubusercontent.com` | 443 (HTTPS) | Lädt den passenden signierten macOS-DMG- oder unsignierten Windows-EXE-Installer und `SHA256SUMS.txt` |
 
 ## Firewall-Konfiguration
 
@@ -78,9 +78,10 @@ export NO_PROXY=localhost,127.0.0.1
 
 ### Deepgram-WebSocket-Streaming hinter einem Proxy
 
-Deepgram-Live-Streaming (`tokio-tungstenite`) verbindet sich direkt per TCP/TLS mit `wss://api.deepgram.com/v1/listen` und tunnelt **nicht** über `HTTP_PROXY`/`HTTPS_PROXY`. Blockiert dein Netzwerk direkte ausgehende Verbindungen auf Port 443 und verlangt einen HTTP-Proxy, stelle Deepgram manuell auf REST um:
+Deepgram-Live-Streaming (`tokio-tungstenite`) verbindet sich direkt per TCP/TLS mit `wss://api.deepgram.com/v1/listen` und tunnelt **nicht** über `HTTP_PROXY`/`HTTPS_PROXY`. Blockiert dein Netzwerk direkte ausgehende Verbindungen auf Port 443 und verlangt einen HTTP-Proxy, deaktiviere **Live-WebSocket-Streaming** unter **Einstellungen → Allgemein**, trage `PULSESCRIBE_STREAMING=false` in `~/.pulsescribe/.env` ein oder exportiere die Variable vor dem Start aus der Shell:
 
 ```bash
+# In ~/.pulsescribe/.env (oder: export PULSESCRIBE_STREAMING=false)
 PULSESCRIBE_STREAMING=false
 ```
 
@@ -88,12 +89,13 @@ PULSESCRIBE_STREAMING=false
 
 ### Vollständiger Offline-Betrieb
 
-Mit einem **Full**-Installer (oder Quellcode-Build mit `--features all-local`) und `PULSESCRIBE_MODE=local` funktioniert das Diktat nach dem Laden eines Modells vollständig offline:
+Mit einem **Full**-Installer (oder Quellcode-Build mit `--features all-local`) und `PULSESCRIBE_MODE=local` funktioniert das Diktat nach dem Laden eines Modells vollständig offline (Nachbearbeitung explizit deaktivieren, damit keine Transkripte an eine Cloud-LLM gesendet werden):
 
 ```bash
 # In ~/.pulsescribe/.env (erfordert einmalig Internet zum Laden des Modells)
 PULSESCRIBE_MODE=local
 PULSESCRIBE_LOCAL_MODEL=parakeet-ultra   # oder large-v3-turbo
+PULSESCRIBE_REFINE=false
 ```
 
 ### Modell-Cache-Speicherorte

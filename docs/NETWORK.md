@@ -38,7 +38,7 @@ Allow only the endpoints for the providers and features you use.
 | Feature | Endpoint | Port | Purpose |
 |---------|----------|------|---------|
 | **Automatic & manual update checks** | `api.github.com` | 443 (HTTPS) | Checks `/repos/KLIEBHAN/pulsescribe/releases/latest` (15 s after startup, then hourly; disabled for `cargo run` source runs) |
-| **Verified installer & checksum download** | `github.com`, `*.githubusercontent.com` | 443 (HTTPS) | Downloads matching signed DMG/EXE installer and `SHA256SUMS.txt` |
+| **Verified installer & checksum download** | `github.com`, `*.githubusercontent.com` | 443 (HTTPS) | Downloads the matching signed macOS DMG or unsigned Windows EXE installer and `SHA256SUMS.txt` |
 
 ## Firewall Configuration
 
@@ -78,9 +78,10 @@ export NO_PROXY=localhost,127.0.0.1
 
 ### Deepgram WebSocket Streaming Behind a Proxy
 
-Deepgram live streaming (`tokio-tungstenite`) connects directly to `wss://api.deepgram.com/v1/listen` over TCP/TLS and does **not** tunnel through `HTTP_PROXY`/`HTTPS_PROXY`. If your network blocks direct outbound port 443 connections and requires an HTTP proxy, switch Deepgram to REST mode manually:
+Deepgram live streaming (`tokio-tungstenite`) connects directly to `wss://api.deepgram.com/v1/listen` over TCP/TLS and does **not** tunnel through `HTTP_PROXY`/`HTTPS_PROXY`. If your network blocks direct outbound port 443 connections and requires an HTTP proxy, disable **Live WebSocket Streaming** in **Settings → General**, add `PULSESCRIBE_STREAMING=false` to `~/.pulsescribe/.env`, or export it before launching the app from that shell:
 
 ```bash
+# In ~/.pulsescribe/.env (or: export PULSESCRIBE_STREAMING=false)
 PULSESCRIBE_STREAMING=false
 ```
 
@@ -88,12 +89,13 @@ PULSESCRIBE_STREAMING=false
 
 ### Complete Offline Operation
 
-With a **Full** installer (or source build with `--features all-local`) and `PULSESCRIBE_MODE=local`, dictation works completely offline once a model is cached:
+With a **Full** installer (or source build with `--features all-local`) and `PULSESCRIBE_MODE=local`, dictation works completely offline once a model is cached (explicitly disable refinement so transcripts are never sent to a cloud LLM):
 
 ```bash
 # In ~/.pulsescribe/.env (requires internet once to download the model)
 PULSESCRIBE_MODE=local
 PULSESCRIBE_LOCAL_MODEL=parakeet-ultra   # or large-v3-turbo
+PULSESCRIBE_REFINE=false
 ```
 
 ### Model Cache Locations
