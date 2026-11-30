@@ -58,7 +58,9 @@ mod imp {
             return direct;
         }
         let hash = hash_config_dir(config_dir);
-        std::env::temp_dir().join(format!("pulsescribe-{hash:016x}.sock"))
+        std::env::temp_dir()
+            .join(format!("ps-{hash:016x}"))
+            .join("s.sock")
     }
 
     fn cleanup_lock_path(socket_path: &Path) -> PathBuf {
@@ -143,15 +145,22 @@ mod imp {
 
             let socket_path = resolve_socket_path(config_dir);
             if let Some(parent) = socket_path.parent() {
-                fs::create_dir_all(parent)?;
+                if parent != config_dir {
+                    pulsescribe_core::paths::ensure_private_dir(parent)?;
+                }
             }
 
             // Always attempt atomic kernel `bind()` first — never unlink before probing.
             for attempt in 0..4 {
                 match UnixListener::bind(&socket_path) {
                     Ok(listener) => {
-                        let _ =
-                            fs::set_permissions(&socket_path, fs::Permissions::from_mode(0o600));
+                        if let Err(err) =
+                            fs::set_permissions(&socket_path, fs::Permissions::from_mode(0o600))
+                        {
+                            drop(listener);
+                            let _ = fs::remove_file(&socket_path);
+                            return Err(PlatformError::Io(err));
+                        }
                         let bound_inode = socket_inode(&socket_path).unwrap_or(0);
                         return Ok(SingleInstanceOutcome::Acquired(Self {
                             socket_path,
@@ -231,6 +240,11 @@ mod imp {
             if let Ok(worker) = handle {
                 self.worker = Some(worker);
             }
+        }
+
+        #[cfg(test)]
+        pub(crate) fn socket_path(&self) -> &Path {
+            &self.socket_path
         }
     }
 
@@ -560,5 +574,42 @@ mod tests {
 
         drop(guard);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn long_config_dir_fallback_uses_private_0700_dir_and_0600_socket() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let mode_of =
+            |path: &std::path::Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+
+        let base = temp_config_dir("long");
+        let long_dir = base
+            .join("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+            .join("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")
+            .join("cfg");
+
+        let guard = match SingleInstanceGuard::acquire(&long_dir).unwrap() {
+            SingleInstanceOutcome::Acquired(g) => g,
+            SingleInstanceOutcome::AlreadyRunning => panic!("first acquire should succeed"),
+        };
+
+        let socket_path = guard.socket_path().to_path_buf();
+        let fallback_dir = socket_path.parent().unwrap().to_path_buf();
+        assert_ne!(fallback_dir, long_dir);
+        assert_eq!(mode_of(&long_dir), 0o700);
+        assert_eq!(mode_of(&fallback_dir), 0o700);
+        assert_eq!(mode_of(&socket_path), 0o600);
+
+        assert!(matches!(
+            SingleInstanceGuard::acquire(&long_dir).unwrap(),
+            SingleInstanceOutcome::AlreadyRunning
+        ));
+
+        drop(guard);
+        assert!(!socket_path.exists());
+        let _ = fs::remove_dir_all(&fallback_dir);
+        let _ = fs::remove_dir_all(&base);
     }
 }

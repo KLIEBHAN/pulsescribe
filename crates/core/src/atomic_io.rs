@@ -11,20 +11,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 const MAX_TEMP_ATTEMPTS: u32 = 64;
 
-/// Write UTF-8 text atomically to `path`, creating parent directories as needed.
-pub fn write_text_atomic(path: &Path, content: &str) -> io::Result<()> {
-    write_text_atomic_impl(path, content, false)
-}
-
-/// Write UTF-8 text atomically to `path` with owner-only (`0600`) permissions on Unix.
+/// Write UTF-8 text atomically to `path` with owner-only (`0600`) permissions on Unix,
+/// creating parent directories as needed.
 ///
-/// Setting the mode on temporary file creation avoids any window where secret files
-/// such as `~/.pulsescribe/.env` are readable by other local users.
+/// Setting the mode on temporary file creation avoids any window where managed user
+/// files such as `~/.pulsescribe/.env` are readable by other local users.
 pub fn write_text_atomic_restricted(path: &Path, content: &str) -> io::Result<()> {
-    write_text_atomic_impl(path, content, true)
-}
-
-fn write_text_atomic_impl(path: &Path, content: &str, restricted: bool) -> io::Result<()> {
     let parent = match path.parent() {
         Some(parent) if !parent.as_os_str().is_empty() => parent,
         _ => Path::new("."),
@@ -36,7 +28,7 @@ fn write_text_atomic_impl(path: &Path, content: &str, restricted: bool) -> io::R
         .and_then(|name| name.to_str())
         .unwrap_or("file");
 
-    let (mut tmp_file, tmp_path) = create_unique_temp_file(parent, file_name, restricted)?;
+    let (mut tmp_file, tmp_path) = create_unique_temp_file(parent, file_name)?;
 
     let write_result = (|| -> io::Result<()> {
         tmp_file.write_all(content.as_bytes())?;
@@ -53,11 +45,7 @@ fn write_text_atomic_impl(path: &Path, content: &str, restricted: bool) -> io::R
     Ok(())
 }
 
-fn create_unique_temp_file(
-    parent: &Path,
-    file_name: &str,
-    restricted: bool,
-) -> io::Result<(File, PathBuf)> {
+fn create_unique_temp_file(parent: &Path, file_name: &str) -> io::Result<(File, PathBuf)> {
     let pid = std::process::id();
     for _ in 0..MAX_TEMP_ATTEMPTS {
         let seq = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
@@ -66,12 +54,10 @@ fn create_unique_temp_file(
         let mut opts = OpenOptions::new();
         opts.write(true).create_new(true);
         #[cfg(unix)]
-        if restricted {
+        {
             use std::os::unix::fs::OpenOptionsExt;
             opts.mode(0o600);
         }
-        #[cfg(not(unix))]
-        let _ = restricted;
 
         match opts.open(&candidate) {
             Ok(file) => return Ok((file, candidate)),
@@ -109,14 +95,14 @@ mod tests {
     }
 
     #[test]
-    fn write_text_atomic_creates_parents_and_overwrites_cleanly() {
+    fn write_text_atomic_restricted_creates_parents_and_overwrites_cleanly() {
         let root = unique_test_dir("overwrite");
         let target = root.join("nested").join("config.txt");
 
-        write_text_atomic(&target, "first\n").unwrap();
+        write_text_atomic_restricted(&target, "first\n").unwrap();
         assert_eq!(fs::read_to_string(&target).unwrap(), "first\n");
 
-        write_text_atomic(&target, "second\n").unwrap();
+        write_text_atomic_restricted(&target, "second\n").unwrap();
         assert_eq!(fs::read_to_string(&target).unwrap(), "second\n");
 
         let leftovers: Vec<_> = fs::read_dir(target.parent().unwrap())

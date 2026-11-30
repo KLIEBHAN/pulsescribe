@@ -99,9 +99,7 @@ impl RotatingFileInner {
 fn open_log_file(path: &Path, truncate: bool) -> io::Result<File> {
     let mut opts = OpenOptions::new();
     opts.create(true).write(true);
-    if truncate {
-        opts.truncate(true);
-    } else {
+    if !truncate {
         opts.append(true);
     }
     #[cfg(unix)]
@@ -113,7 +111,13 @@ fn open_log_file(path: &Path, truncate: bool) -> io::Result<File> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
+        let meta = file.metadata()?;
+        if !pulsescribe_core::paths::is_owner_only_file_mode(&meta) {
+            file.set_permissions(fs::Permissions::from_mode(0o600))?;
+        }
+    }
+    if truncate {
+        file.set_len(0)?;
     }
     Ok(file)
 }
@@ -255,5 +259,40 @@ mod tests {
         assert!(contents.ends_with(&[b'b'; 16]));
 
         let _ = fs::remove_dir_all(log_path.parent().unwrap().parent().unwrap());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rotating_log_writer_tightens_existing_0644_log_and_0755_dir_and_keeps_rotated_0600() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let mode_of = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+
+        let log_path = temp_log_path("tighten");
+        let logs_dir = log_path.parent().unwrap();
+        let backup_path = PathBuf::from(format!("{}.1", log_path.display()));
+        fs::create_dir_all(logs_dir).unwrap();
+        fs::write(&log_path, "existing log line\n").unwrap();
+        fs::set_permissions(logs_dir, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::set_permissions(&log_path, fs::Permissions::from_mode(0o644)).unwrap();
+
+        let writer = RotatingLogWriter::open(log_path.clone(), 1024).unwrap();
+        assert_eq!(mode_of(logs_dir), 0o700);
+        assert_eq!(mode_of(&log_path), 0o600);
+
+        {
+            let mut w = writer.make_writer();
+            w.write_all(&vec![b'x'; 1100]).unwrap();
+            w.flush().unwrap();
+        }
+        {
+            let mut w = writer.make_writer();
+            w.write_all(b"after-rotate\n").unwrap();
+            w.flush().unwrap();
+        }
+        assert_eq!(mode_of(&backup_path), 0o600);
+        assert_eq!(mode_of(&log_path), 0o600);
+
+        let _ = fs::remove_dir_all(logs_dir.parent().unwrap());
     }
 }
