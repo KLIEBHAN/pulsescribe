@@ -2,160 +2,177 @@
 
 Complete reference for the `pulsescribe` command-line interface (`crates/cli`).
 
-> When running from a source checkout without installing the binary, replace `pulsescribe` with `cargo run --release -p pulsescribe-cli --`.
+> When running from a source checkout without installing the binary, replace `pulsescribe` with `cargo run --release -p pulsescribe-cli --` (add `--features all-local` for `--mode local`).
 
 ## Basic Usage
 
 ```bash
-# Transcribe audio file
+# Transcribe an audio file
 pulsescribe audio.mp3
 
-# Record from microphone
+# Record interactively from microphone (Enter starts, Enter stops)
 pulsescribe --record
 
-# Record and copy to clipboard
+# Record and copy transcript to clipboard
 pulsescribe --record --copy
 ```
 
-> **Supported audio formats:** `pulsescribe` accepts `.opus`, `.ogg`, `.oga`, `.mp3`, `.m4a`, `.mp4`, `.aac`, `.wav`, `.flac`, `.webm`, `.mkv`, `.aiff`, and `.caf` without `ffmpeg`. Formats not accepted natively by the selected cloud provider (for example `.opus`, or `.m4a`/`.mp4`/`.webm`/`.ogg` with `openai_compatible`) are transparently transcoded to 16 kHz mono WAV before upload.
+- **Streams:** Only the final transcript is written to `stdout` (safe for pipes and file redirection); prompts, status notes, warnings, and logs go to `stderr`.
+- **Supported audio formats:** `pulsescribe` accepts `.opus`, `.ogg`, `.oga`, `.mp3`, `.m4a`, `.mp4`, `.aac`, `.wav`, `.flac`, `.webm`, `.mkv`, `.aiff`, and `.caf` without `ffmpeg`. Formats not accepted natively by the selected cloud provider (for example `.opus`, or `.m4a`/`.mp4`/`.webm`/`.ogg` with `openai_compatible`) are transparently transcoded to 16 kHz mono WAV before upload.
+- **Interactive recording (`--record`):** Prompts on `stderr` (press Enter to start, Enter to stop), captures audio using the default microphone or `PULSESCRIBE_INPUT_DEVICE`, and deletes the private temporary WAV file automatically after transcription.
 
 ## All Options
 
-| Option | Short | Description |
-|--------|-------|-------------|
-| `--mode` | | Transcription provider: `openai`, `deepgram`, `groq`, `openai_compatible`, `local` |
-| `--model` | | Model name (overrides provider default) |
-| `--record` | `-r` | Record from microphone instead of file |
-| `--copy` | `-c` | Copy result to clipboard |
-| `--language` | | Language code: `de`, `en`, `auto`, etc. |
-| `--format` | | Output format: `text`, `json`, `srt`, `vtt` (API mode only) |
-| `--refine` | | Enable LLM post-processing |
-| `--no-refine` | | Disable LLM post-processing (overrides env) |
-| `--refine-model` | | Model for post-processing |
-| `--refine-provider` | | LLM provider: `groq`, `openai`, `openrouter`, `gemini` |
-| `--context` | | Context for post-processing: `email`, `chat`, `code`, `default` |
+| Option | Short | Env Var | Description |
+|--------|-------|---------|-------------|
+| `[AUDIO]` | | | Path to an audio file (mutually exclusive with `--record`) |
+| `--record` | `-r` | | Record interactively from microphone instead of reading a file |
+| `--copy` | `-c` | | Copy the resulting transcript to the clipboard |
+| `--mode <MODE>` | | `PULSESCRIBE_MODE` | Provider: `deepgram` *(default)*, `openai`, `groq`, `openai_compatible`, `local` |
+| `--model <MODEL>` | | `PULSESCRIBE_MODEL` *(or `PULSESCRIBE_LOCAL_MODEL` in `local`)* | Model override (overrides provider default) |
+| `--language <LANG>` | | `PULSESCRIBE_LANGUAGE` | ISO-639-1 language code (`de`, `en`, …) or `auto` |
+| `--format <FMT>` | | | Output format: `text` *(default)*, `json`, `srt`, `vtt` (`--mode openai` only) |
+| `--debug` | | `PULSESCRIBE_DEBUG` | Enable verbose debug logging on `stderr` (overridable via `RUST_LOG`) |
+| `--refine` | | `PULSESCRIBE_REFINE` | Enable LLM post-processing |
+| `--no-refine` | | | Disable LLM post-processing (overrides `--refine` and `PULSESCRIBE_REFINE`) |
+| `--refine-provider <P>` | | `PULSESCRIBE_REFINE_PROVIDER` | LLM provider: `groq` *(default)*, `openai`, `openrouter`, `gemini` |
+| `--refine-model <M>` | | `PULSESCRIBE_REFINE_MODEL` | LLM model override for post-processing |
+| `--context <CTX>` | | `PULSESCRIBE_CONTEXT` | Refinement context: `default`, `email`, `chat`, `code` |
+| `--help` | `-h` | | Print usage help |
+| `--version` | `-V` | | Print version |
 
 ## Provider-Specific Examples
 
-### Deepgram (Recommended)
+### Deepgram (Default)
 
 ```bash
-# WebSocket streaming (default, ~300ms latency)
+# REST upload (default model: nova-3)
 pulsescribe --record --mode deepgram
 
-# With LLM post-processing
-pulsescribe --record --mode deepgram --refine
+# File transcription with explicit language and LLM post-processing
+pulsescribe meeting.m4a --mode deepgram --language de --refine
 ```
+
+> The CLI uploads recorded or existing audio via Deepgram's REST API. Live WebSocket streaming is handled by the desktop app and daemon (`pulsescribe-desktop` / `pulsescribe-daemon`).
 
 ### OpenAI
 
 ```bash
-# GPT-4o Transcribe (highest quality)
+# Default model (gpt-4o-transcribe)
 pulsescribe audio.mp3 --mode openai
 
-# Specific model
+# Faster model
 pulsescribe audio.mp3 --mode openai --model gpt-4o-mini-transcribe
 ```
 
 ### Groq
 
 ```bash
-# Whisper on LPU (~1s latency)
+# Default model (whisper-large-v3)
 pulsescribe --record --mode groq
 
-# English-only (faster)
+# English-only model
 pulsescribe --record --mode groq --model distil-whisper-large-v3-en
+```
+
+### Own Server (OpenAI-Compatible)
+
+```bash
+OPENAI_COMPATIBLE_BASE_URL=http://mac-mini:7860/v1 \
+  pulsescribe audio.m4a --mode openai_compatible --model parakeet-ultra --language de
 ```
 
 ### Local (Offline)
 
 ```bash
-# Default backend (auto-detected)
+# Default curated model (large-v3-turbo)
 pulsescribe --record --mode local
 
-# Specific backend + model
-pulsescribe --record --mode local --model turbo
+# Specific curated model or custom Whisper GGML .bin file
+pulsescribe audio.m4a --mode local --model parakeet-ultra --language de
+pulsescribe audio.wav --mode local --model /path/to/ggml-model.bin
 ```
 
-See [Local Backends](LOCAL_BACKENDS.md) for detailed local mode configuration.
+- Requires a build compiled with local ASR Cargo features (for example `--features all-local`).
+- Unlike the desktop app and daemon, the CLI does **not** auto-download missing curated models. Download models once via **Settings → Local Models** in the desktop app, or pass a local Whisper GGML `.bin` path.
+- See [Local Backends](LOCAL_BACKENDS.md) for curated model IDs, aliases, and engine details.
 
 ## Output Formats
 
-| Format | Description | Use Case |
-|--------|-------------|----------|
-| `text` | Plain text (default) | General use |
-| `json` | JSON with timestamps | Integration |
-| `srt` | SubRip subtitles | Video subtitles |
-| `vtt` | WebVTT subtitles | Web video |
+`--format` is supported **only with `--mode openai`**. In all other modes (`deepgram`, `groq`, `openai_compatible`, `local`), non-`text` formats print a warning on `stderr` and output plain text.
+
+| Format | Description | Required OpenAI Model |
+|--------|-------------|-----------------------|
+| `text` | Plain text *(default)* | Any OpenAI model |
+| `json` | Pretty-printed JSON response (`response_format=json`) | Any OpenAI model |
+| `srt` | SubRip subtitles | `--model whisper-1` |
+| `vtt` | WebVTT subtitles | `--model whisper-1` |
 
 ```bash
-# Generate SRT subtitles
-pulsescribe video.mp4 --format srt > subtitles.srt
+# Generate SRT subtitles (requires --mode openai --model whisper-1)
+pulsescribe video.mp4 --mode openai --model whisper-1 --format srt > subtitles.srt
 
-# JSON with word-level timestamps
-pulsescribe audio.mp3 --format json
+# Pretty-printed JSON response
+pulsescribe audio.mp3 --mode openai --format json
 ```
 
-> **Note:** `srt` and `vtt` formats are only available with API providers (not local mode).
+> For structured OpenAI formats (`json`, `srt`, `vtt`), both vocabulary post-correction and `--refine` are skipped automatically so structured output stays valid.
 
 ## LLM Post-Processing
 
-The `--refine` flag enables LLM post-processing to clean up transcriptions:
+`--refine` cleans up transcripts using an LLM (`groq` by default; falls back to the original transcript on API errors):
 
-- Removes filler words (um, uh, like)
-- Corrects grammar and punctuation
-- Formats into proper paragraphs
-- Interprets voice commands (see below)
+- Removes filler words and fixes grammar and punctuation
+- Formats into clean paragraphs while preserving the original language and meaning
+- Applies custom vocabulary post-correction (`~/.pulsescribe/vocabulary.json`) beforehand
+- Interprets spoken voice commands (configurable in `~/.pulsescribe/prompts.toml`)
 
 ```bash
-# With Groq (fast, free tier)
-pulsescribe --record --refine --refine-provider groq
+# Default refine provider (groq, default model: openai/gpt-oss-120b)
+pulsescribe --record --refine
 
-# With specific model
-pulsescribe --record --refine --refine-model gpt-4o
+# Explicit provider and model
+pulsescribe --record --refine --refine-provider openai --refine-model gpt-4o
+
+# Override PULSESCRIBE_REFINE=true from .env
+pulsescribe audio.mp3 --no-refine
 ```
 
 ### Context Modes
 
-| Context | Style | Auto-detected Apps |
-|---------|-------|-------------------|
-| `email` | Formal, complete sentences | Mail, Outlook, Spark |
-| `chat` | Casual, concise | Slack, Discord, Messages |
-| `code` | Technical, preserve terms | VS Code, Cursor, Terminal |
-| `default` | Standard correction | All others |
+In the CLI, context resolves as `--context` > `PULSESCRIBE_CONTEXT` > `default` (automatic frontmost-app detection is desktop/daemon only):
+
+| Context | Style |
+|---------|-------|
+| `default` | Standard grammar and filler cleanup |
+| `email` | Formal tone, complete sentences, clear paragraphs |
+| `chat` | Casual, concise, preserves emojis |
+| `code` | Preserves technical terms, identifiers, and camelCase/snake_case |
 
 ```bash
-# Force email context
 pulsescribe --record --refine --context email
 ```
 
 ### Voice Commands
 
-With `--refine`, these spoken commands are interpreted:
+Built-in voice commands interpreted during `--refine` (customizable under `[voice_commands]` in `~/.pulsescribe/prompts.toml`):
 
-| Speak | Result |
-|-------|--------|
-| "new paragraph" | ¶ (paragraph break) |
-| "new line" | ↵ (line break) |
-| "period" / "full stop" | `.` |
-| "comma" | `,` |
-| "question mark" | `?` |
-| "exclamation mark" | `!` |
-| "colon" | `:` |
-| "semicolon" | `;` |
-
-```bash
-# Example
-pulsescribe --record --refine
-# Speak: "Hello comma how are you question mark"
-# Result: "Hello, how are you?"
-```
+| Spoken (EN / DE) | Result |
+|------------------|--------|
+| "new paragraph" / "neuer Absatz" | Paragraph break |
+| "new line" / "neue Zeile" | Line break |
+| "period" / "Punkt" | `.` |
+| "comma" / "Komma" | `,` |
+| "question mark" / "Fragezeichen" | `?` |
+| "exclamation mark" / "Ausrufezeichen" | `!` |
+| "colon" / "Doppelpunkt" | `:` |
+| "semicolon" / "Semikolon" | `;` |
 
 ## Environment Variables
 
-CLI arguments take precedence over environment variables. See [Configuration Reference](CONFIGURATION.md) for all options.
+**Priority order:** CLI arguments > Process environment > `~/.pulsescribe/.env` > `./.env` > Defaults
 
-**Most common:**
+See [Configuration Reference](CONFIGURATION.md) for all options.
 
 ```bash
 export PULSESCRIBE_MODE=deepgram
@@ -168,22 +185,22 @@ export PULSESCRIBE_REFINE=true
 | Code | Meaning |
 |------|---------|
 | `0` | Success |
-| `1` | General error (missing file, API error, etc.) |
-| `2` | Invalid arguments |
+| `1` | Runtime error (missing file, audio/decode error, provider/API error, local ASR error) |
+| `2` | Invalid CLI arguments (including closed `stdin` during `--record`) |
 
 ## Examples
 
 ### Quick Dictation
 
 ```bash
-# Record → clipboard → paste manually
+# Record interactively → print to stdout + copy to clipboard
 pulsescribe --record --copy
 ```
 
 ### Batch Transcription
 
 ```bash
-# Transcribe all MP3 files
+# Transcribe all MP3 files in the current directory
 for f in *.mp3; do
   pulsescribe "$f" > "${f%.mp3}.txt"
 done
@@ -192,14 +209,13 @@ done
 ### Generate Subtitles
 
 ```bash
-# SRT for video editing
-pulsescribe interview.mp4 --format srt --mode deepgram > interview.srt
+# SRT subtitles via OpenAI whisper-1
+pulsescribe interview.mp4 --mode openai --model whisper-1 --format srt > interview.srt
 ```
 
-### Multilingual
+### German Dictation with Refinement
 
 ```bash
-# German transcription with English LLM post-processing
+# German transcription with LLM cleanup
 pulsescribe --record --language de --refine
 ```
-
