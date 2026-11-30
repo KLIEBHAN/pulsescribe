@@ -91,7 +91,7 @@ jobs:
 
     steps:
       - name: Check out requested ref
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           ref: ${{ env.REQUESTED_REF }}
           fetch-depth: 0
@@ -249,7 +249,7 @@ jobs:
 
     steps:
       - name: Check out validated commit
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           ref: ${{ needs.metadata.outputs.commit }}
 
@@ -291,7 +291,7 @@ jobs:
 
       - name: Cache SwiftPM FluidAudio bridge (master write)
         if: matrix.variant == 'Full' && github.ref == 'refs/heads/master'
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             ~/.cache/org.swift.swiftpm
@@ -301,7 +301,7 @@ jobs:
 
       - name: Restore SwiftPM FluidAudio bridge
         if: matrix.variant == 'Full' && github.ref != 'refs/heads/master'
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: |
             ~/.cache/org.swift.swiftpm
@@ -593,7 +593,7 @@ jobs:
 
     steps:
       - name: Check out validated commit
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           ref: ${{ needs.metadata.outputs.commit }}
 
@@ -777,7 +777,7 @@ jobs:
 
       - name: Check out release tag for annotated release notes
         if: github.event_name == 'push' && github.ref_type == 'tag'
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           ref: ${{ needs.metadata.outputs.tag }}
           path: release-source

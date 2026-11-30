@@ -1,30 +1,30 @@
 # PulseScribe Vision
 
-> Eine minimalistische, Open-Source Alternative zu [Wispr Flow](https://wisprflow.ai) – systemweite Spracheingabe für macOS und Windows.
+> Eine schnelle, minimalistische Open-Source-Alternative zu [Wispr Flow](https://wisprflow.ai) – systemweite Spracheingabe und Audiodatei-Transkription in nativem Rust für macOS und Windows.
 
 ---
 
 ## Das Problem
 
-Tippen ist langsam. Gedanken fließen schneller als Finger tippen können.
+Tippen ist langsam. Gedanken fließen schneller, als Finger tippen können.
 
-Bestehende Diktat-Tools sind:
+Bestehende Diktat-Tools sind oft:
 
 | Tool             | Problem                              |
 | ---------------- | ------------------------------------ |
-| **Wispr Flow**   | $12/Monat, Cloud-only, closed source |
+| **Wispr Flow**   | Abo-Modell, Cloud-only, closed source |
 | **Dragon**       | Veraltet, komplex, teuer             |
 | **macOS Diktat** | Eingeschränkt, nicht in allen Apps   |
 
 ## Die Lösung
 
-**PulseScribe** – ein schlankes Tool das:
+**PulseScribe** – ein schlankes, natives Werkzeug, das:
 
-1. Per **Hotkey** aktiviert wird
-2. Sprache in **Text** umwandelt (via Whisper)
-3. Text automatisch **einfügt**
+1. Per **Hotkey** oder **Datei-Popup** Sprache aufnimmt oder einliest
+2. Lokal (offline), über einen eigenen LAN-Server oder per Cloud-API in **Text** umwandelt
+3. Text optional per LLM nachbearbeitet und automatisch **einfügt**
 
-Kein Electron. Kein Cloud-Lock-in. Kein Abo.
+Kein Electron. Kein Python-Runtime-Ballast. Kein Cloud-Lock-in. Kein Abo.
 
 ---
 
@@ -33,101 +33,97 @@ Kein Electron. Kein Cloud-Lock-in. Kein Abo.
 | Prinzip            | Bedeutung                    |
 | ------------------ | ---------------------------- |
 | **Minimalistisch** | Eine Sache gut machen        |
-| **Offline-fähig**  | Lokale Modelle als Option    |
-| **Atomar**         | Kleine, fokussierte Releases |
+| **Offline-fähig**  | Lokale Modelle & LAN-Server als vollwertige Option |
+| **Schnell & schlank** | Natives Rust, ~20 MB Idle-Speicherbedarf, 60-FPS-Overlay |
+| **Atomar**         | Kleine, fokussierte Releases mit In-App-Update |
 | **Open Source**    | Transparent, erweiterbar     |
 
 ---
 
-## Roadmap
+## Entwicklungsstand & Ausblick
 
-### Aktueller Fokus: Phase 6 (Polish & Linux)
+### Erreicht (v2.x Rust/Tauri-Architektur)
 
-- [x] **Native Hotkeys (macOS)** ✅
-  - Hotkey-Registrierung via [QuickMacHotKey](https://github.com/glyph/QuickMacHotKey) (Carbon API)
-- [x] **Windows Support** ✅ – MVP Complete
-  - System-Tray, Hotkeys, Settings-GUI, Mica-Effekt
-- [ ] **Linux Support** – Geplant
-- [x] **CLI Modernisierung** (Migration auf `typer`) ✅
+- **Natives Rust-Workspace-Backend:** Vollständige Migration auf Rust (`crates/*` + `apps/desktop`, siehe [ADR-003](adr/003-rust-migration-architecture.md)).
+- **macOS & Windows Desktop-Apps:** Signierte Apple-Silicon-DMGs (stabiles TCC-Zertifikat) und Windows-x64-NSIS-Installer jeweils als **Full** (lokal + Cloud) und **Slim** (Cloud-only), inkl. automatischem In-App-Update mit `SHA256SUMS.txt`-Prüfung.
+- **Lokale Offline-ASR:** `whisper-rs` (Metal/CPU), `sherpa-onnx` (Parakeet Ultra/v3, Canary 1B v2, Cohere Transcribe, Qwen3-ASR) sowie macOS CoreML/ANE (`FluidAudio`) mit Live-Vorschau und automatischem Modell-Download.
+- **Cloud- & Self-Hosted-Provider:** Deepgram (WebSocket-Streaming ~300 ms Latenz + REST), OpenAI, Groq sowie OpenAI-kompatible LAN-Server mit Custom-Vocabulary-`prompt` und automatischem HTTP-503-Retry.
+- **Audiodatei-Transkription (Tray-Popup & CLI):** Reines Rust-Decoding via `symphonia` + `symphonia-opus` (`.opus`, `.ogg`, `.mp3`, `.m4a`, `.mp4`, `.aac`, `.wav`, `.flac`, `.webm`, `.mkv`, `.aiff`, `.caf`) ohne `ffmpeg`, mit automatischem 16-kHz-Mono-WAV-Transcoding für Cloud- und LAN-Provider.
+- **Natives UI & Feedback:** 60-FPS-Overlay (`NSPanel`/`CALayer` auf macOS, Direct2D/DirectWrite auf Windows), Zero-Build-Settings-UI in Tauri v2, Verlauf & *Copy Last Transcript*, kontextabhängiges LLM-Refine (Groq, OpenAI, OpenRouter, Gemini).
 
-### Abgeschlossene Meilensteine (Phases 1-5) ✅
+### Offen / Geplant
 
-- **Foundation:** CLI-Tool, Audio-Aufnahme, Zwischenablage
-- **System-Integration:** Menübar-Feedback, Auto-Paste
-- **Smart Features:** LLM-Refine, Deepgram Streaming (~300ms Latenz), Kontext-Awareness
-- **Native App (macOS):** Menübar-App, Overlay UI, Schallwellen-Visualisierung
-- **App Bundle:** PyInstaller-basierte macOS App (`PulseScribe.app`)
-- **Windows MVP:** System-Tray, PySide6 Settings-GUI, Mica-Effekt, Installer
-- **Quality:** Tests, CI/CD, Modularisierung
+- [ ] **macOS Finder-Integration („Öffnen mit PulseScribe“)** – Audiodateien per Doppelklick oder Kontextmenü direkt im Datei-Popup transkribieren.
+- [ ] **Linux Support** – Wayland/X11-Hotkeys, Tray und Packaging.
 
 ---
 
 ## Architektur
 
 ```
-┌───────────────────────────────────────────────────────────┐
-│                      pulsescribe                          │
-├──────────────┬────────────────────────────────────────────┤
-│ Trigger      │ Hotkey (Global) / CLI                      │
-├──────────────┼────────────────────────────────────────────┤
-│ Audio        │ sounddevice → WAV                          │
-├──────────────┼────────────────────────────────────────────┤
-│ Transkription│ Deepgram Nova-3 / OpenAI API / Whisper     │
-├──────────────┼────────────────────────────────────────────┤
-│ Feedback     │ Overlay (PyObjC) / Menübar (rumps)         │
-├──────────────┼────────────────────────────────────────────┤
-│ Nachbearbeit.│ GPT-4o / Groq / OpenRouter (Refine)        │
-├──────────────┼────────────────────────────────────────────┤
-│ Output       │ Clipboard → Auto-Paste                     │
-└──────────────┴────────────────────────────────────────────┘
+┌─────────────────────────────────────────────────────────────────────────┐
+│                              PulseScribe                                │
+├──────────────┬──────────────────────────────────────────────────────────┤
+│ Trigger      │ Globaler Hotkey (Hold/Toggle), Tray-Datei-Popup, CLI     │
+├──────────────┼──────────────────────────────────────────────────────────┤
+│ Audio        │ cpal + ringbuf (Live) · symphonia + symphonia-opus       │
+├──────────────┼──────────────────────────────────────────────────────────┤
+│ Transkription│ Lokal (whisper-rs, sherpa-onnx, CoreML/ANE)              │
+│              │ Cloud/LAN (Deepgram WS/REST, OpenAI, Groq, OpenAI-Compat)│
+├──────────────┼──────────────────────────────────────────────────────────┤
+│ Feedback     │ Natives 60-FPS-Overlay (CALayer / Direct2D) + Tauri v2   │
+├──────────────┼──────────────────────────────────────────────────────────┤
+│ Nachbearbeit.│ Optionales LLM-Refine (Groq, OpenAI, OpenRouter, Gemini) │
+├──────────────┼──────────────────────────────────────────────────────────┤
+│ Output       │ Auto-Paste, Zwischenablage, Verlauf, CLI stdout          │
+└──────────────┴──────────────────────────────────────────────────────────┘
 ```
 
-### Projektstruktur (Clean Architecture)
-
-Das Projekt ist vollständig modularisiert:
+### Projektstruktur (Cargo-Workspace)
 
 ```
 pulsescribe/
-├── transcribe.py           # CLI Entry Point
-├── pulsescribe_daemon.py   # macOS Daemon (NSApplication)
-├── pulsescribe_windows.py  # Windows Daemon (pystray + PySide6)
-├── config.py               # Zentrale Konfiguration
-├── audio/                  # Audio-Handling (Recording)
-├── cli/                    # CLI-Typdefinitionen (Enums für Mode, Context, Provider)
-├── providers/              # Transkriptions-Provider (Deepgram, OpenAI, Groq, Local)
-├── refine/                 # LLM-Nachbearbeitung & Prompts
-├── ui/                     # Native UI (Menübar, Overlay, Settings, Onboarding)
-├── utils/                  # Utilities (Logging, Hotkey, Preferences, etc.)
-├── whisper_platform/       # OS-Abstraktionsschicht (Clipboard, Sound, Hotkey)
-└── tests/                  # Unit & Integration Tests
+├── Cargo.toml              # Workspace-Definition
+├── crates/
+│   ├── core/               # Konfiguration (.env, preferences), Vokabular, Prompts, Verlauf, Hotkey-Logik
+│   ├── audio/              # Live-Aufnahme (cpal/ringbuf), Multi-Format-Decoding (Symphonia/Opus), DSP
+│   ├── providers/          # Deepgram (WS/REST), OpenAI, Groq, OpenAI-Compatible, LLM-Refine
+│   ├── local-asr/          # Lokale Modelle (whisper-rs, sherpa-onnx, macOS CoreML/Swift-Bridge)
+│   ├── platform/           # Native OS-Adapter (macOS & Windows: Hotkeys, Clipboard, Sound, App-Erkennung)
+│   ├── daemon/             # Deterministische State-Machine, LiveDictationBackend, IPC
+│   ├── overlay/            # Natives 60-FPS-Overlay (macOS NSPanel/CALayer, Windows Direct2D/DirectWrite)
+│   └── cli/                # `pulsescribe` CLI-Binary (Datei- & Mikrofon-Transkription)
+└── apps/
+    └── desktop/            # Tauri-v2-App, Tray-Menü, Datei-Popup, In-App-Updater, Zero-Build-UI
 ```
 
-Für die vollständige Struktur siehe [CLAUDE.md](../CLAUDE.md).
+Architekturentscheidungen und Benchmarks stehen in [docs/adr/003-rust-migration-architecture.md](adr/003-rust-migration-architecture.md).
 
 ### User-Daten
 
-Alle User-spezifischen Daten in `~/.pulsescribe/`:
+Alle nutzerspezifischen Daten liegen unter `~/.pulsescribe/`:
 
 ```
 ~/.pulsescribe/
-├── .env                    # User-Konfiguration (API Keys, etc.)
-├── logs/pulsescribe.log    # Rotierendes Log (max 1MB, 3 Backups)
-├── startup.log             # Emergency-Log für Crash-Debugging
-├── vocabulary.json         # Custom Vocabulary
-└── prompts.toml            # Custom Prompts
+├── .env                    # API-Keys & Umgebungs-Overrides
+├── preferences.json        # Desktop-Einstellungen (Modus, Modell, Hotkeys, Sprache)
+├── vocabulary.json         # Custom Vocabulary (Korrekturen & Prompt-Biasing)
+├── prompts.toml            # Eigene Refine-Prompts
+├── history.jsonl           # Transkript-Verlauf (rotiert bei 10 MB)
+└── logs/pulsescribe.log    # Rotierendes Anwendungslog
 ```
 
 ---
 
-## Erfolgs-Metriken
+## Gemessene Zielwerte
 
-| Metrik        | Ziel                 | Status                         |
-| ------------- | -------------------- | ------------------------------ |
-| Latenz        | < 2s (Hotkey → Text) | ✅ ~300ms (Deepgram Streaming) |
-| Genauigkeit   | > 95% (DE/EN)        | ✅ Erreicht mit Nova-3         |
-| RAM (Idle)    | < 100 MB             | ✅ Kein Daemon im Idle         |
-| Onboarding    | < 1 Minute           | ✅ Schnellstart in README      |
-| Test-Coverage | > 60% (Core)         | ✅ 198 Tests, CI/CD aktiv      |
+| Metrik         | Ziel                 | Aktueller Stand                          |
+| -------------- | -------------------- | ---------------------------------------- |
+| Latenz         | < 2 s (Hotkey → Text) | ~300 ms (Deepgram Streaming), < 100 ms lokal (Parakeet/ANE) |
+| Idle-RAM       | < 50 MB              | ~20 MB `phys_footprint` im Tray-Idle (macOS arm64) |
+| Binary-Größe   | Kompakt              | 15,0 MB Desktop (Slim), 8,5 MB CLI       |
+| Onboarding     | < 1 Minute           | Schnellstart in [README.md](../README.md) |
+| Qualität       | Multi-Plattform-CI   | `cargo fmt`, `clippy -D warnings`, Unit-/Integrations-Tests auf macOS & Windows |
 
 ---
 
@@ -135,8 +131,4 @@ Alle User-spezifischen Daten in `~/.pulsescribe/`:
 
 - [Wispr Flow](https://wisprflow.ai) – UX-Vorbild
 - [Talon Voice](https://talonvoice.com) – Accessibility-fokussiert
-- [OpenAI Whisper](https://github.com/openai/whisper) – Die Engine
-
----
-
-_Stand: Dezember 2025_
+- [OpenAI Whisper](https://github.com/openai/whisper) & [NVIDIA NeMo](https://github.com/NVIDIA/NeMo) – Sprachmodelle
