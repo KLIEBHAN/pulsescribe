@@ -20,7 +20,7 @@ This document describes how PulseScribe handles your audio, transcripts, credent
 
 | Aspect | Behavior |
 |--------|----------|
-| **Local history (Desktop & Daemon)** | Saved locally in `~/.pulsescribe/history.jsonl` (timestamp, transcript text, mode, language, optional app context, and `refined` flag; size-rotated at 10 MiB). View, delete single entries, or clear all under **Settings → History** |
+| **Local history (Desktop & Daemon)** | Saved locally in `~/.pulsescribe/history.jsonl` (Unix mode `0600`; timestamp, transcript text, mode, language, optional app context, and `refined` flag; size-rotated at 10 MiB). View, delete single entries, or clear all under **Settings → History** |
 | **CLI (`pulsescribe`)** | Writes to `stdout` (and optionally clipboard via `--copy`); does **not** write to `history.jsonl` |
 | **Clipboard** | In the desktop app, `PULSESCRIBE_AUTO_PASTE=true` pastes via `⌘V`/`Ctrl+V` and restores **previously readable plain text** from the clipboard afterward; if the clipboard was empty or held only non-text data (such as an image), the transcript remains on the clipboard. Set `PULSESCRIBE_AUTO_PASTE=false` to copy without pasting (headless `pulsescribe-daemon` accepts `--no-clipboard-restore`) |
 | **Logs** | Normal logs record metadata (character counts, durations, status) rather than full transcripts; provider errors redact credentials and response bodies |
@@ -54,11 +54,11 @@ OPENAI_COMPATIBLE_API_KEY=...   # optional; OPENAI_API_KEY is never sent to own 
 
 ### Unix File Permissions & Recommendations
 
-When written by PulseScribe's Settings UI or stores, sensitive files (`~/.pulsescribe/.env`, `vocabulary.json`, `logs/pulsescribe.log`, `diagnostics-*.json`, and daemon IPC files) are created atomically with owner-only permissions (`0600` on Unix).
+When written by PulseScribe's Settings UI or stores, sensitive files (`~/.pulsescribe/.env`, `history.jsonl`, `vocabulary.json`, `logs/pulsescribe.log`, `diagnostics-*.json`, and daemon IPC files) are created atomically or opened with owner-only permissions (`0600` on Unix; pre-existing `history.jsonl` files are tightened on the next write).
 
-1. **Restrict manually created files:** If you create `~/.pulsescribe/.env` manually or want to restrict `~/.pulsescribe/history.jsonl`, set owner-only permissions:
+1. **Restrict manually created `.env` files:** If you create `~/.pulsescribe/.env` manually, set owner-only permissions:
    ```bash
-   chmod 600 ~/.pulsescribe/.env ~/.pulsescribe/history.jsonl
+   chmod 600 ~/.pulsescribe/.env
    ```
 2. **Never commit secrets:** Keep `.env` out of version control (`.gitignore` already excludes it in this repository).
 3. **Least privilege & rotation:** Scope API keys narrowly and rotate them periodically.

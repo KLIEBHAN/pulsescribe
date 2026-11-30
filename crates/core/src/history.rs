@@ -14,7 +14,7 @@ use chrono::Local;
 use serde_json::{Map, Value};
 use thiserror::Error;
 
-use crate::atomic_io::write_text_atomic;
+use crate::atomic_io::write_text_atomic_restricted;
 use crate::paths::{build_file_signature, AppPaths, FileSignature};
 
 /// Default history file rotation threshold (10 MiB, matching `MAX_HISTORY_SIZE_MB = 10`).
@@ -624,10 +624,7 @@ impl HistoryStore {
         ensure_clean_jsonl_tail_locked(&history_file)?;
 
         {
-            let mut file = OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(&history_file)?;
+            let mut file = open_history_for_append(&history_file)?;
             file.write_all(record.as_bytes())?;
         }
 
@@ -667,7 +664,7 @@ impl HistoryStore {
         if !kept.is_empty() && kept.len() < lines.len() {
             let mut content = kept.join("\n");
             content.push('\n');
-            write_text_atomic(history_file, &content)?;
+            write_text_atomic_restricted(history_file, &content)?;
             return Ok(true);
         }
         Ok(false)
@@ -798,7 +795,7 @@ impl HistoryStore {
         if !content.is_empty() {
             content.push('\n');
         }
-        write_text_atomic(&history_file, &content)?;
+        write_text_atomic_restricted(&history_file, &content)?;
         Ok(true)
     }
 
@@ -811,6 +808,29 @@ impl HistoryStore {
             Err(err) => Err(HistoryError::Io(err)),
         }
     }
+}
+
+/// Open `history.jsonl` for appending with owner-only (`0600`) permissions on Unix,
+/// tightening pre-existing files with looser permissions via the open descriptor.
+fn open_history_for_append(path: &Path) -> io::Result<File> {
+    let mut opts = OpenOptions::new();
+    opts.create(true).append(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let file = opts.open(path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if let Ok(meta) = file.metadata() {
+            if meta.permissions().mode() & 0o777 != 0o600 {
+                let _ = file.set_permissions(fs::Permissions::from_mode(0o600));
+            }
+        }
+    }
+    Ok(file)
 }
 
 /// Ensure an existing `history.jsonl` file ends cleanly on a newline boundary before appending.
@@ -1120,6 +1140,68 @@ mod tests {
                 "corrupt JSONL line: {line:?}"
             );
         }
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn history_file_enforces_owner_only_0600_on_create_upgrade_rotate_and_delete() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let mode_of = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+
+        // 1. Fresh creation via save_transcript sets 0600 immediately.
+        let (store, dir) = unique_store("perms-0600", 300);
+        let history_path = store.paths().history_file();
+        store
+            .save_transcript("first transcript", Some("local"), Some("de"), false, None)
+            .unwrap();
+        assert_eq!(mode_of(&history_path), 0o600);
+
+        // 2. Pre-existing file with looser permissions (0644) is tightened to 0600 on append
+        //    without relying on rotation.
+        fs::set_permissions(&history_path, fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(mode_of(&history_path), 0o644);
+        let second = TranscriptEntry::with_timestamp(
+            "2026-11-30T10:00:01.000000",
+            "second transcript",
+            Some("local".to_string()),
+            Some("de".to_string()),
+            false,
+            None,
+        );
+        store.save_entry(&second).unwrap();
+        assert_eq!(store.get_recent_transcripts(10).len(), 2);
+        assert_eq!(mode_of(&history_path), 0o600);
+
+        // 3. Deletion atomic rewrite enforces 0600 even from a 0644 file.
+        fs::set_permissions(&history_path, fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(store.delete_entry(&second.timestamp, &second.text).unwrap());
+        assert_eq!(mode_of(&history_path), 0o600);
+
+        // 4. Rotation atomic rewrite enforces 0600 even from a 0644 oversized file.
+        let oversized = (0..4)
+            .map(|i| {
+                TranscriptEntry::with_timestamp(
+                    format!("2026-11-30T10:00:0{i}.000000"),
+                    format!("rotation payload entry number {i} with extra padding"),
+                    Some("local".to_string()),
+                    None,
+                    false,
+                    None,
+                )
+                .to_json_line()
+                .unwrap()
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+            + "\n";
+        fs::write(&history_path, oversized).unwrap();
+        fs::set_permissions(&history_path, fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(mode_of(&history_path), 0o644);
+        assert!(store.rotate_if_needed().unwrap());
+        assert_eq!(mode_of(&history_path), 0o600);
 
         let _ = fs::remove_dir_all(&dir);
     }

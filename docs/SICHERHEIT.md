@@ -20,7 +20,7 @@ Dieses Dokument beschreibt, wie PulseScribe mit Audio, Transkripten, Zugangsdate
 
 | Aspekt | Verhalten |
 |--------|-----------|
-| **Lokaler Verlauf (Desktop & Daemon)** | Wird lokal in `~/.pulsescribe/history.jsonl` gespeichert (Zeitstempel, Text, Modus, Sprache, optionaler App-Kontext und `refined`-Flag; Rotation bei 10 MiB). Einzelne Einträge oder den gesamten Verlauf kannst du unter **Einstellungen → Verlauf** einsehen und löschen |
+| **Lokaler Verlauf (Desktop & Daemon)** | Wird lokal in `~/.pulsescribe/history.jsonl` gespeichert (Unix-Rechte `0600`; Zeitstempel, Text, Modus, Sprache, optionaler App-Kontext und `refined`-Flag; Rotation bei 10 MiB). Einzelne Einträge oder den gesamten Verlauf kannst du unter **Einstellungen → Verlauf** einsehen und löschen |
 | **CLI (`pulsescribe`)** | Gibt Text auf `stdout` aus (und kopiert optional per `--copy` in die Zwischenablage); schreibt **nicht** in `history.jsonl` |
 | **Zwischenablage** | In der Desktop-App fügt `PULSESCRIBE_AUTO_PASTE=true` per `⌘V`/`Ctrl+V` ein und stellt danach **zuvor lesbaren Klartext** aus der Zwischenablage wieder her; war die Zwischenablage leer oder enthielt nur Nicht-Text-Daten (z. B. ein Bild), verbleibt das Transkript in der Zwischenablage. Mit `PULSESCRIBE_AUTO_PASTE=false` wird nur kopiert (der Headless-Daemon `pulsescribe-daemon` kennt `--no-clipboard-restore`) |
 | **Logs** | Normale Logs protokollieren Metadaten (Zeichenzahl, Dauer, Status) statt vollständiger Transkripte; Provider-Fehler maskieren Zugangsdaten und Antwort-Bodys |
@@ -54,11 +54,11 @@ OPENAI_COMPATIBLE_API_KEY=...   # optional; OPENAI_API_KEY wird nie an eigene Se
 
 ### Unix-Dateiberechtigungen & Empfehlungen
 
-Von der PulseScribe-Oberfläche bzw. den Stores geschriebene sensible Dateien (`~/.pulsescribe/.env`, `vocabulary.json`, `logs/pulsescribe.log`, `diagnostics-*.json` und Daemon-IPC-Dateien) werden atomar mit restriktiven Rechten (`0600` unter Unix) angelegt.
+Von der PulseScribe-Oberfläche bzw. den Stores geschriebene sensible Dateien (`~/.pulsescribe/.env`, `history.jsonl`, `vocabulary.json`, `logs/pulsescribe.log`, `diagnostics-*.json` und Daemon-IPC-Dateien) werden atomar bzw. mit restriktiven Rechten (`0600` unter Unix) angelegt (bestehende `history.jsonl`-Dateien werden beim nächsten Schreibvorgang auf `0600` verengt).
 
-1. **Manuell angelegte Dateien absichern:** Wenn du `~/.pulsescribe/.env` selbst anlegst oder `~/.pulsescribe/history.jsonl` einschränken willst, setze Benutzer-exklusive Rechte:
+1. **Manuell angelegte `.env`-Dateien absichern:** Wenn du `~/.pulsescribe/.env` selbst anlegst, setze Benutzer-exklusive Rechte:
    ```bash
-   chmod 600 ~/.pulsescribe/.env ~/.pulsescribe/history.jsonl
+   chmod 600 ~/.pulsescribe/.env
    ```
 2. **Niemals committen:** `.env` aus der Versionskontrolle heraushalten (in diesem Repository bereits in `.gitignore`).
 3. **Minimale Rechte & Rotation:** API-Keys möglichst eng begrenzen und regelmäßig rotieren.
