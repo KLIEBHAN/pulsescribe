@@ -103,7 +103,7 @@ Launch **PulseScribe** from `/Applications` (macOS), the Start Menu (Windows), o
 
 **Default hotkeys:**
 - **macOS:** Hold `Fn` (Globe key) → speak → release
-- **Windows:** Hold `Ctrl+Win` (or toggle `Ctrl+Alt+R`) → speak → release
+- **Windows:** Hold `Ctrl+Win` → speak → release, or press `Ctrl+Alt+R` → speak → press `Ctrl+Alt+R` again
 
 All settings and Deepgram streaming timeouts hot-reload automatically when saved and are documented in [docs/CONFIGURATION.md](docs/CONFIGURATION.md).
 

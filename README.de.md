@@ -103,7 +103,7 @@ Das Mikrofon wählst du unter **Einstellungen → Allgemein → Mikrofon** und �
 
 **Standard-Hotkeys:**
 - **macOS:** `Fn` (Globe-Taste) halten → sprechen → loslassen
-- **Windows:** `Ctrl+Win` halten (oder `Ctrl+Alt+R` umschalten) → sprechen → loslassen
+- **Windows:** `Ctrl+Win` halten → sprechen → loslassen, oder `Ctrl+Alt+R` drücken → sprechen → erneut `Ctrl+Alt+R` drücken
 
 Alle Einstellungen und Deepgram-Streaming-Timeouts werden beim Speichern per Hot-Reload übernommen und sind in [docs/KONFIGURATION.md](docs/KONFIGURATION.md) dokumentiert.
 
