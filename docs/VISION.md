@@ -101,7 +101,7 @@ Architekturentscheidungen und Benchmarks stehen in [docs/adr/003-rust-migration-
 
 ### User-Daten
 
-Alle nutzerspezifischen Daten liegen unter `~/.pulsescribe/`:
+Nutzerspezifische Daten liegen unter `~/.pulsescribe/` (zusätzlich lädt die CLI optional eine projektlokale `./.env` mit niedrigerer Priorität als Prozess-Umgebung und `~/.pulsescribe/.env`):
 
 ```
 ~/.pulsescribe/
@@ -119,7 +119,7 @@ Alle nutzerspezifischen Daten liegen unter `~/.pulsescribe/`:
 
 | Metrik         | Ziel                 | Aktueller Stand                          |
 | -------------- | -------------------- | ---------------------------------------- |
-| Latenz         | < 2 s (Hotkey → Text) | ~300 ms (Deepgram Streaming), < 100 ms lokal (Parakeet/ANE) |
+| Latenz         | < 2 s (Aufnahmeende → Text) | ~300 ms (Deepgram Streaming), < 100 ms Modell-Inferenz lokal (Parakeet/ANE) |
 | Idle-RAM       | < 50 MB              | ~20 MB `phys_footprint` im Tray-Idle (macOS arm64) |
 | Binary-Größe   | Kompakt              | 15,0 MB Desktop (Slim), 8,5 MB CLI       |
 | Onboarding     | < 1 Minute           | Schnellstart in [README.md](../README.md) |
