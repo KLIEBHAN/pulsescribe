@@ -13,7 +13,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use pulsescribe_core::atomic_io::write_text_atomic_restricted;
 use pulsescribe_core::paths::{
-    build_file_signature, file_signature_from_metadata, AppPaths, FileSignature,
+    build_file_signature, ensure_private_dir, file_signature_from_metadata, AppPaths, FileSignature,
 };
 use serde::{Deserialize, Deserializer, Serialize};
 use thiserror::Error;
@@ -381,6 +381,9 @@ fn is_transient_ipc_write_error(err: &io::Error) -> bool {
 /// briefly on transient permission/sharing violations (e.g., Windows `MoveFileExW` racing
 /// against Python `Path.read_text`).
 fn write_ipc_json_atomic(path: &Path, encoded: &str) -> Result<(), IpcError> {
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        ensure_private_dir(parent)?;
+    }
     for attempt in 0..IPC_WRITE_RETRY_ATTEMPTS {
         match write_text_atomic_restricted(path, encoded) {
             Ok(()) => return Ok(()),

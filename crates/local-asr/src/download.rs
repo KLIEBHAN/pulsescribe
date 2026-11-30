@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use futures_util::StreamExt;
+use pulsescribe_core::paths::ensure_private_dir;
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncWriteExt, BufWriter};
@@ -170,6 +171,14 @@ impl ModelDownloader {
         }
 
         on_own_transfer_start();
+
+        if let Some(config_dir) = cache.config_dir().map(Path::to_path_buf) {
+            tokio::task::spawn_blocking(move || ensure_private_dir(&config_dir))
+                .await
+                .map_err(|err| {
+                    LocalAsrError::Download(format!("config dir task failed: {err}"))
+                })??;
+        }
 
         let target_dir = cache.model_dir(spec);
         ensure_safe_managed_dir(&target_dir).await?;

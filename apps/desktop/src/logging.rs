@@ -8,7 +8,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use pulsescribe_core::paths::AppPaths;
+use pulsescribe_core::paths::{ensure_private_dir, AppPaths};
 use tracing_subscriber::fmt::writer::MakeWriterExt;
 use tracing_subscriber::fmt::MakeWriter;
 use tracing_subscriber::EnvFilter;
@@ -27,12 +27,7 @@ struct RotatingFileInner {
 impl RotatingFileInner {
     fn open(path: PathBuf, max_bytes: u64) -> io::Result<Self> {
         if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)?;
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                let _ = fs::set_permissions(parent, fs::Permissions::from_mode(0o700));
-            }
+            ensure_private_dir(parent)?;
         }
         let file = open_log_file(&path, false)?;
         let bytes_written = file.metadata().map(|m| m.len()).unwrap_or(0);
@@ -163,8 +158,11 @@ impl<'a> MakeWriter<'a> for RotatingLogWriter {
 /// (with 5 MiB rotation) and `stderr`. Falls back to `stderr`-only if the log file cannot open.
 pub fn init_desktop_logging(config_dir: &Path) {
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
-    let log_path = AppPaths::new(config_dir).log_file();
-    match RotatingLogWriter::open(log_path, MAX_LOG_FILE_BYTES) {
+    let paths = AppPaths::new(config_dir);
+    let open_result = paths
+        .ensure_logs_dir()
+        .and_then(|()| RotatingLogWriter::open(paths.log_file(), MAX_LOG_FILE_BYTES));
+    match open_result {
         Ok(file_writer) => {
             let _ = tracing_subscriber::fmt()
                 .with_env_filter(filter)

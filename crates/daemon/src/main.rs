@@ -97,6 +97,9 @@ async fn run_daemon(
     restore_clipboard: bool,
     exit_on_stdin_eof: bool,
 ) -> Result<(), String> {
+    AppPaths::new(&config_dir)
+        .ensure_config_dir()
+        .map_err(|err| format!("Konfigurationsverzeichnis konnte nicht gesichert werden: {err}"))?;
     let store = Arc::new(PreferencesStore::new(&config_dir));
     let config = DaemonConfig::from_store_startup(&store);
     let platform = DaemonPlatform::native(restore_clipboard);

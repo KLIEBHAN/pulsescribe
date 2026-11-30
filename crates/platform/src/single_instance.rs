@@ -139,8 +139,7 @@ mod imp {
 
     impl SingleInstanceGuard {
         pub fn acquire(config_dir: &Path) -> Result<SingleInstanceOutcome, PlatformError> {
-            fs::create_dir_all(config_dir)?;
-            let _ = fs::set_permissions(config_dir, fs::Permissions::from_mode(0o700));
+            pulsescribe_core::paths::ensure_private_dir(config_dir)?;
 
             let socket_path = resolve_socket_path(config_dir);
             if let Some(parent) = socket_path.parent() {
