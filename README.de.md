@@ -14,13 +14,13 @@ Hotkey drücken, sprechen, loslassen – Text erscheint. Das war's.
 
 ## Features
 
-- **Echtzeit-Streaming** – ~300ms Latenz mit Deepgram
-- **Live-Text offline** – lokales Whisper mit dem MLX-Backend und dem Modell turbo (die Standards auf Apple Silicon) zeigt deine Worte im Overlay, während du sprichst; ein optionales Streaming-Modell zeigt sie Wort für Wort mit jedem lokalen Modell
-- **Mehrere Provider** – Deepgram, OpenAI, Groq oder lokales Whisper
-- **LLM-Nachbearbeitung** – Transkriptionen bereinigen mit GPT/Llama
-- **Kontext-Awareness** – Passt Stil an aktive App an (E-Mail, Chat, Code)
-- **Visuelles Feedback** – Animiertes Overlay zeigt den Aufnahmestatus und meldet Fehler beim Einfügen oder Kopieren
-- **Letztes Diktat retten** – **Copy Last Transcript** im Menüleisten- oder Tray-Menü kopiert das letzte Diktat der laufenden Sitzung, auch wenn das automatische Einfügen scheitert. Frühere Sitzungen sind weiterhin unter Settings → History → Transcripts verfügbar.
+- **Echtzeit-Streaming** – ~300 ms Latenz mit Deepgram-Live-WebSockets
+- **Live-Text offline** – native Rust-Offline-ASR auf macOS und Windows (Apple Neural Engine CoreML für Parakeet, Metal/CPU `whisper-rs` und `sherpa-onnx`) zeigt Live-Text im Overlay mit dem aktiven Modell ohne Zusatz-RAM oder über ein optionales Nemotron-Streaming-Modell mit jedem lokalen Modell
+- **Mehrere Provider** – Deepgram, OpenAI, Groq, eigene OpenAI-kompatible Server (`openai_compatible`) oder vollständig lokale Offline-Modelle
+- **LLM-Nachbearbeitung** – Transkriptionen bereinigen mit Groq, OpenAI, OpenRouter oder Gemini
+- **Kontext-Awareness** – Passt den Schreibstil an die aktive App an (E-Mail, Chat, Code)
+- **Visuelles Feedback** – Natives GPU-gerendertes Overlay zeigt Status, Pegel, Live-Text sowie Fehler beim Einfügen oder Kopieren
+- **Audiodateien & Verlauf** – Bestehende Audiodateien direkt im Tray-Menü (**Audiodatei transkribieren…**) oder per CLI transkribieren, das letzte Diktat über **Letztes Transkript kopieren** sichern und frühere Diktate unter **Einstellungen → Verlauf** durchsuchen
 
 ## Inhaltsverzeichnis
 
@@ -43,17 +43,16 @@ Download von [Releases](https://github.com/KLIEBHAN/pulsescribe/releases):
 - **macOS (Apple Silicon):** `PulseScribe-{version}-macOS-arm64-Full.dmg` (lokal + Cloud) oder `PulseScribe-{version}-macOS-arm64-Slim.dmg` (nur Cloud)
 - **Windows (x64):** `PulseScribe-{version}-Windows-x64-Full-Setup.exe` (lokal + Cloud) oder `PulseScribe-{version}-Windows-x64-Slim-Setup.exe` (nur Cloud)
 
-Über **Nach Updates suchen…** im Menüleisten-/Tray-Menü oder **Diagnose → Nach Updates suchen**
-prüft PulseScribe auf neue GitHub-Releases und öffnet die verifizierte Download-Seite. Details: [Updates und Releases](docs/UPDATES.md).
+Installierte Versionen prüfen GitHub Releases automatisch im Hintergrund und unterstützen SHA-256-geprüfte In-App-Updates über **Nach Updates suchen…** im Menüleisten-/Tray-Menü oder **Einstellungen → Diagnose → Nach Updates suchen**. Details: [Updates und Releases](docs/UPDATES.md).
 
 **Benötigte Berechtigungen (macOS):**
 - **Mikrofon** – Systemeinstellungen → Datenschutz & Sicherheit → Mikrofon
-- **Bedienungshilfen** – Für Auto-Paste (Cmd+V Simulation)
-- **Eingabemonitoring** – Für Hold-to-Record Hotkeys
+- **Bedienungshilfen** – Für Auto-Paste (`⌘V`-Simulation)
+- **Eingabemonitoring** – Für Hold-to-Record-Hotkeys
 
 ### Aus dem Quellcode bauen (Rust)
 
-Benötigt Rust ≥ 1.88 (`cmake` nur für `--features all-local`):
+Benötigt Rust ≥ 1.88 (`cmake` für `--features all-local`, sowie Xcode / Swift 6 auf macOS 14+ für `local-coreml`):
 
 ```bash
 git clone https://github.com/KLIEBHAN/pulsescribe.git && cd pulsescribe
@@ -61,31 +60,31 @@ git clone https://github.com/KLIEBHAN/pulsescribe.git && cd pulsescribe
 # Nur Cloud-Anbieter (Slim)
 cargo run --release -p pulsescribe-desktop
 
-# Vollversion mit lokaler Offline-ASR (whisper-rs + sherpa-onnx)
+# Vollversion mit lokaler Offline-ASR (FluidAudio CoreML/ANE auf macOS arm64 + whisper-rs + sherpa-onnx)
 cargo run --release -p pulsescribe-desktop --features all-local
 ```
 
-**Autostart:** Direkt unter **Einstellungen → Allgemein → Beim Anmelden starten** aktivieren. Siehe [macOS Build](docs/BUILDING_MACOS.md) und [Windows Build](docs/BUILDING_WINDOWS.md).
+**Autostart:** Direkt unter **Einstellungen → Allgemein → Bei Anmeldung starten** aktivieren. Siehe [macOS Build](docs/BUILDING_MACOS.md) und [Windows Build](docs/BUILDING_WINDOWS.md).
 
 ---
 
 ## Schnellstart
 
-### 1. API-Key besorgen
+### 1. API-Key besorgen *(für den lokalen Modus nicht nötig)*
 
 | Provider | Gratis-Kontingent | Key holen |
 |----------|-------------------|-----------|
-| **Deepgram** (empfohlen) | 200$ Guthaben | [console.deepgram.com](https://console.deepgram.com) |
+| **Deepgram** (empfohlen) | 200 $ Guthaben | [console.deepgram.com](https://console.deepgram.com) |
 | **Groq** | Kostenlos | [console.groq.com](https://console.groq.com) |
 | **OpenAI** | Pay-as-you-go | [platform.openai.com](https://platform.openai.com/api-keys) |
 
 ### 2. Konfigurieren
 
-```bash
-# Beispiel-Config kopieren
-cp .env.example ~/.pulsescribe/.env
+Direkt in der Desktop-App unter **Einstellungen → Allgemein** konfigurieren oder `.env.example` kopieren:
 
-# Mit deinem API-Key bearbeiten
+```bash
+mkdir -p ~/.pulsescribe
+cp .env.example ~/.pulsescribe/.env
 nano ~/.pulsescribe/.env
 ```
 
@@ -96,10 +95,7 @@ DEEPGRAM_API_KEY=dein_key_hier
 PULSESCRIBE_MODE=deepgram
 ```
 
-Das Mikrofon wählst du unter **Settings → Transcription → Microphone** und übernimmst
-es mit **Save & Apply** ab der nächsten Aufnahme. **System default** folgt dem
-Standardgerät des Betriebssystems. **Refresh** lädt die Geräteliste neu. Fehlt ein
-gespeichertes Mikrofon, wird vorübergehend automatisch ein Eingabegerät gewählt.
+Das Mikrofon wählst du unter **Einstellungen → Allgemein → Mikrofon** und übernimmst es mit **Änderungen speichern** ab der nächsten Aufnahme. **Systemstandard** folgt dem Standardgerät des Betriebssystems, **Aktualisieren** lädt die Geräteliste neu. Ist ein gespeichertes Mikrofon nicht verfügbar, weicht PulseScribe automatisch auf ein verfügbares Eingabegerät aus.
 
 ### 3. Starten & Nutzen
 
@@ -107,25 +103,9 @@ gespeichertes Mikrofon, wird vorübergehend automatisch ein Eingabegerät gewäh
 
 **Standard-Hotkeys:**
 - **macOS:** `Fn` (Globe-Taste) halten → sprechen → loslassen
-- **Windows:** `Ctrl+Win` halten → sprechen → loslassen
+- **Windows:** `Ctrl+Win` halten → sprechen → loslassen, oder `Ctrl+Alt+R` drücken → sprechen → erneut `Ctrl+Alt+R` drücken
 
-### Windows-Performance
-
-Unter Windows nutzt PulseScribe standardmäßig das **`snappy`-Latenz-Preset**
-(kurze Aufnahme-/Finalize-Puffer für schnelle Übergänge). Wortenden schützt
-der **adaptive Stop-Nachlauf** automatisch: Wer den Hotkey mitten im Wort
-loslässt, bekommt einen längeren konservativen Aufnahme-Nachlauf – nach einer
-Sprechpause endet die Aufnahme dagegen fast sofort.
-
-Falls auf deinem Mikrofon trotzdem letzte Wörter abgeschnitten werden,
-wechsle in der `.env` auf konservative Puffer:
-
-```bash
-PULSESCRIBE_WINDOWS_LATENCY_PRESET=safe
-```
-
-Alle Tuning-Optionen sind in
-[docs/KONFIGURATION.md](docs/KONFIGURATION.md) dokumentiert.
+Alle Einstellungen und Deepgram-Streaming-Timeouts werden beim Speichern per Hot-Reload übernommen und sind in [docs/KONFIGURATION.md](docs/KONFIGURATION.md) dokumentiert.
 
 ---
 
@@ -142,11 +122,11 @@ Beide Modi können gleichzeitig aktiv sein.
 
 ### Konfiguration
 
-In `~/.pulsescribe/.env`:
+In `~/.pulsescribe/.env` (oder **Einstellungen → Allgemein**):
 
 ```bash
 # Hold-to-Record (Push-to-Talk)
-PULSESCRIBE_HOLD_HOTKEY=fn          # macOS: Fn/Globe-Taste
+PULSESCRIBE_HOLD_HOTKEY=fn          # macOS Standard (Fn/Globe-Taste)
 PULSESCRIBE_HOLD_HOTKEY=ctrl+win    # Windows Standard
 
 # Toggle (Drücken-Start, Drücken-Stop)
@@ -159,8 +139,8 @@ PULSESCRIBE_TOGGLE_HOTKEY=ctrl+alt+r # Windows Standard
 | Format | Beispiele |
 |--------|-----------|
 | Funktionstasten | `f1`, `f12`, `f19` |
-| Einzeltasten | `fn`, `capslock`, `space` |
-| Kombinationen | `cmd+shift+r`, `ctrl+alt+space` |
+| Einzeltasten | `fn`, `capslock`, `space`, `tab`, `esc` |
+| Kombinationen | `cmd+shift+r`, `ctrl+alt+space`, `ctrl+win` |
 
 ### Visuelles Feedback
 
@@ -173,7 +153,7 @@ Das Overlay ist monochrom; Farbe markiert nur Ergebnisse.
 | Preparing / Transcribing / Refining | Linie mit wanderndem Lichtschimmer, Statustext | Modell lädt, Text wird verarbeitet, LLM-Nachbearbeitung |
 | Done | Grünes Badge „Pasted“ | Text eingefügt |
 | No speech | Gelbes Badge „No speech“ | Nichts eingefügt |
-| Paste/Copy fehlgeschlagen | Gelbes Badge „Not pasted“, × | Transkript kopiert bzw. über „Copy Last Transcript“ verfügbar |
+| Paste/Copy fehlgeschlagen | Gelbes Badge „Not pasted“, × | Transkript kopiert bzw. über „Letztes Transkript kopieren“ verfügbar |
 | Error | Rotes Badge „Error“, × | Fehler aufgetreten |
 
 Fehler und fehlgeschlagenes Einfügen/Kopieren bleiben sichtbar, bis du auf das Overlay klickst oder die nächste Aufnahme startest; sonst gehen Klicks durch das Overlay hindurch.
@@ -184,10 +164,11 @@ Fehler und fehlgeschlagenes Einfügen/Kopieren bleiben sichtbar, bis du auf das 
 
 | Provider | Latenz | Methode | Geeignet für |
 |----------|--------|---------|--------------|
-| **Deepgram** | ~300ms | WebSocket | Täglicher Gebrauch (empfohlen) |
-| **Groq** | ~1s | REST | Gratis-Tier, schnell |
-| **OpenAI** | ~2-3s | REST | Höchste Qualität |
-| **Lokal** | variiert | Whisper | Offline, Datenschutz |
+| **Deepgram** | ~300 ms | WebSocket | Täglicher Cloud-Einsatz (Standard) |
+| **Groq** | ~1 s | REST | Gratis-Tier, schnell |
+| **OpenAI** | ~2–3 s | REST | Hohe Genauigkeit, SRT/VTT (`whisper-1`) |
+| **Lokal** | ~28–81 ms (ANE) / variiert | CoreML/ANE, `whisper-rs`, `sherpa-onnx` | Offline, Datenschutz |
+| **Eigener Server** (`openai_compatible`) | LAN-abhängig | REST | Selbst gehosteter Whisper-/Parakeet-Server |
 
 ```bash
 # In ~/.pulsescribe/.env
@@ -196,30 +177,30 @@ PULSESCRIBE_MODE=deepgram  # oder: openai, groq, local, openai_compatible (eigen
 
 ### Lokaler Modus (Offline)
 
-Den **Full**-Installer installieren (enthält lokale `whisper-rs`-Metal/CPU- und `sherpa-onnx`-Backends) oder mit `--features all-local` bauen, dann unter **Einstellungen → Allgemein** den Anbieter **Lokal** wählen (oder Modelle unter **Einstellungen → Lokale Modelle** laden). Fehlende lokale Modelle werden beim ersten Einsatz auch automatisch heruntergeladen.
+Den **Full**-Installer installieren (enthält FluidAudio CoreML/ANE auf Apple-Silicon-macOS, `whisper-rs` Metal/CPU und `sherpa-onnx` CPU) oder mit `--features all-local` bauen, dann unter **Einstellungen → Allgemein** **Lokale Offline-Erkennung** wählen (oder Modelle unter **Einstellungen → Lokale Modelle** verwalten). Fehlende kuratierte Offline-Modelle werden beim Start oder ersten Diktat automatisch heruntergeladen.
 
 ```bash
 # In ~/.pulsescribe/.env
 PULSESCRIBE_MODE=local
-PULSESCRIBE_LOCAL_MODEL=turbo
+PULSESCRIBE_LOCAL_MODEL=parakeet-ultra   # Standard: large-v3-turbo
 ```
 
-Siehe [Lokale Backends](docs/LOKALE_BACKENDS.md) für alle Optionen.
+Siehe [Lokale Backends](docs/LOKALE_BACKENDS.md) für alle Modelle, Engines und Live-Vorschau-Optionen.
 
 ---
 
 ## LLM-Nachbearbeitung
 
-Aktiviere Refine um Transkriptionen zu bereinigen:
+Aktiviere Refine, um Transkriptionen zu bereinigen:
 
 - Entfernt Füllwörter (ähm, also, quasi)
 - Korrigiert Grammatik und Zeichensetzung
-- Interpretiert Sprach-Commands ("neuer Absatz" → ¶)
+- Interpretiert Sprach-Commands („neuer Absatz“ → ¶)
 
 ```bash
 # In ~/.pulsescribe/.env
 PULSESCRIBE_REFINE=true
-PULSESCRIBE_REFINE_PROVIDER=groq  # Gratis-Tier
+PULSESCRIBE_REFINE_PROVIDER=groq  # Standard (Gratis-Tier)
 ```
 
 ### Kontext-Awareness
@@ -228,19 +209,19 @@ PulseScribe erkennt die aktive App und passt den Schreibstil an:
 
 | Kontext | Apps | Stil |
 |---------|------|------|
-| `email` | Mail, Outlook | Formell, vollständige Sätze |
-| `chat` | Slack, Discord | Locker, kurz |
-| `code` | VS Code, Terminal | Technisch, Begriffe beibehalten |
+| `email` | Mail, Outlook, Spark, Thunderbird | Formell, vollständige Sätze |
+| `chat` | Slack, Discord, Nachrichten, Telegram, WhatsApp, Signal | Locker, kurz |
+| `code` | VS Code, Cursor, Zed, Xcode, Terminal, Ghostty | Technisch, Begriffe beibehalten |
 
 ### Sprach-Commands
 
-Mit aktiviertem Refine funktionieren diese gesprochenen Befehle:
+Mit aktiviertem Refine funktionieren gesprochene deutsche und englische Befehle automatisch:
 
 | Sprechen | Ergebnis |
 |----------|----------|
-| "neuer Absatz" | ¶ |
-| "Komma" | `,` |
-| "Fragezeichen" | `?` |
+| „neuer Absatz“ / „new paragraph“ | ¶ |
+| „Komma“ / „comma“ | `,` |
+| „Fragezeichen“ / „question mark“ | `?` |
 
 Siehe [Konfigurations-Referenz](docs/KONFIGURATION.md) für alle Refine-Optionen.
 
@@ -250,11 +231,10 @@ Siehe [Konfigurations-Referenz](docs/KONFIGURATION.md) für alle Refine-Optionen
 
 | Bereich | Einschränkung |
 |---------|---------------|
-| **Plattformen** | Linux noch nicht unterstützt |
-| **LLM Refine** | Erfordert Netzwerk (kein lokales LLM) |
-| **Custom Vocabulary** | Nicht von OpenAI API unterstützt |
-| **Windows GPU** | Erfordert manuelle cuDNN-Installation |
-| **Unsignierte Builds** | macOS: Bedienungshilfen nach jedem Rebuild neu autorisieren |
+| **Plattformen** | Desktop-Installer gibt es für macOS (Apple Silicon) und Windows (x64); Linux-Desktop noch nicht unterstützt |
+| **LLM-Refine** | Erfordert einen Cloud-LLM-Anbieter (Groq, OpenAI, OpenRouter oder Gemini – kein lokales LLM) |
+| **Windows lokale ASR** | Läuft ausschließlich auf der CPU (keine CUDA-/GPU-Beschleunigung einkompiliert) |
+| **Unsignierte Quellcode-Builds** | macOS: Bedienungshilfen nach jedem lokalen Ad-hoc-Rebuild neu autorisieren |
 
 ---
 
@@ -325,17 +305,14 @@ Aus einem Quellcode-Checkout per `cargo run --release -p pulsescribe-cli -- <arg
 
 ### Zwischenablage-Verhalten
 
-Standardmäßig bleibt der transkribierte Text in der Zwischenablage nach dem Paste. Um die vorherige Zwischenablage wiederherzustellen:
-
-```bash
-# In ~/.pulsescribe/.env
-PULSESCRIBE_CLIPBOARD_RESTORE=true
-```
+- Standardmäßig fügt die Desktop-App das Transkript automatisch ein (`PULSESCRIBE_AUTO_PASTE=true`) und **stellt den vorherigen Inhalt der Zwischenablage anschließend wieder her**.
+- Um Transkripte nur in die Zwischenablage zu kopieren, deaktiviere **Transkript automatisch einfügen** unter **Einstellungen → Allgemein** (oder setze `PULSESCRIBE_AUTO_PASTE=false`).
+- Beim Headless-Daemon (`pulsescribe-daemon`) lässt `--no-clipboard-restore` das Transkript nach dem Einfügen in der Zwischenablage stehen.
 
 ### Log-Dateien
 
 ```bash
-# Rotierendes Desktop-/Daemon-Log
+# Rotierendes Desktop-/Daemon-Log (max. 5 MiB -> pulsescribe.log.1)
 ~/.pulsescribe/logs/pulsescribe.log
 ```
 
@@ -344,8 +321,9 @@ PULSESCRIBE_CLIPBOARD_RESTORE=true
 | Problem | Lösung |
 |---------|--------|
 | Lokales Modell fehlt | Unter Einstellungen → Lokale Modelle herunterladen (oder beim ersten Diktat automatisch laden lassen) |
-| Transkription langsam | `deepgram` oder `groq` Modus nutzen, oder kleineres lokales Modell |
-| Deepgram schneidet letztes Wort ab | Auf neueste Version updaten; Streaming leert Audio-Queue korrekt |
+| Slim-Build startet keinen lokalen Modus | **Full**-Release installieren oder mit `--features all-local` neu bauen |
+| Transkription langsam | `deepgram`, `groq`, `parakeet-ultra` oder ein kleineres lokales Modell (`large-v3-turbo-q5_0`) nutzen |
+| Deepgram schneidet letztes Wort ab | `PULSESCRIBE_DEEPGRAM_TAIL_PADDING_SECONDS` oder `PULSESCRIBE_DEEPGRAM_EMPTY_FINALIZE_GRACE_SECONDS` erhöhen |
 
 ---
 
