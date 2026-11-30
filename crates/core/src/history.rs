@@ -811,7 +811,8 @@ impl HistoryStore {
 }
 
 /// Open `history.jsonl` for appending with owner-only (`0600`) permissions on Unix,
-/// tightening pre-existing files with looser permissions via the open descriptor.
+/// tightening pre-existing files with looser permissions via the open descriptor
+/// before any transcript record is written.
 fn open_history_for_append(path: &Path) -> io::Result<File> {
     let mut opts = OpenOptions::new();
     opts.create(true).append(true);
@@ -824,10 +825,9 @@ fn open_history_for_append(path: &Path) -> io::Result<File> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        if let Ok(meta) = file.metadata() {
-            if meta.permissions().mode() & 0o777 != 0o600 {
-                let _ = file.set_permissions(fs::Permissions::from_mode(0o600));
-            }
+        let meta = file.metadata()?;
+        if meta.permissions().mode() & 0o777 != 0o600 {
+            file.set_permissions(fs::Permissions::from_mode(0o600))?;
         }
     }
     Ok(file)
