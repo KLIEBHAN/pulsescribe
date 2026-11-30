@@ -7,6 +7,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.5.3] - 2026-11-30
+
+### Security
+
+- **Owner-only Unix permissions for `~/.pulsescribe/`, `history.jsonl`, `prompts.toml`, and `preferences.json`** –
+  Added shared `ensure_private_dir` / `AppPaths::ensure_config_dir` / `ensure_logs_dir` helpers
+  creating private directories directly with mode `0700` (avoiding `0755 → 0700` race windows),
+  tightening pre-existing group/other/special bits while preserving narrower owner modes (`0500`),
+  and failing closed on permission errors across all core stores, `SingleInstanceGuard`,
+  `pulsescribe-daemon`, IPC, model downloads, desktop logging, diagnostics export, and folder
+  launch (#270). Enforced owner-only `0600` permissions across all write paths for `history.jsonl`
+  (creation, append with fail-closed descriptor tightening, rotation, and deletion) (#269) as well
+  as `prompts.toml` and `preferences.json` (#270).
+
+### Changed
+
+- **Shared cloud audio format policy & CLI WAV transcoding** – Extracted
+  `cloud_mode_accepts_extension_directly` in `pulsescribe-providers` and wired it into
+  `pulsescribe-cli` so CLI file transcription transparently decodes unsupported containers
+  (`.opus`, `.caf`, `.aiff`, `.mkv`, and `.m4a`/`.mp4`/`.webm`/`.ogg` for `openai_compatible`)
+  locally to 16 kHz mono WAV before upload without `ffmpeg` (#259).
+- **Documentation & CI alignment** – Updated `README.md`, `README.de.md`, `CONFIGURATION.md`,
+  `KONFIGURATION.md`, `.env.example`, `CLI_REFERENCE.md`, `LOCAL_BACKENDS.md`,
+  `LOKALE_BACKENDS.md`, `BUILDING_WINDOWS.md`, `NETWORK.md`, `SECURITY.md`, `SICHERHEIT.md`,
+  `CONTRIBUTING.md`, and `VISION.md` to match the Rust/Tauri workspace and Swift FluidAudio bridge
+  (#260–#268), upgraded GitHub Actions workflows to Node 24 majors (#260), and drained mock HTTP
+  requests in tests to prevent Windows RST flakes (#258).
+
 ## [2.5.2] - 2026-11-29
 
 ### Fixed
