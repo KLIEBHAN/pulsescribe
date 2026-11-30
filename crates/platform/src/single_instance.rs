@@ -34,7 +34,9 @@ mod imp {
     use std::ffi::OsString;
     use std::fs::{self, OpenOptions};
     use std::io::{self, Read, Write};
-    use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt};
+    use std::os::unix::fs::{
+        DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt,
+    };
     use std::os::unix::net::{UnixListener, UnixStream};
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -52,15 +54,82 @@ mod imp {
     const OPEN_CMD: &[u8] = b"open\n";
     const WAKE_CMD: &[u8] = b"quit\n";
 
-    fn resolve_socket_path(config_dir: &Path) -> PathBuf {
+    #[allow(unsafe_code)]
+    fn current_euid() -> u32 {
+        extern "C" {
+            fn geteuid() -> u32;
+        }
+        // SAFETY: POSIX `geteuid(2)` is thread-safe, takes no arguments, and cannot fail.
+        unsafe { geteuid() }
+    }
+
+    pub(crate) fn resolve_socket_path(config_dir: &Path) -> PathBuf {
         let direct = config_dir.join("pulsescribe.sock");
         if direct.as_os_str().len() <= MAX_UNIX_SOCKET_PATH_BYTES {
             return direct;
         }
         let hash = hash_config_dir(config_dir);
+        let uid = current_euid();
         std::env::temp_dir()
-            .join(format!("ps-{hash:016x}"))
+            .join(format!("ps-{uid}-{hash:016x}"))
             .join("s.sock")
+    }
+
+    /// Create or verify a private `0700` fallback directory under `$TMPDIR` without ever
+    /// following symlinks or accepting directories owned by another local user.
+    fn ensure_private_fallback_dir(path: &Path) -> io::Result<()> {
+        if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+            fs::create_dir_all(parent)?;
+        }
+
+        let expected_uid = current_euid();
+        let mut builder = fs::DirBuilder::new();
+        builder.mode(0o700);
+        match builder.create(path) {
+            Ok(()) => Ok(()),
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
+                let meta = fs::symlink_metadata(path)?;
+                if meta.file_type().is_symlink() || !meta.is_dir() {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        format!(
+                            "refusing to use symlink or non-directory as fallback socket dir: {}",
+                            path.display()
+                        ),
+                    ));
+                }
+                if meta.uid() != expected_uid {
+                    return Err(io::Error::new(
+                        io::ErrorKind::PermissionDenied,
+                        format!(
+                            "fallback socket directory is not owned by current user: {}",
+                            path.display()
+                        ),
+                    ));
+                }
+                let mode = meta.permissions().mode();
+                if mode & 0o7077 != 0 {
+                    fs::set_permissions(path, fs::Permissions::from_mode(mode & 0o700))?;
+                    let after = fs::symlink_metadata(path)?;
+                    if after.file_type().is_symlink()
+                        || !after.is_dir()
+                        || after.uid() != expected_uid
+                        || after.ino() != meta.ino()
+                        || after.permissions().mode() & 0o7077 != 0
+                    {
+                        return Err(io::Error::new(
+                            io::ErrorKind::PermissionDenied,
+                            format!(
+                                "fallback socket directory changed during permission tightening: {}",
+                                path.display()
+                            ),
+                        ));
+                    }
+                }
+                Ok(())
+            }
+            Err(err) => Err(err),
+        }
     }
 
     fn cleanup_lock_path(socket_path: &Path) -> PathBuf {
@@ -146,7 +215,7 @@ mod imp {
             let socket_path = resolve_socket_path(config_dir);
             if let Some(parent) = socket_path.parent() {
                 if parent != config_dir {
-                    pulsescribe_core::paths::ensure_private_dir(parent)?;
+                    ensure_private_fallback_dir(parent)?;
                 }
             }
 
@@ -610,6 +679,49 @@ mod tests {
         drop(guard);
         assert!(!socket_path.exists());
         let _ = fs::remove_dir_all(&fallback_dir);
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn long_config_dir_fallback_rejects_symlink_without_modifying_target() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+
+        let mode_of =
+            |path: &std::path::Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+
+        let base = temp_config_dir("long-symlink");
+        let long_dir = base
+            .join("cccccccccccccccccccccccccccccccccccccccc")
+            .join("dddddddddddddddddddddddddddddddddddddddd")
+            .join("cfg");
+        fs::create_dir_all(&long_dir).unwrap();
+
+        let victim_dir = base.join("victim");
+        fs::create_dir_all(&victim_dir).unwrap();
+        fs::set_permissions(&victim_dir, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let fallback_socket = imp::resolve_socket_path(&long_dir);
+        let fallback_dir = fallback_socket.parent().unwrap().to_path_buf();
+        assert_ne!(fallback_dir, long_dir);
+        let _ = fs::remove_dir_all(&fallback_dir);
+        let _ = fs::remove_file(&fallback_dir);
+        symlink(&victim_dir, &fallback_dir).unwrap();
+
+        let err = SingleInstanceGuard::acquire(&long_dir)
+            .err()
+            .expect("symlinked fallback dir must be rejected");
+        assert!(
+            matches!(
+                err,
+                crate::PlatformError::Io(ref io_err) if io_err.kind() == std::io::ErrorKind::InvalidInput
+            ),
+            "expected InvalidInput for symlinked fallback dir, got: {err:?}"
+        );
+        assert_eq!(mode_of(&victim_dir), 0o755);
+        assert!(!victim_dir.join("s.sock").exists());
+
+        let _ = fs::remove_file(&fallback_dir);
         let _ = fs::remove_dir_all(&base);
     }
 }
