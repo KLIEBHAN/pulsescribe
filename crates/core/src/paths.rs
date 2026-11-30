@@ -55,6 +55,21 @@ fn metadata_ctime_ns(meta: &fs::Metadata) -> i128 {
     meta.created().map(system_time_to_ns).unwrap_or(0)
 }
 
+/// Return `true` when `meta` already represents an owner-only (`0600`) regular file
+/// without any group, other, or special mode bits on Unix (always `true` on non-Unix).
+pub fn is_owner_only_file_mode(meta: &fs::Metadata) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        meta.permissions().mode() & 0o7777 == 0o600
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = meta;
+        true
+    }
+}
+
 /// Create a private directory (and any missing parent directories) and enforce
 /// owner-only (`0700`) permissions on Unix.
 ///

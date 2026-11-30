@@ -826,7 +826,7 @@ fn open_history_for_append(path: &Path) -> io::Result<File> {
     {
         use std::os::unix::fs::PermissionsExt;
         let meta = file.metadata()?;
-        if meta.permissions().mode() & 0o777 != 0o600 {
+        if !crate::paths::is_owner_only_file_mode(&meta) {
             file.set_permissions(fs::Permissions::from_mode(0o600))?;
         }
     }

@@ -5,7 +5,7 @@
 //! preservation of unknown top-level JSON keys for Python coexistence.
 
 use std::collections::HashSet;
-use std::fs::{self, File};
+use std::fs::File;
 use std::io::{self, Read};
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -14,7 +14,10 @@ use serde_json::{Map, Value};
 use thiserror::Error;
 
 use crate::atomic_io::write_text_atomic_restricted;
-use crate::paths::{build_file_signature, file_signature_from_metadata, AppPaths, FileSignature};
+use crate::paths::{
+    build_file_signature, file_signature_from_metadata, is_owner_only_file_mode, AppPaths,
+    FileSignature,
+};
 
 /// Maximum recommended keywords for local Whisper/Parakeet biasing.
 pub const LOCAL_KEYWORD_LIMIT: usize = 50;
@@ -249,17 +252,6 @@ pub(crate) fn casefold_key(keyword: &str) -> String {
         }
     }
     out
-}
-
-#[cfg(unix)]
-fn is_owner_only_permissions(meta: &fs::Metadata) -> bool {
-    use std::os::unix::fs::PermissionsExt;
-    meta.permissions().mode() & 0o777 == 0o600
-}
-
-#[cfg(not(unix))]
-fn is_owner_only_permissions(_meta: &fs::Metadata) -> bool {
-    true
 }
 
 fn split_lines(text: &str) -> Vec<&str> {
@@ -624,7 +616,7 @@ impl VocabularyStore {
             Ok(mut file) => {
                 let meta = file.metadata()?;
                 let sig = file_signature_from_metadata(&meta);
-                let owner_only = is_owner_only_permissions(&meta);
+                let owner_only = is_owner_only_file_mode(&meta);
                 let mut raw_bytes = Vec::new();
                 file.read_to_end(&mut raw_bytes)?;
                 let parsed = String::from_utf8(raw_bytes)
@@ -694,6 +686,7 @@ impl VocabularyStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
     use std::time::{SystemTime, UNIX_EPOCH};
 
     fn unique_store(tag: &str) -> (VocabularyStore, PathBuf) {

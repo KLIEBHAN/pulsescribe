@@ -5,8 +5,8 @@
 //! with the Python app.
 
 use std::collections::BTreeMap;
-use std::fs;
-use std::io;
+use std::fs::{self, File};
+use std::io::{self, Read};
 use std::path::PathBuf;
 use std::sync::Mutex;
 
@@ -18,7 +18,7 @@ use crate::env::{
     apply_env_updates_to_lines, parse_bool, read_env_file_values, render_env_lines, EnvError,
 };
 use crate::onboarding::{OnboardingChoice, OnboardingStep};
-use crate::paths::{build_file_signature, AppPaths, FileSignature};
+use crate::paths::{build_file_signature, is_owner_only_file_mode, AppPaths, FileSignature};
 
 const TOGGLE_HOTKEY_ENV_KEY: &str = "PULSESCRIBE_TOGGLE_HOTKEY";
 const HOLD_HOTKEY_ENV_KEY: &str = "PULSESCRIBE_HOLD_HOTKEY";
@@ -353,19 +353,32 @@ impl PreferencesStore {
             .unwrap_or_else(|e| e.into_inner());
 
         let env_path = self.paths.env_file();
-        let existing_lines: Vec<String> = if env_path.exists() {
-            let bytes = fs::read(&env_path)?;
-            String::from_utf8_lossy(&bytes)
-                .lines()
-                .map(ToOwned::to_owned)
-                .collect()
-        } else {
-            Vec::new()
-        };
+        let (existing_exists, existing_owner_only, existing_lines): (bool, bool, Vec<String>) =
+            match File::open(&env_path) {
+                Ok(mut file) => {
+                    let meta = file.metadata()?;
+                    let owner_only = is_owner_only_file_mode(&meta);
+                    let mut bytes = Vec::new();
+                    file.read_to_end(&mut bytes)?;
+                    let lines = String::from_utf8_lossy(&bytes)
+                        .lines()
+                        .map(ToOwned::to_owned)
+                        .collect();
+                    (true, owner_only, lines)
+                }
+                Err(err) if err.kind() == io::ErrorKind::NotFound => (false, true, Vec::new()),
+                Err(err) => return Err(PreferencesError::Io(err)),
+            };
 
         let (new_lines, changed) =
             apply_env_updates_to_lines(&existing_lines, updates, preserve_following_duplicates)?;
         if !changed {
+            if existing_exists {
+                self.paths.ensure_config_dir()?;
+                if !existing_owner_only {
+                    write_text_atomic_restricted(&env_path, &render_env_lines(&new_lines))?;
+                }
+            }
             self.invalidate_env_cache();
             return Ok(false);
         }
@@ -583,6 +596,36 @@ mod tests {
         store.save_env_setting("PULSESCRIBE_MODE", "local").unwrap();
         assert_eq!(mode_of(&dir), 0o700);
         assert_eq!(mode_of(&env_path), 0o600);
+
+        // 4. A no-op .env save still tightens loose pre-existing permissions (0755 dir / 0644 .env),
+        //    and skips rewriting once already 0600.
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::set_permissions(&env_path, fs::Permissions::from_mode(0o644)).unwrap();
+        let changed = store.save_env_setting("PULSESCRIBE_MODE", "local").unwrap();
+        assert!(!changed);
+        assert_eq!(mode_of(&dir), 0o700);
+        assert_eq!(mode_of(&env_path), 0o600);
+
+        let sig_before = build_file_signature(&env_path).unwrap();
+        let changed_again = store.save_env_setting("PULSESCRIBE_MODE", "local").unwrap();
+        assert!(!changed_again);
+        assert_eq!(build_file_signature(&env_path).unwrap(), sig_before);
+
+        // 5. Unreadable existing .env fails closed without overwriting.
+        fs::set_permissions(&env_path, fs::Permissions::from_mode(0o000)).unwrap();
+        let can_read_000 = File::open(&env_path).is_ok();
+        if !can_read_000 {
+            assert!(store
+                .save_env_setting("PULSESCRIBE_MODE", "openai")
+                .is_err());
+            fs::set_permissions(&env_path, fs::Permissions::from_mode(0o600)).unwrap();
+            assert_eq!(
+                store.get_env_setting("PULSESCRIBE_MODE").as_deref(),
+                Some("local")
+            );
+        } else {
+            fs::set_permissions(&env_path, fs::Permissions::from_mode(0o600)).unwrap();
+        }
 
         let _ = fs::remove_dir_all(&dir);
     }
