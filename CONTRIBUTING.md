@@ -9,9 +9,9 @@ Thank you for your interest in contributing to PulseScribe! This guide covers de
 - Rust toolchain (`rustc` ≥ 1.88) with `rustfmt` and `clippy`
 - Git
 - macOS (Apple Silicon, macOS 14+) or Windows (`x86_64-pc-windows-msvc`)
-- **For `--features all-local` only:**
-  - `cmake` — compiles `whisper.cpp` (`local-whisper`)
-  - Xcode / Swift 6 toolchain (macOS 14+) — builds the statically linked FluidAudio CoreML/ANE bridge (`local-coreml`, `crates/local-asr/swift/`)
+- **For local ASR features / Swift bridge tests:**
+  - `cmake` — required for `--features local-whisper` / `--features all-local` (compiles `whisper.cpp`)
+  - Xcode / Swift 6 toolchain (macOS 14+) — required on Apple Silicon macOS for `--features local-coreml` / `--features all-local` and standalone `swift test` in `crates/local-asr/swift/`
 
 ### Development Setup
 
@@ -36,8 +36,8 @@ cargo run -p pulsescribe-desktop
 # Desktop app (Full: FluidAudio CoreML/ANE on macOS arm64 + whisper-rs + sherpa-onnx)
 cargo run -p pulsescribe-desktop --features all-local
 
-# Headless daemon (optional)
-cargo run -p pulsescribe-daemon -- --help
+# Headless daemon (optional; pass -- --help to list daemon flags)
+cargo run -p pulsescribe-daemon
 
 # Standalone CLI (add --features all-local for --mode local)
 cargo run -p pulsescribe-cli -- --record --copy --mode deepgram
