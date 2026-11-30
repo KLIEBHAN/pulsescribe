@@ -402,6 +402,32 @@ jobs:
           set -euo pipefail
           mkdir -p dist
 
+          # Retry transient macOS `diskimages-helper` busy errors with bounded exponential
+          # backoff (2s, 4s, 8s) while failing immediately on genuine DMG/integrity errors.
+          retry_hdiutil() {
+            local label="$1"
+            shift
+            local attempt delay=2 out status
+            for attempt in 1 2 3 4; do
+              if out="$("$@" 2>&1)"; then
+                if [[ "$label" != "attach" && -n "$out" ]]; then
+                  printf '%s\n' "$out" >&2
+                fi
+                return 0
+              else
+                status=$?
+              fi
+              [[ -n "$out" ]] && printf '%s\n' "$out" >&2
+              if [[ "$attempt" -lt 4 ]] && grep -Eqi 'Resource temporarily unavailable|Resource busy' <<< "$out"; then
+                echo "hdiutil ${label} failed transiently (attempt ${attempt}/4); retrying in ${delay}s..." >&2
+                sleep "$delay"
+                delay=$((delay * 2))
+                continue
+              fi
+              return "$status"
+            done
+          }
+
           package_and_verify() {
             local variant="$1"
             local extra_args=("${@:2}")
@@ -432,7 +458,7 @@ jobs:
             mkdir -p "$staging"
             cp -R "$app_src" "$staging/PulseScribe.app"
             ln -s /Applications "$staging/Applications"
-            hdiutil create -volname "PulseScribe ${VERSION} (${variant})" \
+            retry_hdiutil create hdiutil create -volname "PulseScribe ${VERSION} (${variant})" \
               -srcfolder "$staging" -ov -format UDZO "$dmg_path"
             rm -rf "$staging"
 
@@ -440,7 +466,7 @@ jobs:
               codesign --force --sign "$CODESIGN_IDENTITY" "$dmg_path"
             fi
 
-            hdiutil verify "$dmg_path"
+            retry_hdiutil verify hdiutil verify "$dmg_path"
             local bin_bytes dmg_bytes
             dmg_bytes="$(stat -f%z "$dmg_path")"
 
@@ -467,7 +493,7 @@ jobs:
                 rmdir "$mount_point" >/dev/null 2>&1 || true
               }
               trap cleanup_mount EXIT
-              hdiutil attach -readonly -nobrowse -mountpoint "$mount_point" "$dmg_path" >/dev/null
+              retry_hdiutil attach hdiutil attach -readonly -nobrowse -mountpoint "$mount_point" "$dmg_path"
 
               mounted_app="$mount_point/PulseScribe.app"
               plist="$mounted_app/Contents/Info.plist"
