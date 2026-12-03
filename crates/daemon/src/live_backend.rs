@@ -19,6 +19,7 @@ use pulsescribe_audio::{
     f32_to_pcm16_le_into, rms_f32, AudioError, CaptureConfig, CaptureStream, MonoResampler,
     MAX_DECODED_AUDIO_SAMPLES_16K, TARGET_CHANNELS, TARGET_SAMPLE_RATE,
 };
+use pulsescribe_core::daemon_status_feedback::{PRO_LICENSE_INVALID, PRO_QUOTA_EXHAUSTED};
 use pulsescribe_core::env::parse_bool;
 use pulsescribe_core::{
     apply_vocabulary_corrections, DaemonErrorCode, DaemonStatusError, PromptsStore, VocabularyStore,
@@ -1572,7 +1573,9 @@ impl LiveDictationBackend {
                     None => return Err(FileTranscriptionError::Cancelled),
                     Some(Ok(text)) => text,
                     Some(Err(err)) => {
-                        return Err(FileTranscriptionError::Failed(map_provider_error(&err)));
+                        return Err(FileTranscriptionError::Failed(map_transcription_error(
+                            &provider, &err,
+                        )));
                     }
                 }
             }
@@ -3069,7 +3072,7 @@ async fn run_batch_session(
                 None => Ok((String::new(), post_stop_started)),
                 Some(res) => res
                     .map(|text| (text, post_stop_started))
-                    .map_err(|err| map_provider_error(&err)),
+                    .map_err(|err| map_transcription_error(&provider, &err)),
             }
         }
     }
@@ -3700,6 +3703,22 @@ fn map_openai_compatible_config_error(err: &ProviderError) -> DaemonStatusError 
     }
 }
 
+/// Map a cloud transcription error. PulseScribe Pro answers 401 for a missing, invalid, or
+/// inactive license key and 429 for a used-up monthly quota, so those get their own message
+/// (code `Unknown`, whose label is the detail) instead of "missing API key" or "connection".
+fn map_transcription_error(provider: &CloudProvider, err: &ProviderError) -> DaemonStatusError {
+    let pro_detail = match err {
+        ProviderError::ApiStatus { status: 401, .. } if provider.is_pulsescribe_pro() => {
+            PRO_LICENSE_INVALID
+        }
+        ProviderError::ApiStatus { status: 429, .. } if provider.is_pulsescribe_pro() => {
+            PRO_QUOTA_EXHAUSTED
+        }
+        _ => return map_provider_error(err),
+    };
+    DaemonStatusError::new(DaemonErrorCode::Unknown, Some(pro_detail.to_owned()))
+}
+
 fn map_provider_error(err: &ProviderError) -> DaemonStatusError {
     let summary = safe_provider_error_summary(err);
     match err {
@@ -3887,6 +3906,55 @@ mod tests {
         let url_detail = mapped_url.detail.unwrap_or_default();
         assert!(url_detail.contains("OPENAI_COMPATIBLE_BASE_URL"));
         assert!(!url_detail.contains("url-secret"));
+    }
+
+    #[test]
+    fn pulsescribe_pro_401_and_429_map_to_license_and_quota_messages() {
+        let client = build_http_client().unwrap();
+        let compatible = |base_url: &str| {
+            CloudProvider::OpenAiCompatible(
+                OpenAiCompatibleProvider::new(client.clone(), base_url, None, None).unwrap(),
+            )
+        };
+        let pro = compatible("https://pulsescribe.me/v1");
+        let lan = compatible("http://mac-mini:7860/v1");
+        let groq = CloudProvider::Groq(GroqProvider::new(client.clone(), "gsk").unwrap());
+        let status = |status| ProviderError::ApiStatus {
+            provider: OpenAiCompatibleProvider::NAME,
+            status,
+            body: "body".to_owned(),
+        };
+
+        let license = map_transcription_error(&pro, &status(401));
+        assert_eq!(license.code, DaemonErrorCode::Unknown);
+        assert_eq!(license.detail.as_deref(), Some(PRO_LICENSE_INVALID));
+        let quota = map_transcription_error(&pro, &status(429));
+        assert_eq!(quota.code, DaemonErrorCode::Unknown);
+        assert_eq!(quota.detail.as_deref(), Some(PRO_QUOTA_EXHAUSTED));
+        assert_eq!(
+            map_transcription_error(&pro, &status(503)).code,
+            DaemonErrorCode::Connection
+        );
+
+        // Every other provider keeps the generic mapping.
+        for other in [&lan, &groq] {
+            assert_eq!(
+                map_transcription_error(other, &status(401)),
+                map_provider_error(&status(401))
+            );
+            assert_eq!(
+                map_transcription_error(other, &status(429)),
+                map_provider_error(&status(429))
+            );
+        }
+        assert_eq!(
+            map_provider_error(&status(401)).code,
+            DaemonErrorCode::MissingApiKey
+        );
+        assert_eq!(
+            map_provider_error(&status(429)).code,
+            DaemonErrorCode::Connection
+        );
     }
 
     #[test]

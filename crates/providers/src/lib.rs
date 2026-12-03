@@ -268,6 +268,12 @@ impl CloudProvider {
         }
     }
 
+    /// Return `true` for the OpenAI-compatible provider pointed at PulseScribe Pro
+    /// (`pulsescribe.me`), whose HTTP 401 and 429 carry license and quota meanings.
+    pub fn is_pulsescribe_pro(&self) -> bool {
+        matches!(self, Self::OpenAiCompatible(p) if p.is_pulsescribe_pro())
+    }
+
     pub async fn transcribe(
         &self,
         request: &TranscriptionRequest,

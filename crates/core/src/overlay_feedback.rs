@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::daemon_status_feedback::{
     build_daemon_status_label, normalize_daemon_status_text, parse_app_state_or_idle,
+    PRO_LICENSE_INVALID,
 };
 use crate::overlay_style::{OverlayAction, OverlayBarMode, OverlayTone};
 use crate::state::AppState;
@@ -296,7 +297,8 @@ pub fn describe_overlay_content(
                 };
             }
             let message = error_text(&detail, max_chars);
-            let offers_settings = SETTINGS_ERROR_LABELS.contains(&message.to_lowercase().as_str());
+            let offers_settings = SETTINGS_ERROR_LABELS.contains(&message.to_lowercase().as_str())
+                || message == PRO_LICENSE_INVALID;
             OverlayContent {
                 text: message,
                 badge: "Error".to_string(),
@@ -327,6 +329,7 @@ pub fn describe_overlay_content_for_str(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::daemon_status_feedback::PRO_QUOTA_EXHAUSTED;
 
     #[test]
     fn transcribing_and_refining_phases_and_done_outcomes_match_contract() {
@@ -375,5 +378,12 @@ mod tests {
 
         let prefixed = describe_overlay_content(AppState::Error, Some("Error: custom failure"), 72);
         assert_eq!(prefixed.text, "custom failure");
+
+        let pro_license = describe_overlay_content(AppState::Error, Some(PRO_LICENSE_INVALID), 72);
+        assert_eq!(pro_license.text, PRO_LICENSE_INVALID);
+        assert_eq!(pro_license.action, Some(OverlayAction::Settings));
+        let pro_quota = describe_overlay_content(AppState::Error, Some(PRO_QUOTA_EXHAUSTED), 72);
+        assert_eq!(pro_quota.text, PRO_QUOTA_EXHAUSTED);
+        assert_eq!(pro_quota.action, None);
     }
 }

@@ -810,6 +810,19 @@ const DE_ERROR_HINTS = {
   missing_dependency: "Fehlende Komponente installieren oder Anbieter in den Einstellungen wechseln.",
 };
 
+// Keys are `PRO_LICENSE_INVALID` / `PRO_QUOTA_EXHAUSTED` from crates/core/src/daemon_status_feedback.rs;
+// the German copy mirrors `de_pro_error` in apps/desktop/src/tray.rs.
+const DE_PRO_ERRORS = new Map([
+  ["PulseScribe Pro license key invalid or subscription ended", {
+    label: "PulseScribe-Pro-Lizenz ungültig oder Abo beendet",
+    hint: "Lizenzschlüssel in den Einstellungen prüfen oder PulseScribe Pro verlängern.",
+  }],
+  ["PulseScribe Pro monthly quota used up", {
+    label: "Monatskontingent von PulseScribe Pro aufgebraucht",
+    hint: "Kontingent wird nächsten Monat zurückgesetzt. Bis dahin Anbieter wechseln.",
+  }],
+]);
+
 let currentPref = "system";
 let currentLang = "en";
 
@@ -932,7 +945,7 @@ export function localizeDaemonStatus(app) {
   const st = app.daemon_state || "idle";
   const errCode = app.status_error?.code;
   const detail = String(app.status_detail || app.status_error?.detail || "").trim();
-  const delivery = localizeDeDeliveryOutcome(st, detail);
+  const delivery = localizeDeDeliveryOutcome(st, detail) || DE_PRO_ERRORS.get(detail);
 
   let label = delivery?.label || (errCode && DE_ERROR_LABELS[errCode]) || null;
   if (!label && detail.startsWith("Downloading ")) {

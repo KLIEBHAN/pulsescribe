@@ -4,6 +4,7 @@ use std::sync::Mutex;
 
 use pulsescribe_core::daemon_status_feedback::{
     build_daemon_status_hint, build_daemon_status_label, build_daemon_tray_title, StatusDetail,
+    PRO_LICENSE_INVALID, PRO_QUOTA_EXHAUSTED,
 };
 use pulsescribe_core::transcript_delivery::{
     COPIED, COPY_FAILED, PASTE_FAILED_MACOS, PASTE_FAILED_OTHER, TEST_COMPLETE,
@@ -551,6 +552,21 @@ fn de_delivery_status_hint(state: AppState, detail: Option<&str>) -> Option<&'st
     }
 }
 
+/// German label and hint for a PulseScribe Pro error detail (mirrored in `ui/i18n.js`).
+pub(crate) fn de_pro_error(detail: Option<&str>) -> Option<(&'static str, &'static str)> {
+    match detail? {
+        PRO_LICENSE_INVALID => Some((
+            "PulseScribe-Pro-Lizenz ungültig oder Abo beendet",
+            "Lizenzschlüssel in den Einstellungen prüfen oder PulseScribe Pro verlängern.",
+        )),
+        PRO_QUOTA_EXHAUSTED => Some((
+            "Monatskontingent von PulseScribe Pro aufgebraucht",
+            "Kontingent wird nächsten Monat zurückgesetzt. Bis dahin Anbieter wechseln.",
+        )),
+        _ => None,
+    }
+}
+
 fn localized_status_label(
     state: AppState,
     detail: Option<&str>,
@@ -573,6 +589,9 @@ fn localized_status_label(
 
     if let Some(delivery_label) = de_delivery_status_label(state, effective_detail) {
         return delivery_label.to_owned();
+    }
+    if let Some((pro_label, _)) = de_pro_error(effective_detail) {
+        return pro_label.to_owned();
     }
 
     if let Some(err) = error {
@@ -639,6 +658,9 @@ fn localized_status_hint(
 
     if let Some(delivery_hint) = de_delivery_status_hint(state, effective_detail) {
         return delivery_hint.to_owned();
+    }
+    if let Some((_, pro_hint)) = de_pro_error(effective_detail) {
+        return pro_hint.to_owned();
     }
 
     if let Some(err) = error {
@@ -865,6 +887,29 @@ mod tests {
             localized_status_hint(AppState::Error, None, Some(&wrapped_err), UiLanguage::De),
             "Manuell einfügen oder „Letztes Transkript kopieren“ wählen."
         );
+    }
+
+    #[test]
+    fn german_status_localizes_pulsescribe_pro_errors() {
+        let pro_quota = DaemonStatusError::new(
+            DaemonErrorCode::Unknown,
+            Some(PRO_QUOTA_EXHAUSTED.to_owned()),
+        );
+        assert_eq!(
+            localized_status_label(AppState::Error, None, Some(&pro_quota), UiLanguage::De),
+            "Monatskontingent von PulseScribe Pro aufgebraucht"
+        );
+        assert_eq!(
+            localized_status_label(AppState::Error, None, Some(&pro_quota), UiLanguage::En),
+            PRO_QUOTA_EXHAUSTED
+        );
+        assert!(localized_status_hint(
+            AppState::Error,
+            Some(PRO_LICENSE_INVALID),
+            None,
+            UiLanguage::De
+        )
+        .starts_with("Lizenzschlüssel"));
     }
 
     #[test]
