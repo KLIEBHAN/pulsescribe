@@ -47,6 +47,28 @@ impl<'a> StatusDetail<'a> {
     }
 }
 
+/// Error detail for a PulseScribe Pro HTTP 401 (license key missing, invalid, or no longer active).
+///
+/// Sent with [`DaemonErrorCode::Unknown`], whose label is the detail itself; German surfaces and
+/// the overlay match this exact text.
+pub const PRO_LICENSE_INVALID: &str = "PulseScribe Pro license key invalid or subscription ended";
+
+/// Error detail for a PulseScribe Pro HTTP 429 (monthly fair-use quota used up); see
+/// [`PRO_LICENSE_INVALID`].
+pub const PRO_QUOTA_EXHAUSTED: &str = "PulseScribe Pro monthly quota used up";
+
+fn pro_error_hint(detail: &str) -> Option<&'static str> {
+    match detail {
+        PRO_LICENSE_INVALID => {
+            Some("Check the license key in Setup & Settings or renew PulseScribe Pro.")
+        }
+        PRO_QUOTA_EXHAUSTED => {
+            Some("Quota resets next month. Until then, switch providers in Setup & Settings.")
+        }
+        _ => None,
+    }
+}
+
 /// Default status label per lifecycle state.
 pub const fn default_daemon_status_label(state: AppState) -> &'static str {
     match state {
@@ -515,6 +537,9 @@ fn build_error_hint(input: StatusDetail<'_>) -> &'static str {
             return hint;
         }
     }
+    if let Some(hint) = pro_error_hint(input.raw_text().trim()) {
+        return hint;
+    }
     if let Some(error_info) = infer_daemon_status_error(input) {
         if let Some(hint) = error_code_hint(error_info.code) {
             return hint;
@@ -625,5 +650,26 @@ mod tests {
         );
         assert!(title.starts_with("PulseScribe — Missing API key — "));
         assert!(title.contains("Setup & Settings"));
+    }
+
+    #[test]
+    fn pulsescribe_pro_errors_show_their_own_label_and_hint() {
+        for (detail, hint) in [
+            (PRO_LICENSE_INVALID, "Check the license key"),
+            (PRO_QUOTA_EXHAUSTED, "Quota resets next month"),
+        ] {
+            let err = DaemonStatusError::new(DaemonErrorCode::Unknown, Some(detail.to_owned()));
+            // Tray (64/76 chars) and settings (80/140 chars) show both untruncated.
+            assert_eq!(
+                build_daemon_status_label(AppState::Error, &err, false, 64),
+                detail
+            );
+            let tray_hint = build_daemon_status_hint(AppState::Error, &err, 76);
+            assert!(tray_hint.starts_with(hint) && !tray_hint.ends_with('…'));
+            assert_eq!(
+                infer_daemon_error_code(&detail.to_lowercase()),
+                DaemonErrorCode::Unknown
+            );
+        }
     }
 }

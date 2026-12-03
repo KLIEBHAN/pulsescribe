@@ -11,7 +11,7 @@ This document describes how PulseScribe handles your audio, transcripts, credent
 | Aspect | Behavior |
 |--------|----------|
 | **Permanent storage** | Audio is **never permanently stored** by PulseScribe |
-| **In-memory vs. temp files** | Deepgram streaming and local ASR keep captured audio in memory; cloud REST uploads (`openai`, `groq`, `deepgram` REST, `openai_compatible`) and CLI `--record` / transcoding write a short-lived temporary WAV (desktop/daemon dictations for `openai`, `groq`, and PulseScribe Pro: Ogg Opus) with owner-only Unix permissions (`0600` file in desktop/daemon; `0700` temp directory in CLI) and delete it immediately after use |
+| **In-memory vs. temp files** | Deepgram streaming and local ASR keep captured audio in memory; cloud REST uploads (`openai`, `groq`, `deepgram` REST, `openai_compatible`) and CLI `--record` / transcoding write a short-lived temporary WAV (desktop/daemon dictations for `openai`, `groq`, and PulseScribe Pro: Ogg Opus, or WAV if encoding fails) with owner-only Unix permissions (`0600` file in desktop/daemon; `0700` temp directory in CLI) and delete it immediately after use |
 | **Transmission** | Sent directly to your configured provider (`deepgram`, `openai`, `groq`, or `openai_compatible`) |
 | **Offline mode** | With `PULSESCRIBE_MODE=local` and `PULSESCRIBE_REFINE=false`, both audio and transcripts stay strictly on your device |
 | **Retention** | Check your chosen cloud provider's API data retention policy |

@@ -15,6 +15,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   smaller, which cuts end-to-end latency on slow uplinks. Deepgram and other OpenAI-compatible
   servers keep WAV, and a failed encode falls back to WAV.
 
+### Fixed
+
+- **Clear PulseScribe Pro error messages** – For PulseScribe Pro (`openai_compatible` at
+  `pulsescribe.me`), HTTP 401 now reads "PulseScribe Pro license key invalid or subscription ended"
+  instead of "Missing API key", and HTTP 429 reads "PulseScribe Pro monthly quota used up" instead
+  of a connection error, with matching recovery hints in English and German (overlay, tray,
+  settings, and the audio-file popup). Other providers keep their messages.
+
 ## [2.5.4] - 2026-11-30
 
 ### Security

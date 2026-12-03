@@ -49,8 +49,8 @@ use url::Url;
 
 use crate::state::DesktopState;
 use crate::tray::{
-    load_ui_language_pref, normalize_ui_language_pref, resolve_ui_language, TrayController,
-    UiLanguage,
+    de_pro_error, load_ui_language_pref, normalize_ui_language_pref, resolve_ui_language,
+    TrayController, UiLanguage,
 };
 use crate::updates::UpdateStateSnapshot;
 use crate::window::{
@@ -1540,7 +1540,10 @@ pub fn format_file_transcription_error(err: &DaemonStatusError, lang: UiLanguage
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        return detail.to_owned();
+        return match de_pro_error(Some(detail)) {
+            Some((label, _)) if lang == UiLanguage::De => label.to_owned(),
+            _ => detail.to_owned(),
+        };
     }
     match (lang, err.code) {
         (UiLanguage::De, DaemonErrorCode::MissingApiKey) => {
@@ -1983,6 +1986,19 @@ mod tests {
         assert!(
             format_file_transcription_error(&missing_key, UiLanguage::En)
                 .contains("API key missing")
+        );
+
+        let pro_license = DaemonStatusError::new(
+            DaemonErrorCode::Unknown,
+            Some(pulsescribe_core::daemon_status_feedback::PRO_LICENSE_INVALID.to_owned()),
+        );
+        assert_eq!(
+            format_file_transcription_error(&pro_license, UiLanguage::De),
+            "PulseScribe-Pro-Lizenz ungültig oder Abo beendet"
+        );
+        assert_eq!(
+            format_file_transcription_error(&pro_license, UiLanguage::En),
+            "PulseScribe Pro license key invalid or subscription ended"
         );
     }
 }
