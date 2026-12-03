@@ -258,6 +258,16 @@ impl CloudProvider {
         cloud_mode_accepts_extension_directly(self.name(), ext)
     }
 
+    /// Return `true` when recordings may be uploaded as Ogg Opus instead of WAV: OpenAI and Groq
+    /// accept Ogg, and of OpenAI-compatible servers only PulseScribe Pro is known to.
+    pub fn accepts_ogg_opus(&self) -> bool {
+        match self {
+            Self::OpenAi(_) | Self::Groq(_) => true,
+            Self::OpenAiCompatible(p) => p.is_pulsescribe_pro(),
+            Self::Deepgram(_) => false,
+        }
+    }
+
     pub async fn transcribe(
         &self,
         request: &TranscriptionRequest,
@@ -328,6 +338,39 @@ mod tests {
             ResponseFormat::Vtt
         );
         assert!("xml".parse::<ResponseFormat>().is_err());
+    }
+
+    #[test]
+    fn only_openai_groq_and_pulsescribe_pro_accept_ogg_opus_uploads() {
+        let client = build_http_client().unwrap();
+        let compatible = |base_url: &str| {
+            CloudProvider::OpenAiCompatible(
+                OpenAiCompatibleProvider::new(client.clone(), base_url, None, None).unwrap(),
+            )
+        };
+        assert!(
+            CloudProvider::OpenAi(OpenAiProvider::new(client.clone(), "sk").unwrap())
+                .accepts_ogg_opus()
+        );
+        assert!(
+            CloudProvider::Groq(GroqProvider::new(client.clone(), "gsk").unwrap())
+                .accepts_ogg_opus()
+        );
+        assert!(
+            !CloudProvider::Deepgram(DeepgramRestProvider::new(client.clone(), "dg").unwrap())
+                .accepts_ogg_opus()
+        );
+        for url in ["https://pulsescribe.me/v1", "https://PulseScribe.ME/v1/"] {
+            assert!(compatible(url).accepts_ogg_opus(), "{url}");
+        }
+        for url in [
+            "http://localhost:7860/v1",
+            "https://api.pulsescribe.me/v1",
+            "https://pulsescribe.me.example.com/v1",
+            "https://example.com/pulsescribe.me/v1",
+        ] {
+            assert!(!compatible(url).accepts_ogg_opus(), "{url}");
+        }
     }
 
     #[test]

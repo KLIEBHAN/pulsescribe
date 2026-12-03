@@ -7,6 +7,7 @@ pub mod capture;
 pub mod decode;
 pub mod device;
 pub mod level;
+pub mod ogg_opus;
 pub mod resample;
 pub mod ring;
 pub mod wav;
@@ -36,6 +37,9 @@ pub enum AudioError {
 
     #[error("audio decode error: {0}")]
     Decode(String),
+
+    #[error("audio encode error: {0}")]
+    Encode(String),
 
     #[error("audio resample error: {0}")]
     Resample(String),
@@ -177,6 +181,7 @@ pub use level::{
     compute_level_f32, downmix_to_mono_into, f32_to_i16_into, f32_to_i16_sample,
     f32_to_pcm16_le_into, peak_f32, rms_f32, rms_i16, AudioLevel,
 };
+pub use ogg_opus::encode_ogg_opus_16k_mono;
 pub use resample::{resample_mono, MonoResampler};
 pub use ring::{audio_ring_channel, AudioRingReader, AudioRingWriter};
 pub use wav::{encode_wav_i16_bytes, read_wav, read_wav_reader, write_wav_i16};

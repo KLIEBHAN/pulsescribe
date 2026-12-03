@@ -15,9 +15,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use bytes::Bytes;
 use pulsescribe_audio::{
-    decode_file_to_mono_16k_cancellable, encode_wav_i16_bytes, f32_to_pcm16_le_into, rms_f32,
-    AudioError, CaptureConfig, CaptureStream, MonoResampler, MAX_DECODED_AUDIO_SAMPLES_16K,
-    TARGET_CHANNELS, TARGET_SAMPLE_RATE,
+    decode_file_to_mono_16k_cancellable, encode_ogg_opus_16k_mono, encode_wav_i16_bytes,
+    f32_to_pcm16_le_into, rms_f32, AudioError, CaptureConfig, CaptureStream, MonoResampler,
+    MAX_DECODED_AUDIO_SAMPLES_16K, TARGET_CHANNELS, TARGET_SAMPLE_RATE,
 };
 use pulsescribe_core::env::parse_bool;
 use pulsescribe_core::{
@@ -71,7 +71,7 @@ const STREAM_AUDIO_CHANNEL_CAPACITY: usize = 64;
 const STREAM_EVENT_CHANNEL_CAPACITY: usize = 32;
 const LOCAL_PREVIEW_CHANNEL_CAPACITY: usize = 64;
 
-static TEMP_WAV_SEQ: AtomicU64 = AtomicU64::new(0);
+static TEMP_AUDIO_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// Progress stage emitted while transcribing a standalone audio file.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -3026,23 +3026,26 @@ async fn run_batch_session(
             }
         }
         BatchBackend::Cloud(provider) => {
-            let wav_guard =
-                tokio::task::spawn_blocking(move || write_private_temp_wav(&samples_16k))
-                    .await
-                    .map_err(|err| {
-                        DaemonStatusError::new(
-                            DaemonErrorCode::Unknown,
-                            Some(format!("temp WAV task panicked: {err}")),
-                        )
-                    })?
-                    .map_err(|err| map_audio_error(&err))?;
+            let ogg_opus = provider.accepts_ogg_opus();
+            let upload_guard = tokio::task::spawn_blocking(move || {
+                write_private_temp_recording(&samples_16k, ogg_opus)
+            })
+            .await
+            .map_err(|err| {
+                DaemonStatusError::new(
+                    DaemonErrorCode::Unknown,
+                    Some(format!("temp audio task panicked: {err}")),
+                )
+            })?
+            .map_err(|err| map_audio_error(&err))?;
 
             if is_cancelled(cancelled_rx) {
-                wav_guard.remove_async().await;
+                upload_guard.remove_async().await;
                 return Ok((String::new(), post_stop_started));
             }
 
-            let mut request = TranscriptionRequest::new(wav_guard.path()).with_keywords(keywords);
+            let mut request =
+                TranscriptionRequest::new(upload_guard.path()).with_keywords(keywords);
             if let Some(model) = config.model.as_deref() {
                 request = request.with_model(model);
             }
@@ -3060,7 +3063,7 @@ async fn run_batch_session(
                 }
             };
             // Drop `fut` above first so any open streaming file handle closes before unlinking.
-            wav_guard.remove_async().await;
+            upload_guard.remove_async().await;
 
             match transcribe_res {
                 None => Ok((String::new(), post_stop_started)),
@@ -3544,17 +3547,17 @@ fn parse_bounded_duration(
         .unwrap_or(default)
 }
 
-struct TempWavGuard {
+struct TempAudioGuard {
     path: Option<PathBuf>,
 }
 
-impl TempWavGuard {
+impl TempAudioGuard {
     fn new(path: PathBuf) -> Self {
         Self { path: Some(path) }
     }
 
     fn path(&self) -> &Path {
-        self.path.as_deref().expect("TempWavGuard path consumed")
+        self.path.as_deref().expect("TempAudioGuard path consumed")
     }
 
     async fn remove_async(mut self) {
@@ -3564,7 +3567,7 @@ impl TempWavGuard {
     }
 }
 
-impl Drop for TempWavGuard {
+impl Drop for TempAudioGuard {
     fn drop(&mut self) {
         if let Some(path) = self.path.take() {
             if let Ok(handle) = tokio::runtime::Handle::try_current() {
@@ -3594,8 +3597,28 @@ fn is_retryable_remove_error(err: &std::io::Error) -> bool {
         || matches!(err.raw_os_error(), Some(32) | Some(33))
 }
 
-fn write_private_temp_wav(samples_16k: &[f32]) -> Result<TempWavGuard, AudioError> {
+/// Write a recording for upload: Ogg Opus when the provider accepts it (about a tenth of the WAV
+/// size, which matters on slow uplinks), otherwise or if encoding fails 16-bit WAV.
+fn write_private_temp_recording(
+    samples_16k: &[f32],
+    ogg_opus: bool,
+) -> Result<TempAudioGuard, AudioError> {
+    if ogg_opus {
+        match encode_ogg_opus_16k_mono(samples_16k) {
+            Ok(ogg) => return write_private_temp_file(&ogg, "ogg"),
+            Err(err) => tracing::warn!(error = %err, "Ogg Opus encoding failed; uploading WAV"),
+        }
+    }
+    write_private_temp_wav(samples_16k)
+}
+
+fn write_private_temp_wav(samples_16k: &[f32]) -> Result<TempAudioGuard, AudioError> {
     let wav_bytes = encode_wav_i16_bytes(samples_16k, TARGET_SAMPLE_RATE, TARGET_CHANNELS)?;
+    write_private_temp_file(&wav_bytes, "wav")
+}
+
+/// Write `bytes` to a new owner-only temp file with extension `ext`, deleted when the guard drops.
+fn write_private_temp_file(bytes: &[u8], ext: &str) -> Result<TempAudioGuard, AudioError> {
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
@@ -3603,8 +3626,8 @@ fn write_private_temp_wav(samples_16k: &[f32]) -> Result<TempWavGuard, AudioErro
     let pid = std::process::id();
 
     for _ in 0..8 {
-        let seq = TEMP_WAV_SEQ.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!("pulsescribe-rec-{pid}-{nanos}-{seq}.wav"));
+        let seq = TEMP_AUDIO_SEQ.fetch_add(1, Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!("pulsescribe-rec-{pid}-{nanos}-{seq}.{ext}"));
         let mut opts = OpenOptions::new();
         opts.create_new(true).write(true);
         #[cfg(unix)]
@@ -3614,8 +3637,8 @@ fn write_private_temp_wav(samples_16k: &[f32]) -> Result<TempWavGuard, AudioErro
         }
         match opts.open(&path) {
             Ok(mut file) => {
-                let guard = TempWavGuard::new(path);
-                file.write_all(&wav_bytes)?;
+                let guard = TempAudioGuard::new(path);
+                file.write_all(bytes)?;
                 file.flush()?;
                 return Ok(guard);
             }
@@ -3626,7 +3649,7 @@ fn write_private_temp_wav(samples_16k: &[f32]) -> Result<TempWavGuard, AudioErro
 
     Err(AudioError::Io(std::io::Error::new(
         std::io::ErrorKind::AlreadyExists,
-        "failed to allocate unique temporary WAV path",
+        "failed to allocate unique temporary audio path",
     )))
 }
 
@@ -3821,6 +3844,19 @@ mod tests {
             parse_bounded_duration(Some("NaN"), default, min, max),
             default
         );
+    }
+
+    #[test]
+    fn temp_recording_is_ogg_opus_only_when_requested_and_removed_on_drop() {
+        let samples = vec![0.1_f32; TARGET_SAMPLE_RATE as usize];
+        for (ogg_opus, ext, magic) in [(true, "ogg", b"OggS"), (false, "wav", b"RIFF")] {
+            let guard = write_private_temp_recording(&samples, ogg_opus).unwrap();
+            let path = guard.path().to_path_buf();
+            assert_eq!(path.extension().and_then(|e| e.to_str()), Some(ext));
+            assert_eq!(&fs::read(&path).unwrap()[..4], magic);
+            drop(guard);
+            assert!(!path.exists(), "temp {ext} must be deleted");
+        }
     }
 
     #[test]

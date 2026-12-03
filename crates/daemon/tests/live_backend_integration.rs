@@ -480,7 +480,10 @@ async fn batch_openai_plus_groq_refinement_routes_email_context_and_delivers() {
 
     let openai_req = openai_req_rx.await.unwrap();
     assert!(openai_req.starts_with("POST /v1/audio/transcriptions HTTP/1.1"));
-    assert!(openai_req.contains("RIFF"));
+    // OpenAI receives recordings as Ogg Opus instead of WAV.
+    assert!(openai_req.contains(".ogg\"") && openai_req.contains("audio/ogg"));
+    assert!(openai_req.contains("OggS") && openai_req.contains("OpusHead"));
+    assert!(!openai_req.contains("RIFF"));
 
     // Verify `Mail` frontmost app triggered the email refinement prompt.
     let refine_req = refine_req_rx.await.unwrap();
