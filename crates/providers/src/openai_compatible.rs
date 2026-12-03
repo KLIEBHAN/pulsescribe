@@ -30,6 +30,8 @@ pub const API_KEY_ENV_VAR: &str = "OPENAI_COMPATIBLE_API_KEY";
 pub const MODEL_ENV_VAR: &str = "OPENAI_COMPATIBLE_MODEL";
 pub const PLACEHOLDER_API_KEY: &str = "not-needed";
 pub const DEFAULT_LIST_MODELS_TIMEOUT: Duration = Duration::from_secs(2);
+/// Host of PulseScribe Pro, the only OpenAI-compatible server known to accept Ogg Opus uploads.
+const PULSESCRIBE_PRO_HOST: &str = "pulsescribe.me";
 
 /// Bounded backoff delays used when an OpenAI-compatible server returns HTTP 503
 /// (for example, a single-GPU/MLX server rejecting overlapping STT requests while busy).
@@ -234,6 +236,12 @@ impl OpenAiCompatibleProvider {
 
     pub fn base_url(&self) -> &str {
         &self.base_url
+    }
+
+    /// Return `true` when the base URL points at PulseScribe Pro, which accepts Ogg Opus uploads;
+    /// other OpenAI-compatible servers may only decode WAV.
+    pub(crate) fn is_pulsescribe_pro(&self) -> bool {
+        Url::parse(&self.base_url).is_ok_and(|url| url.host_str() == Some(PULSESCRIBE_PRO_HOST))
     }
 
     pub fn default_model(&self) -> &str {

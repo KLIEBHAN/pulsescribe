@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **Ogg Opus dictation uploads** – Desktop/daemon dictations for OpenAI, Groq, and PulseScribe Pro
+  (`openai_compatible` at `pulsescribe.me`) now upload as 24 kbit/s Ogg Opus (pure-Rust `opus-rs`
+  encoder, new `pulsescribe_audio::encode_ogg_opus_16k_mono`) instead of 16 kHz WAV, about 11x
+  smaller, which cuts end-to-end latency on slow uplinks. Deepgram and other OpenAI-compatible
+  servers keep WAV, and a failed encode falls back to WAV.
+
 ## [2.5.4] - 2026-11-30
 
 ### Security
