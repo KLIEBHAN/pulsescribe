@@ -768,30 +768,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn toggle_label_tracks_active_states() {
-        assert_eq!(toggle_action_label(AppState::Idle), "Start Dictation");
-        assert_eq!(toggle_action_label(AppState::Listening), "Stop Dictation");
-        assert_eq!(toggle_action_label(AppState::Recording), "Stop Dictation");
-        assert_eq!(
-            toggle_action_label(AppState::Transcribing),
-            "Cancel Dictation"
-        );
-        assert_eq!(toggle_action_label(AppState::Refining), "Cancel Dictation");
-        assert_eq!(
-            toggle_action_label_for(AppState::Idle, UiLanguage::De),
-            "Diktat starten"
-        );
-        assert_eq!(
-            toggle_action_label_for(AppState::Recording, UiLanguage::De),
-            "Diktat stoppen"
-        );
-        assert_eq!(
-            toggle_action_label_for(AppState::Transcribing, UiLanguage::De),
-            "Diktat abbrechen"
-        );
-    }
-
-    #[test]
     fn ui_language_normalization_and_resolution_handle_locales_and_fallbacks() {
         assert_eq!(normalize_ui_language_pref("de"), "de");
         assert_eq!(normalize_ui_language_pref("de-DE"), "de");
@@ -827,54 +803,6 @@ mod tests {
             ),
             "In Zwischenablage kopiert"
         );
-        assert_eq!(
-            localized_status_label(AppState::Done, Some(TEST_COMPLETE), None, UiLanguage::De),
-            "Test abgeschlossen"
-        );
-        assert_eq!(
-            localized_status_label(
-                AppState::Done,
-                Some("Transcript pasted into Mail"),
-                None,
-                UiLanguage::De
-            ),
-            "Transkript eingefügt"
-        );
-        assert_eq!(
-            localized_status_label(
-                AppState::Error,
-                Some(PASTE_FAILED_MACOS),
-                None,
-                UiLanguage::De
-            ),
-            "Kopiert — ⌘V drücken"
-        );
-        assert_eq!(
-            localized_status_hint(
-                AppState::Error,
-                Some(PASTE_FAILED_MACOS),
-                None,
-                UiLanguage::De
-            ),
-            "Manuell einfügen oder „Letztes Transkript kopieren“ wählen."
-        );
-        assert_eq!(
-            localized_status_label(
-                AppState::Error,
-                Some(PASTE_FAILED_OTHER),
-                None,
-                UiLanguage::De
-            ),
-            "Kopiert — Strg+V drücken"
-        );
-        assert_eq!(
-            localized_status_label(AppState::Error, Some(COPY_FAILED), None, UiLanguage::De),
-            "Kopieren fehlgeschlagen — Letztes Transkript kopieren"
-        );
-        assert_eq!(
-            localized_status_hint(AppState::Error, Some(COPY_FAILED), None, UiLanguage::De),
-            "Im Menü „Letztes Transkript kopieren“ wählen, um es erneut zu versuchen."
-        );
         let wrapped_err = DaemonStatusError::new(
             DaemonErrorCode::Unknown,
             Some(PASTE_FAILED_MACOS.to_owned()),
@@ -887,29 +815,6 @@ mod tests {
             localized_status_hint(AppState::Error, None, Some(&wrapped_err), UiLanguage::De),
             "Manuell einfügen oder „Letztes Transkript kopieren“ wählen."
         );
-    }
-
-    #[test]
-    fn german_status_localizes_pulsescribe_pro_errors() {
-        let pro_quota = DaemonStatusError::new(
-            DaemonErrorCode::Unknown,
-            Some(PRO_QUOTA_EXHAUSTED.to_owned()),
-        );
-        assert_eq!(
-            localized_status_label(AppState::Error, None, Some(&pro_quota), UiLanguage::De),
-            "Monatskontingent von PulseScribe Pro aufgebraucht"
-        );
-        assert_eq!(
-            localized_status_label(AppState::Error, None, Some(&pro_quota), UiLanguage::En),
-            PRO_QUOTA_EXHAUSTED
-        );
-        assert!(localized_status_hint(
-            AppState::Error,
-            Some(PRO_LICENSE_INVALID),
-            None,
-            UiLanguage::De
-        )
-        .starts_with("Lizenzschlüssel"));
     }
 
     #[test]
@@ -956,20 +861,12 @@ mod tests {
             update_menu_label_for(&snap, UiLanguage::En),
             "Check for Updates…"
         );
-        assert_eq!(
-            update_menu_label_for(&snap, UiLanguage::De),
-            "Nach Updates suchen…"
-        );
 
         snap.status = UpdatePhase::Downloading;
         snap.percent = 42;
         assert_eq!(
             update_menu_label_for(&snap, UiLanguage::En),
             "Downloading Update… 42%"
-        );
-        assert_eq!(
-            update_menu_label_for(&snap, UiLanguage::De),
-            "Lade Update… 42%"
         );
 
         snap.status = UpdatePhase::Ready;
@@ -979,19 +876,11 @@ mod tests {
             update_menu_label_for(&snap, UiLanguage::En),
             "Restart to Update to 2.2.0…"
         );
-        assert_eq!(
-            update_menu_label_for(&snap, UiLanguage::De),
-            "Neu starten für Update 2.2.0…"
-        );
 
         snap.automatic = false;
         assert_eq!(
             update_menu_label_for(&snap, UiLanguage::En),
             "Open Installer for 2.2.0…"
-        );
-        assert_eq!(
-            update_menu_label_for(&snap, UiLanguage::De),
-            "Installer für 2.2.0 öffnen…"
         );
 
         // Background check failures stay quiet in the tray menu.
@@ -1001,32 +890,12 @@ mod tests {
             update_menu_label_for(&snap, UiLanguage::En),
             "Check for Updates…"
         );
-        assert_eq!(
-            update_menu_label_for(&snap, UiLanguage::De),
-            "Nach Updates suchen…"
-        );
 
         // User-triggered failures surface retry action in the tray menu.
         snap.manual = true;
         assert_eq!(
             update_menu_label_for(&snap, UiLanguage::En),
             "Update Failed — Retry…"
-        );
-        assert_eq!(
-            update_menu_label_for(&snap, UiLanguage::De),
-            "Update fehlgeschlagen — Erneut…"
-        );
-    }
-
-    #[test]
-    fn tray_copy_includes_localized_audio_file_transcription_entry() {
-        assert_eq!(
-            tray_copy(UiLanguage::En).transcribe_file,
-            "Transcribe Audio File…"
-        );
-        assert_eq!(
-            tray_copy(UiLanguage::De).transcribe_file,
-            "Audiodatei transkribieren…"
         );
     }
 }

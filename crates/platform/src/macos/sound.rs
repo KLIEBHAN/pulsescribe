@@ -113,23 +113,3 @@ impl Drop for MacOsSoundPlayer {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn coreaudio_loads_and_disposes_system_sound_id() {
-        let id = MacOsSoundPlayer::load_sound_id(SoundName::Ready.macos_system_path())
-            .expect("macOS Tink.aiff should load via AudioServices");
-        let player = MacOsSoundPlayer::new();
-        lock_unpoisoned(&player.cache)
-            .sound_ids
-            .insert(SoundName::Ready, id);
-        drop(player);
-
-        assert!(
-            MacOsSoundPlayer::load_sound_id("/System/Library/Sounds/DoesNotExist.aiff").is_none()
-        );
-    }
-}

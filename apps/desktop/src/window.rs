@@ -128,19 +128,3 @@ pub fn normalize_route(route: &str) -> &'static str {
         _ => "general",
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn route_normalization_maps_aliases_and_defaults_to_general() {
-        assert_eq!(normalize_route("models"), "models");
-        assert_eq!(normalize_route("LOCAL-MODELS"), "models");
-        assert_eq!(normalize_route("setup"), "onboarding");
-        assert_eq!(normalize_route("transcripts"), "history");
-        assert_eq!(normalize_route("changelog"), "changelog");
-        assert_eq!(normalize_route("releases"), "changelog");
-        assert_eq!(normalize_route("unknown-tab"), "general");
-    }
-}

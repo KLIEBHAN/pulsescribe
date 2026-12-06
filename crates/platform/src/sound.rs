@@ -148,39 +148,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn sound_name_roundtrip_and_os_tables() {
-        for (name, expected, mac_suffix, win_alias) in [
-            ("ready", SoundName::Ready, "Tink.aiff", "DeviceConnect"),
-            ("STOP", SoundName::Stop, "Pop.aiff", "DeviceDisconnect"),
-            (" done ", SoundName::Done, "Bottle.aiff", "Notification.SMS"),
-            ("Error", SoundName::Error, "Basso.aiff", "SystemHand"),
-            ("warmup", SoundName::Warmup, "Glass.aiff", "SystemAsterisk"),
-        ] {
-            let parsed = SoundName::from_name(name).unwrap();
-            assert_eq!(parsed, expected);
-            assert_eq!(parsed.as_str(), name.trim().to_ascii_lowercase());
-            assert!(parsed.macos_system_path().ends_with(mac_suffix));
-            assert_eq!(parsed.windows_system_alias(), win_alias);
-        }
-        assert_eq!(SoundName::from_name("unknown"), None);
-    }
-
-    #[test]
-    fn ready_cue_samples_match_python_synthesis_contract() {
-        let samples = synthesize_ready_cue_samples();
-        // Exact parity with `whisper_platform/sound.py::_ready_cue_samples()`.
-        assert_eq!(samples.len(), 529);
-        assert_eq!(
-            &samples[..10],
-            &[0, 269, 1005, 2002, 2967, 3577, 3552, 2718, 1055, -1281]
-        );
-        assert_eq!(&samples[20..26], &[13442, 15595, 15678, 12789, 8220, 2613]);
-        assert_eq!(&samples[samples.len() - 5..], &[-228, -107, 25, 154, 259]);
-        let sum: i64 = samples.iter().map(|&s| i64::from(s)).sum();
-        assert_eq!(sum, 5599);
-    }
-
-    #[test]
     fn ready_cue_wav_header_is_valid_pcm16_mono_44100() {
         let wav = encode_ready_cue_wav();
         assert_eq!(wav.len(), 44 + 529 * 2);

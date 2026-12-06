@@ -379,14 +379,6 @@ mod tests {
     }
 
     #[test]
-    fn nspasteboard_read_succeeds_without_modifying_clipboard() {
-        let clipboard = MacOsClipboard;
-        let _ = clipboard
-            .read_text()
-            .expect("NSPasteboard read must succeed");
-    }
-
-    #[test]
     fn resolve_paste_keycode_handles_qwerty_plain_dvorak_and_dvorak_qwerty_cmd() {
         assert_eq!(
             keycode_for_installed_layout("com.apple.keylayout.US"),

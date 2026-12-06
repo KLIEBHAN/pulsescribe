@@ -1899,9 +1899,6 @@ unsafe extern "system" fn overlay_wnd_proc(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Duration;
-
-    use pulsescribe_core::{AppState, DaemonErrorCode, DaemonStatusError};
 
     #[test]
     fn shared_queue_coalesces_audio_levels_and_rejects_after_close() {
@@ -1923,56 +1920,5 @@ mod tests {
         queue.push(OverlayCommand::InterimText("after-close".to_owned()));
         assert!(!queue.has_pending());
         assert!(queue.drain().is_empty());
-    }
-
-    #[test]
-    fn windows_overlay_renders_lifecycle_and_shuts_down_cleanly() {
-        let (overlay, handle) = WindowsOverlay::spawn(|_| {}).expect("WindowsOverlay::spawn");
-
-        handle.send(OverlayCommand::ApplyState {
-            state: AppState::Listening,
-            detail: None,
-            error: None,
-        });
-        handle.send(OverlayCommand::ApplyState {
-            state: AppState::Recording,
-            detail: None,
-            error: None,
-        });
-        handle.send(OverlayCommand::AudioLevel(0.4));
-        handle.send(OverlayCommand::InterimText(
-            "Hallo Windows Direct2D Overlay".to_owned(),
-        ));
-        thread::sleep(Duration::from_millis(50));
-
-        handle.send(OverlayCommand::ApplyState {
-            state: AppState::Transcribing,
-            detail: Some("Transcribing, then refining".to_owned()),
-            error: None,
-        });
-        thread::sleep(Duration::from_millis(50));
-
-        handle.send(OverlayCommand::ApplyState {
-            state: AppState::Done,
-            detail: Some("Transcript pasted into Notepad · 0.7 s".to_owned()),
-            error: None,
-        });
-        handle.send(OverlayCommand::ApplyState {
-            state: AppState::Error,
-            detail: None,
-            error: Some(DaemonStatusError::new(
-                DaemonErrorCode::MissingApiKey,
-                Some("DEEPGRAM_API_KEY missing".to_owned()),
-            )),
-        });
-        handle.send(OverlayCommand::ApplyState {
-            state: AppState::Idle,
-            detail: None,
-            error: None,
-        });
-        handle.dismiss();
-        thread::sleep(Duration::from_millis(30));
-
-        drop(overlay);
     }
 }

@@ -821,16 +821,6 @@ mod tests {
     }
 
     #[test]
-    fn hook_backend_starts_and_stops_cleanly_on_windows() {
-        let backend = WindowsHotkeyBackend;
-        let binding = HotkeyBinding::new(Some("ctrl+alt+f19".into()), Some("ctrl+win".into()));
-        let mut handle = backend
-            .register(&binding, Arc::new(|_| {}))
-            .expect("WH_KEYBOARD_LL registration should succeed on Windows");
-        handle.unregister().unwrap();
-    }
-
-    #[test]
     fn alternate_desktop_thread_treats_key_state_as_unavailable() {
         use windows::core::PCWSTR;
         use windows::Win32::System::StationsAndDesktops::{

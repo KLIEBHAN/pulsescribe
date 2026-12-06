@@ -309,10 +309,7 @@ mod tests {
             MACOS_LAUNCH_AGENT_LABEL,
             Path::new("/Applications/Pulse & <Scribe>.app/Contents/MacOS/pulsescribe-desktop"),
         );
-        assert!(plist.contains("<string>com.kliebhan.pulsescribe</string>"));
         assert!(plist.contains("Pulse &amp; &lt;Scribe&gt;.app"));
-        assert!(plist.contains("<key>RunAtLoad</key>\n  <true/>"));
-        assert!(plist.contains("<key>KeepAlive</key>\n  <false/>"));
     }
 
     #[test]

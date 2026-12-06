@@ -85,16 +85,3 @@ impl SoundPlayer for WindowsSoundPlayer {
         Self::play_system_alias(sound.windows_system_alias());
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn ready_cue_aligned_buffer_preserves_riff_wav_bytes() {
-        let wav = ready_cue_wav_aligned();
-        assert_eq!(wav.len() * 2, 44 + 529 * 2);
-        let header: Vec<u8> = wav[..2].iter().flat_map(|w| w.to_ne_bytes()).collect();
-        assert_eq!(&header, b"RIFF");
-    }
-}

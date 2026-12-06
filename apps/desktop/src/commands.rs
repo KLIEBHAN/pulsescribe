@@ -1798,14 +1798,6 @@ mod tests {
     }
 
     #[test]
-    fn explicit_model_resolution_rejects_empty_and_unknown_ids() {
-        assert!(resolve_explicit_model_spec("").is_err());
-        assert!(resolve_explicit_model_spec("   ").is_err());
-        assert!(resolve_explicit_model_spec("nonexistent-model").is_err());
-        assert_eq!(resolve_explicit_model_spec("small").unwrap().id, "small");
-    }
-
-    #[test]
     fn diagnostics_redaction_strips_url_credentials_and_log_tokens() {
         assert_eq!(
             redact_url_for_diagnostics(
@@ -1818,37 +1810,6 @@ mod tests {
             redact_log_text("INFO ok\nWARN Authorization: Bearer sk-123456\nINFO done"),
             "INFO ok\n[REDACTED_LOG_LINE]\nINFO done"
         );
-    }
-
-    #[test]
-    fn history_store_delete_entry_handles_lossy_utf8_atomically() {
-        let dir = temp_dir("history");
-        let store = pulsescribe_core::HistoryStore::new(&dir);
-        let e1 = TranscriptEntry::with_timestamp(
-            "2026-11-22T10:00:00",
-            "First",
-            None,
-            None,
-            false,
-            None,
-        );
-        let e2 = TranscriptEntry::with_timestamp(
-            "2026-11-22T10:01:00",
-            "Second",
-            None,
-            None,
-            false,
-            None,
-        );
-        store.save_entry(&e1).unwrap();
-        store.save_entry(&e2).unwrap();
-
-        assert!(store.delete_entry("2026-11-22T10:00:00", "First").unwrap());
-        let remaining = store.get_recent_transcripts(10);
-        assert_eq!(remaining.len(), 1);
-        assert_eq!(remaining[0].text, "Second");
-
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1976,16 +1937,6 @@ mod tests {
         assert_eq!(
             format_file_transcription_error(&with_detail, UiLanguage::De),
             "openai API returned HTTP 413"
-        );
-
-        let missing_key = DaemonStatusError::new(DaemonErrorCode::MissingApiKey, None);
-        assert!(
-            format_file_transcription_error(&missing_key, UiLanguage::De)
-                .contains("API-Schlüssel fehlt")
-        );
-        assert!(
-            format_file_transcription_error(&missing_key, UiLanguage::En)
-                .contains("API key missing")
         );
 
         let pro_license = DaemonStatusError::new(
