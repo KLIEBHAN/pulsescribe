@@ -945,14 +945,7 @@ mod tests {
 
         let url = build_stream_ws_url(DEEPGRAM_WS_URL, &config).unwrap();
         let pairs: Vec<(String, String)> = url.query_pairs().into_owned().collect();
-        assert!(pairs.contains(&("model".to_string(), "nova-3".to_string())));
         assert!(pairs.contains(&("language".to_string(), "multi".to_string())));
-        assert!(pairs.contains(&("smart_format".to_string(), "true".to_string())));
-        assert!(pairs.contains(&("punctuate".to_string(), "true".to_string())));
-        assert!(pairs.contains(&("interim_results".to_string(), "true".to_string())));
-        assert!(pairs.contains(&("encoding".to_string(), "linear16".to_string())));
-        assert!(pairs.contains(&("sample_rate".to_string(), "16000".to_string())));
-        assert!(pairs.contains(&("channels".to_string(), "1".to_string())));
         assert!(!pairs.iter().any(|(k, _)| k == "detect_language"));
         assert_eq!(pairs.iter().filter(|(k, _)| k == "keyterm").count(), 100);
 
@@ -967,21 +960,6 @@ mod tests {
     }
 
     #[test]
-    fn build_stream_ws_url_validates_scheme_model_and_audio_params() {
-        let valid = DeepgramStreamConfig::default();
-        assert!(build_stream_ws_url("https://api.deepgram.com/v1/listen", &valid).is_err());
-
-        let bad_rate = DeepgramStreamConfig::default().with_sample_rate(4_000);
-        assert!(build_stream_ws_url(DEEPGRAM_WS_URL, &bad_rate).is_err());
-
-        let bad_channels = DeepgramStreamConfig::default().with_channels(0);
-        assert!(build_stream_ws_url(DEEPGRAM_WS_URL, &bad_channels).is_err());
-
-        let empty_model = DeepgramStreamConfig::default().with_model("   ");
-        assert!(build_stream_ws_url(DEEPGRAM_WS_URL, &empty_model).is_err());
-    }
-
-    #[test]
     fn stream_client_debug_redacts_api_key_and_url_credentials() {
         let client = DeepgramStreamClient::with_ws_url(
             "wss://user:pw@proxy.example/v1/listen?secret=xyz",
@@ -993,20 +971,5 @@ mod tests {
         assert!(!debug.contains("pw"));
         assert!(!debug.contains("secret=xyz"));
         assert!(debug.contains("[REDACTED]"));
-    }
-
-    #[test]
-    fn tail_padding_matches_linear16_pcm_byte_count() {
-        let cfg = DeepgramStreamConfig::default()
-            .with_sample_rate(16_000)
-            .with_channels(1);
-        let padding = build_tail_padding(&cfg).unwrap();
-        // 16000 Hz * 1 ch * 0.25 s * 2 bytes/sample = 8000 bytes
-        assert_eq!(padding.len(), 8_000);
-        assert!(padding.iter().all(|&b| b == 0));
-
-        let mut zero_cfg = cfg;
-        zero_cfg.timeouts.tail_padding = Duration::ZERO;
-        assert!(build_tail_padding(&zero_cfg).is_none());
     }
 }

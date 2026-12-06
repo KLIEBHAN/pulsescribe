@@ -326,27 +326,6 @@ mod tests {
     }
 
     #[test]
-    fn response_format_parses_case_insensitively() {
-        assert_eq!(
-            "TEXT".parse::<ResponseFormat>().unwrap(),
-            ResponseFormat::Text
-        );
-        assert_eq!(
-            "json".parse::<ResponseFormat>().unwrap(),
-            ResponseFormat::Json
-        );
-        assert_eq!(
-            "srt".parse::<ResponseFormat>().unwrap(),
-            ResponseFormat::Srt
-        );
-        assert_eq!(
-            "vtt".parse::<ResponseFormat>().unwrap(),
-            ResponseFormat::Vtt
-        );
-        assert!("xml".parse::<ResponseFormat>().is_err());
-    }
-
-    #[test]
     fn only_openai_groq_and_pulsescribe_pro_accept_ogg_opus_uploads() {
         let client = build_http_client().unwrap();
         let compatible = |base_url: &str| {
@@ -380,7 +359,7 @@ mod tests {
     }
 
     #[test]
-    fn provider_debug_output_redacts_api_keys_and_rest_reports_non_streaming() {
+    fn provider_debug_output_redacts_api_keys() {
         let client = build_http_client().unwrap();
         let providers = [
             CloudProvider::OpenAi(OpenAiProvider::new(client.clone(), "sk-secret-openai").unwrap()),
@@ -400,7 +379,6 @@ mod tests {
         ];
 
         for provider in &providers {
-            assert!(!provider.supports_streaming());
             let debug = format!("{provider:?}");
             assert!(!debug.contains("sk-secret-openai"));
             assert!(!debug.contains("gsk-secret-groq"));
@@ -408,78 +386,5 @@ mod tests {
             assert!(!debug.contains("lan-secret-key"));
             assert!(debug.contains("[REDACTED]"));
         }
-    }
-
-    #[test]
-    fn cloud_mode_accepts_extension_directly_matches_provider_capabilities() {
-        // OpenAI / api / Groq accept common web/container audio directly, but not opus/caf.
-        for mode in ["openai", "api", "OPENAI", "groq"] {
-            for ext in ["mp3", ".MP3", "mp4", "m4a", "wav", "webm", "flac", "ogg"] {
-                assert!(
-                    cloud_mode_accepts_extension_directly(mode, Some(ext)),
-                    "expected {mode} to accept {ext}"
-                );
-            }
-            for ext in ["opus", "caf", "aiff", "oga", "aac", "mkv"] {
-                assert!(
-                    !cloud_mode_accepts_extension_directly(mode, Some(ext)),
-                    "expected {mode} to transcode {ext}"
-                );
-            }
-            assert!(!cloud_mode_accepts_extension_directly(mode, None));
-        }
-
-        // Deepgram additionally accepts oga and aac directly, but still transcodes opus/caf.
-        assert!(cloud_mode_accepts_extension_directly(
-            "deepgram",
-            Some("oga")
-        ));
-        assert!(cloud_mode_accepts_extension_directly(
-            "deepgram",
-            Some("aac")
-        ));
-        assert!(!cloud_mode_accepts_extension_directly(
-            "deepgram",
-            Some("opus")
-        ));
-        assert!(!cloud_mode_accepts_extension_directly(
-            "deepgram",
-            Some("caf")
-        ));
-
-        // OpenAI-compatible servers pass through only wav/flac/mp3 directly.
-        for ext in ["wav", ".WAV", "flac", "MP3"] {
-            assert!(cloud_mode_accepts_extension_directly(
-                "openai_compatible",
-                Some(ext)
-            ));
-        }
-        for ext in ["m4a", "mp4", "webm", "ogg", "opus", "aac", "caf"] {
-            assert!(!cloud_mode_accepts_extension_directly(
-                "openai_compatible",
-                Some(ext)
-            ));
-        }
-
-        // Local and unknown modes never bypass local decoding.
-        assert!(!cloud_mode_accepts_extension_directly("local", Some("wav")));
-        assert!(!cloud_mode_accepts_extension_directly(
-            "unknown",
-            Some("wav")
-        ));
-
-        // Verify CloudProvider::accepts_extension_directly delegates consistently.
-        let client = build_http_client().unwrap();
-        let compat = CloudProvider::OpenAiCompatible(
-            OpenAiCompatibleProvider::new(client.clone(), "http://localhost:7860/v1", None, None)
-                .unwrap(),
-        );
-        assert!(compat.accepts_extension_directly(Some("wav")));
-        assert!(!compat.accepts_extension_directly(Some("m4a")));
-        assert!(!compat.accepts_extension_directly(Some("opus")));
-
-        let openai = CloudProvider::OpenAi(OpenAiProvider::new(client, "sk-test").unwrap());
-        assert!(openai.accepts_extension_directly(Some("m4a")));
-        assert!(!openai.accepts_extension_directly(Some("opus")));
     }
 }

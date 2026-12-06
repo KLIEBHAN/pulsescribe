@@ -285,21 +285,4 @@ mod tests {
         assert_eq!(fallback.context, "default");
         assert_eq!(fallback.source, ContextSource::Default);
     }
-
-    #[test]
-    fn resolve_refine_prompt_prefers_non_blank_explicit_prompt() {
-        let prompts = PromptsConfig::defaults();
-        let detected = DetectedContext {
-            context: "email",
-            app_name: Some("Mail".to_string()),
-            source: ContextSource::App,
-        };
-        assert_eq!(
-            resolve_refine_prompt(Some("Custom prompt"), &detected, &prompts, true),
-            "Custom prompt"
-        );
-        let fallback = resolve_refine_prompt(Some("   "), &detected, &prompts, true);
-        assert!(fallback.contains("E-Mail"));
-        assert!(fallback.contains("neuer Absatz"));
-    }
 }

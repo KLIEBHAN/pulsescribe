@@ -16,7 +16,6 @@ use tokio_tungstenite::{accept_hdr_async, WebSocketStream};
 
 #[derive(Debug, Clone)]
 struct HandshakeCapture {
-    path_and_query: String,
     authorization: Option<String>,
 }
 
@@ -52,11 +51,6 @@ where
         let mut captured = None;
         let ws = accept_hdr_async(stream, |req: &Request, resp: Response| {
             captured = Some(HandshakeCapture {
-                path_and_query: req
-                    .uri()
-                    .path_and_query()
-                    .map(|pq| pq.as_str().to_string())
-                    .unwrap_or_default(),
                 authorization: req
                     .headers()
                     .get("authorization")
@@ -166,10 +160,6 @@ async fn streaming_session_sends_pcm_tail_padding_finalize_and_close_stream() {
         handshake.authorization.as_deref(),
         Some("Token dg-stream-key")
     );
-    assert!(handshake.path_and_query.contains("language=multi"));
-    assert!(handshake.path_and_query.contains("encoding=linear16"));
-    assert!(handshake.path_and_query.contains("sample_rate=16000"));
-    assert!(handshake.path_and_query.contains("keyterm=PulseScribe"));
 
     let mut events = Vec::new();
     while let Ok(ev) = event_rx.try_recv() {

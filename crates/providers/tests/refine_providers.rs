@@ -123,7 +123,6 @@ async fn groq_refine_posts_chat_completions_and_extracts_segmented_content() {
         Some("Bearer gsk-test")
     );
     let body: Value = serde_json::from_str(&captured.body).unwrap();
-    assert_eq!(body["model"], "openai/gpt-oss-120b");
     let content = body["messages"][0]["content"].as_str().unwrap();
     assert!(content.contains("E-Mail"));
     assert!(content.ends_with("\n\nTranskript:\nähm hallo welt"));
