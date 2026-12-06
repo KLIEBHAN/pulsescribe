@@ -7,8 +7,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::daemon_status_feedback::{
-    build_daemon_status_label, normalize_daemon_status_text, parse_app_state_or_idle,
-    PRO_LICENSE_INVALID,
+    build_daemon_status_label, normalize_daemon_status_text, PRO_LICENSE_INVALID,
 };
 use crate::overlay_style::{OverlayAction, OverlayBarMode, OverlayTone};
 use crate::state::AppState;
@@ -315,15 +314,6 @@ pub fn describe_overlay_content(
         }
         AppState::Idle => OverlayContent::default(),
     }
-}
-
-/// Convenience wrapper accepting raw state strings (e.g. `"RECORDING"`, `"no_speech"`).
-pub fn describe_overlay_content_for_str(
-    state: Option<&str>,
-    text: Option<&str>,
-    max_chars: usize,
-) -> OverlayContent {
-    describe_overlay_content(parse_app_state_or_idle(state), text, max_chars)
 }
 
 #[cfg(test)]

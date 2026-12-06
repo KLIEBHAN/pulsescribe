@@ -88,8 +88,4 @@ impl DaemonEventBus {
     pub fn subscribe(&self) -> broadcast::Receiver<DaemonEvent> {
         self.tx.subscribe()
     }
-
-    pub fn subscriber_count(&self) -> usize {
-        self.tx.receiver_count()
-    }
 }

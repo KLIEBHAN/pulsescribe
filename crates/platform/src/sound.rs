@@ -41,18 +41,6 @@ impl SoundName {
         }
     }
 
-    /// Parses a sound identifier case-insensitively.
-    pub fn from_name(raw: &str) -> Option<Self> {
-        match raw.trim().to_ascii_lowercase().as_str() {
-            "ready" => Some(Self::Ready),
-            "stop" => Some(Self::Stop),
-            "done" => Some(Self::Done),
-            "error" => Some(Self::Error),
-            "warmup" => Some(Self::Warmup),
-            _ => None,
-        }
-    }
-
     /// Built-in macOS system sound path matching `MACOS_SYSTEM_SOUNDS`.
     pub const fn macos_system_path(self) -> &'static str {
         match self {
