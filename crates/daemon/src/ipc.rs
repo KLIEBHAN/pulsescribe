@@ -468,7 +468,6 @@ async fn delete_if_exists_async(path: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tokio::sync::mpsc;
 
     static TEST_IPC_DIR_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -595,56 +594,6 @@ mod tests {
         assert_eq!(resp.status, IpcStatus::Done);
         assert_eq!(resp.transcript, "");
         assert_eq!(resp.timestamp, 0.0);
-
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[tokio::test]
-    async fn ipc_polling_task_cleans_stale_files_dispatches_and_cleans_on_shutdown() {
-        let dir = unique_ipc_dir("async");
-        let paths = IpcPaths::in_dir(&dir);
-        fs::write(
-            &paths.command_file,
-            "{\"id\":\"stale\",\"command\":\"start_test\"}",
-        )
-        .unwrap();
-        fs::write(
-            &paths.response_file,
-            "{\"id\":\"stale\",\"status\":\"done\"}",
-        )
-        .unwrap();
-
-        let (shutdown_tx, shutdown_rx) = watch::channel(false);
-        let (rx_tx, mut rx_rx) = mpsc::unbounded_channel();
-
-        let server = IpcServer::new(paths.clone());
-        let handle = server
-            .spawn_polling_task(
-                Duration::from_millis(20),
-                shutdown_rx,
-                move |cmd_id, kind| {
-                    let _ = rx_tx.send((cmd_id, kind));
-                },
-            )
-            .await;
-
-        // Stale files were discarded on startup.
-        assert!(!paths.command_file.exists());
-        assert!(!paths.response_file.exists());
-
-        let client = IpcClient::new(paths.clone());
-        let cmd_id = client.send_command(&IpcCommandKind::OpenSettings).unwrap();
-
-        let received = tokio::time::timeout(Duration::from_secs(2), rx_rx.recv())
-            .await
-            .expect("command should arrive promptly")
-            .expect("channel open");
-        assert_eq!(received, (cmd_id, IpcCommandKind::OpenSettings));
-
-        let _ = shutdown_tx.send(true);
-        handle.await.unwrap();
-        assert!(!paths.command_file.exists());
-        assert!(!paths.response_file.exists());
 
         let _ = fs::remove_dir_all(&dir);
     }

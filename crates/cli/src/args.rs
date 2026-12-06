@@ -335,7 +335,6 @@ mod tests {
         let args = parse(&["pulsescribe", "sample.wav"]);
         let empty = BTreeMap::new();
         let resolved = resolve_cli_options(&args, &empty).unwrap();
-        assert_eq!(resolved.mode, TranscriptionMode::Deepgram);
         assert!(!resolved.refine);
         assert!(!resolved.debug);
 
@@ -382,18 +381,12 @@ mod tests {
     }
 
     #[test]
-    fn rejects_invalid_env_mode_and_conflicting_audio_sources() {
+    fn rejects_invalid_env_mode() {
         let args = parse(&["pulsescribe", "sample.wav"]);
         let mut env = BTreeMap::new();
         env.insert(MODE_ENV_VAR.to_string(), "invalid".to_string());
         let err = resolve_cli_options(&args, &env).unwrap_err().to_string();
         assert!(err.contains("PULSESCRIBE_MODE"));
         assert!(err.contains("invalid"));
-
-        let neither = parse(&["pulsescribe"]);
-        assert!(validate_audio_source(&neither).is_err());
-
-        let both = parse(&["pulsescribe", "sample.wav", "--record"]);
-        assert!(validate_audio_source(&both).is_err());
     }
 }

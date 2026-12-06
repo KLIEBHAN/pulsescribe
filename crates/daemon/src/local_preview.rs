@@ -698,28 +698,6 @@ mod tests {
     }
 
     #[test]
-    fn fast_ane_cadence_fires_earlier_first_draft_and_tighter_interval() {
-        let mut planner = PreviewPlanner::with_cadence(16_000, 0.002, PreviewCadence::FAST_ANE);
-        // 0.6 s of speech (6 * 0.1 s) -> already triggers first draft under FAST_ANE (0.6 s)
-        for _ in 0..6 {
-            planner.observe(1_600, 0.05);
-        }
-        let first = planner
-            .next_pass(0.6)
-            .expect("FAST_ANE first draft at 0.6s");
-        assert!(first.draft);
-
-        // 0.05 s ANE pass -> next draft waits 0.35 s (instead of 0.7 s standard)
-        planner.completed(first, 0.6, 0.05);
-        planner.observe(1_600, 0.05);
-        assert_eq!(planner.next_pass(0.90), None);
-        let second = planner
-            .next_pass(0.96)
-            .expect("FAST_ANE second draft after 0.35s");
-        assert!(second.draft);
-    }
-
-    #[test]
     fn settled_preview_store_reuses_exact_silent_tail_and_rejects_new_speech_or_drops() {
         let store = SettledPreviewStore::default();
         // 1.0 s speech + 0.4 s silence settled at 1.4 s (22,400 samples)

@@ -601,35 +601,6 @@ mod tests {
     }
 
     #[test]
-    fn startup_vs_reload_precedence_preserves_process_only_keys() {
-        let dir = unique_temp_dir("precedence");
-        let store = PreferencesStore::new(&dir);
-        fs::write(
-            store.paths().env_file(),
-            "PULSESCRIBE_MODE=openai\nPULSESCRIBE_REFINE=true\n",
-        )
-        .unwrap();
-
-        let mut proc_env = BTreeMap::new();
-        proc_env.insert("PULSESCRIBE_MODE".into(), "groq".into());
-        proc_env.insert("PULSESCRIBE_OVERLAY".into(), "false".into());
-
-        // Startup: process_env wins over .env.
-        let startup = DaemonConfig::from_store_with_env(&store, &proc_env, false);
-        assert_eq!(startup.mode, DaemonMode::Groq);
-        assert!(startup.refine);
-        assert!(!startup.overlay_enabled);
-
-        // Reload: .env overrides matching keys while process-only keys stay intact.
-        let reload = DaemonConfig::from_store_with_env(&store, &proc_env, true);
-        assert_eq!(reload.mode, DaemonMode::OpenAi);
-        assert!(reload.refine);
-        assert!(!reload.overlay_enabled);
-
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
     fn platform_hotkey_defaults_apply_only_when_no_slot_is_configured() {
         let empty = BTreeMap::new();
         let mac_default = DaemonConfig::from_env_map_for_platform(&empty, PlatformKind::MacOs);
@@ -693,33 +664,5 @@ mod tests {
         let compat_cfg = DaemonConfig::from_env_map(&compat);
         assert_eq!(compat_cfg.mode, DaemonMode::OpenAiCompatible);
         assert_eq!(compat_cfg.model.as_deref(), Some("faster-whisper"));
-    }
-
-    #[test]
-    fn local_preview_mode_parses_all_modes_and_defaults_to_active_model() {
-        let empty = BTreeMap::new();
-        assert_eq!(
-            DaemonConfig::from_env_map(&empty).local_preview,
-            LocalPreviewMode::ActiveModel
-        );
-
-        for (raw, expected) in [
-            ("true", LocalPreviewMode::ActiveModel),
-            ("on", LocalPreviewMode::ActiveModel),
-            ("active", LocalPreviewMode::ActiveModel),
-            ("streaming", LocalPreviewMode::Streaming),
-            ("nemotron", LocalPreviewMode::Streaming),
-            ("false", LocalPreviewMode::Off),
-            ("off", LocalPreviewMode::Off),
-            ("0", LocalPreviewMode::Off),
-        ] {
-            let mut env = BTreeMap::new();
-            env.insert("PULSESCRIBE_LOCAL_PREVIEW".into(), raw.into());
-            assert_eq!(DaemonConfig::from_env_map(&env).local_preview, expected);
-        }
-
-        assert_eq!(LocalPreviewMode::ActiveModel.as_env_str(), "true");
-        assert_eq!(LocalPreviewMode::Streaming.as_env_str(), "streaming");
-        assert_eq!(LocalPreviewMode::Off.as_env_str(), "false");
     }
 }

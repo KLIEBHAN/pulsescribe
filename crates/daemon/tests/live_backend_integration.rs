@@ -1567,12 +1567,11 @@ async fn local_mode_streaming_preview_emits_interim_text_and_final_offline_trans
         let mut events = handle.subscribe();
 
         handle.start_recording();
-        let interim = next_matching_event(
+        next_matching_event(
             &mut events,
             |e| matches!(e, DaemonEvent::InterimText { text, .. } if text.contains("Hallo")),
         )
         .await;
-        assert!(matches!(interim, DaemonEvent::InterimText { .. }));
         assert_eq!(preview_opens.load(Ordering::SeqCst), 1);
 
         handle.stop_recording();
@@ -1775,12 +1774,11 @@ async fn local_mode_streaming_preview_emits_interim_text_and_final_offline_trans
 
         handle.start_recording();
         // Draft pass holds back the trailing word ("Vorschau") while speaking.
-        let interim = next_matching_event(
+        next_matching_event(
             &mut events,
             |e| matches!(e, DaemonEvent::InterimText { text, .. } if text == "Hallo aktive"),
         )
         .await;
-        assert!(matches!(interim, DaemonEvent::InterimText { .. }));
         assert_eq!(
             preview_opens.load(Ordering::SeqCst),
             0,
@@ -1935,12 +1933,11 @@ async fn active_model_settled_preview_is_reused_as_final_transcript_after_pause(
 
     handle.start_recording();
     // Wait for the settled pass to reveal the full sentence (including final word + period).
-    let settled = next_matching_event(
+    next_matching_event(
         &mut events,
         |e| matches!(e, DaemonEvent::InterimText { text, .. } if text == "Hallo nach Pause."),
     )
     .await;
-    assert!(matches!(settled, DaemonEvent::InterimText { .. }));
     let calls_before_stop = transcribe_calls.load(Ordering::SeqCst);
     assert!(calls_before_stop >= 1);
 
