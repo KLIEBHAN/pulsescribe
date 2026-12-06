@@ -83,8 +83,12 @@ jobs:
       - name: Run Clippy (local ASR backends)
         run: cargo clippy -p pulsescribe-local-asr -p pulsescribe-daemon -p pulsescribe-cli -p pulsescribe-desktop --features all-local --all-targets -- -D warnings
 
+      # Only pulsescribe-local-asr has feature-gated tests. daemon and cli just forward the
+      # features; desktop reads them only for IS_FULL_VARIANT, which its tests never use (they pass
+      # the variant explicitly). Their tests already ran above, and the Clippy step covers their
+      # all-local build.
       - name: Run tests (local ASR backends)
-        run: cargo test -p pulsescribe-local-asr -p pulsescribe-daemon -p pulsescribe-cli -p pulsescribe-desktop --features all-local
+        run: cargo test -p pulsescribe-local-asr --features all-local
 
       - name: Run Swift bridge tests (macOS)
         if: runner.os == 'macOS'
