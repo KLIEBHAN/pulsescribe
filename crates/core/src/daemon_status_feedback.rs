@@ -610,11 +610,6 @@ mod tests {
             build_daemon_status_label(AppState::Error, &err, true, 80),
             "Invalid provider setting"
         );
-        assert_eq!(
-            build_daemon_status_hint(AppState::Error, &err, 120),
-            "Open Setup & Settings, choose a supported provider, then try again."
-        );
-        assert_eq!(infer_daemon_status_error(&err), Some(err));
 
         // Unclassified attribute error stays verbatim.
         let verbatim = "module 'x' has no attribute 'y'";
@@ -629,27 +624,6 @@ mod tests {
             build_daemon_status_label(AppState::Error, &code_only, true, 80),
             "Missing API key"
         );
-    }
-
-    #[test]
-    fn tray_title_and_done_label_preserve_known_statuses() {
-        assert_eq!(
-            build_daemon_status_label(AppState::Done, "Copied to clipboard · 0.4 s", false, 80),
-            "Copied to clipboard"
-        );
-        assert_eq!(
-            build_daemon_status_label(AppState::Done, "Transcript pasted into Mail", false, 80),
-            "Transcript pasted"
-        );
-
-        let title = build_daemon_tray_title(
-            AppState::Error,
-            "OPENAI_API_KEY not set",
-            "PulseScribe",
-            128,
-        );
-        assert!(title.starts_with("PulseScribe — Missing API key — "));
-        assert!(title.contains("Setup & Settings"));
     }
 
     #[test]

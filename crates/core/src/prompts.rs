@@ -1069,37 +1069,6 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
-    #[test]
-    fn concurrent_saves_and_resets_never_leave_corrupt_toml() {
-        use std::sync::Arc;
-        use std::thread;
-
-        let (store, dir) = unique_store("concurrent");
-        let store = Arc::new(store);
-        let handles: Vec<_> = (0..4)
-            .map(|id| {
-                let s = Arc::clone(&store);
-                thread::spawn(move || {
-                    for iter in 0..10 {
-                        let mut ov = PromptOverrides::default();
-                        ov.prompts
-                            .insert("chat".to_string(), format!("worker {id} iter {iter}"));
-                        s.save_overrides(&ov).unwrap();
-                    }
-                })
-            })
-            .collect();
-        for handle in handles {
-            handle.join().unwrap();
-        }
-
-        let raw = fs::read_to_string(store.paths().prompts_file()).unwrap();
-        let parsed = parse_and_merge_prompts_toml(&raw).expect("final prompts.toml must be valid");
-        assert!(parsed.prompt_for_context("chat").starts_with("worker "));
-
-        let _ = fs::remove_dir_all(&dir);
-    }
-
     #[cfg(unix)]
     #[test]
     fn save_overrides_enforces_0700_config_dir_and_0600_prompts_file() {

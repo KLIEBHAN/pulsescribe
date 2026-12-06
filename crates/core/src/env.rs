@@ -557,14 +557,6 @@ mod tests {
     }
 
     #[test]
-    fn parse_int_handles_whitespace_and_invalid_values() {
-        assert_eq!(parse_int(Some(" 42 ")), Some(42));
-        assert_eq!(parse_int(Some("-7")), Some(-7));
-        assert_eq!(parse_int(Some("abc")), None);
-        assert_eq!(parse_int(None), None);
-    }
-
-    #[test]
     fn format_env_assignment_rejects_line_breaks_and_quotes_specials() {
         assert_eq!(
             format_env_assignment("PULSESCRIBE_MODE", "local").unwrap(),

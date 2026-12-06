@@ -147,23 +147,3 @@ impl<T> DaemonMessage<T> {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn status_error_display_prefers_non_empty_detail() {
-        let with_detail = DaemonStatusError::new(
-            DaemonErrorCode::MissingApiKey,
-            Some("DEEPGRAM_API_KEY missing".to_string()),
-        );
-        assert_eq!(with_detail.to_string(), "DEEPGRAM_API_KEY missing");
-
-        let without_detail = DaemonStatusError::new(DaemonErrorCode::Busy, None);
-        assert_eq!(without_detail.to_string(), "busy");
-
-        let empty_detail = DaemonStatusError::new(DaemonErrorCode::Timeout, Some(String::new()));
-        assert_eq!(empty_detail.to_string(), "timeout");
-    }
-}

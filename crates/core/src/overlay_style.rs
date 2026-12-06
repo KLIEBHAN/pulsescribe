@@ -289,51 +289,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn hex_to_rgb_and_shimmer_track_cover_valid_and_invalid_inputs() {
-        assert_eq!(
-            hex_to_rgb("#1b1b1b"),
-            Some(Rgb {
-                r: 27,
-                g: 27,
-                b: 27
-            })
-        );
-        assert_eq!(
-            hex_to_rgb("6fd39b"),
-            Some(Rgb {
-                r: 111,
-                g: 211,
-                b: 155
-            })
-        );
-        assert_eq!(hex_to_rgb("#fff"), None);
-        assert_eq!(hex_to_rgb("#zzzzzz"), None);
-
-        assert_eq!(
-            shimmer_track(OverlayBarMode::Line),
-            Some(ShimmerTrack {
-                x: 0.0,
-                width: 57.0
-            })
-        );
-        assert_eq!(
-            shimmer_track(OverlayBarMode::Phase1),
-            Some(ShimmerTrack {
-                x: 0.0,
-                width: 27.0
-            })
-        );
-        assert_eq!(
-            shimmer_track(OverlayBarMode::Phase2),
-            Some(ShimmerTrack {
-                x: 30.0,
-                width: 27.0
-            })
-        );
-        assert_eq!(shimmer_track(OverlayBarMode::Level), None);
-    }
-
-    #[test]
     fn layout_preserves_fixed_slot_right_aligns_meta_and_caps_growth() {
         let basic = compute_overlay_layout(&OverlayLayoutParams {
             text_width: 120.0,

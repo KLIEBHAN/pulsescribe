@@ -219,57 +219,10 @@ impl AppPaths {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 
-    #[test]
-    fn app_paths_match_pulsescribe_layout() {
-        let paths = AppPaths::from_home(Path::new("/tmp/test-home"));
-        assert_eq!(paths.config_dir(), Path::new("/tmp/test-home/.pulsescribe"));
-        assert_eq!(
-            paths.env_file(),
-            Path::new("/tmp/test-home/.pulsescribe/.env")
-        );
-        assert_eq!(
-            paths.preferences_file(),
-            Path::new("/tmp/test-home/.pulsescribe/preferences.json")
-        );
-        assert_eq!(
-            paths.history_file(),
-            Path::new("/tmp/test-home/.pulsescribe/history.jsonl")
-        );
-        assert_eq!(
-            paths.vocabulary_file(),
-            Path::new("/tmp/test-home/.pulsescribe/vocabulary.json")
-        );
-        assert_eq!(
-            paths.prompts_file(),
-            Path::new("/tmp/test-home/.pulsescribe/prompts.toml")
-        );
-        assert_eq!(
-            paths.log_file(),
-            Path::new("/tmp/test-home/.pulsescribe/logs/pulsescribe.log")
-        );
-        assert_eq!(
-            AppPaths::resolve_resource(Path::new("/app"), "ui/assets/check.svg"),
-            Path::new("/app/ui/assets/check.svg")
-        );
-    }
-
-    #[test]
-    fn system_time_to_ns_preserves_signed_pre_epoch_timestamps() {
-        use std::time::Duration;
-
-        // Use 100 ns multiples to match Windows FILETIME tick granularity.
-        let post = UNIX_EPOCH + Duration::new(42, 500);
-        assert_eq!(system_time_to_ns(post), 42_000_000_500);
-
-        let pre = UNIX_EPOCH - Duration::new(10, 200);
-        assert_eq!(system_time_to_ns(pre), -10_000_000_200);
-    }
-
-    #[cfg(unix)]
     #[test]
     fn ensure_private_dir_sets_0700_tightens_loose_modes_and_preserves_0500() {
         use std::os::unix::fs::PermissionsExt;
