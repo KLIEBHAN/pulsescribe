@@ -955,6 +955,14 @@ mod tests {
             .read_transcripts_from_offset(first_offset, Some(4))
             .is_empty());
 
+        // Delete removes exactly the matching entry and keeps the others.
+        let (first_ts, first_text) = (recent[1].timestamp.clone(), recent[1].text.clone());
+        assert!(!store.delete_entry(&first_ts, "other text").unwrap());
+        assert!(store.delete_entry(&first_ts, &first_text).unwrap());
+        let remaining = store.get_recent_transcripts(10);
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].text, "Second line");
+
         store.clear().unwrap();
         assert!(store.get_recent_transcripts(10).is_empty());
         // Idempotent clear on absent file.

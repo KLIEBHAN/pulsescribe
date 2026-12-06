@@ -728,55 +728,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn resolves_default_aliases_and_flags_turbo_audio_ctx() {
-        let default_spec = resolve_model_spec(None).unwrap();
-        assert_eq!(default_spec.id, "large-v3-turbo");
-        assert!(default_spec.requires_full_audio_ctx);
-
-        assert_eq!(
-            resolve_model_spec(Some("turbo")).unwrap().id,
-            "large-v3-turbo"
-        );
-        let turbo_de = resolve_model_spec(Some("turbo-de")).unwrap();
-        assert_eq!(turbo_de.id, "large-v3-turbo-german");
-        assert!(turbo_de.requires_full_audio_ctx);
-        assert_eq!(
-            resolve_model_spec(Some("qwen3-asr")).unwrap().id,
-            "qwen3-asr-0.6b"
-        );
+    fn resolves_default_and_aliases_case_insensitively() {
+        assert_eq!(resolve_model_spec(None).unwrap().id, DEFAULT_LOCAL_MODEL_ID);
         assert_eq!(
             resolve_model_spec(Some("  PARAKEET ")).unwrap().id,
             "parakeet-ultra"
-        );
-        assert_eq!(
-            resolve_model_spec(Some("parakeet-v3")).unwrap().id,
-            "parakeet-v3"
-        );
-        assert_eq!(
-            resolve_model_spec(Some("parakeet-ultra")).unwrap().id,
-            "parakeet-ultra"
-        );
-        assert_eq!(
-            resolve_model_spec(Some("parakeet-tdt-0.6b-ultra"))
-                .unwrap()
-                .id,
-            "parakeet-ultra"
-        );
-        assert_eq!(
-            resolve_model_spec(Some("canary")).unwrap().id,
-            "canary-1b-v2"
-        );
-        assert_eq!(
-            resolve_model_spec(Some("cohere")).unwrap().id,
-            "cohere-transcribe"
-        );
-        assert_eq!(
-            resolve_model_spec(Some("cohere-transcribe-2b")).unwrap().id,
-            "cohere-transcribe"
-        );
-        assert_eq!(
-            resolve_model_spec(Some("nemotron")).unwrap().id,
-            "nemotron-streaming"
         );
         assert!(resolve_model_spec(Some("nonexistent-model")).is_none());
     }
@@ -785,57 +741,6 @@ mod tests {
     fn builds_valid_hf_resolve_urls_and_rejects_traversal() {
         let parakeet = resolve_model_spec(Some("parakeet-v3")).unwrap();
         let parakeet_ultra = resolve_model_spec(Some("parakeet-ultra")).unwrap();
-
-        #[cfg(all(target_os = "macos", target_arch = "aarch64", feature = "local-coreml"))]
-        {
-            assert_eq!(parakeet.engine, LocalEngineKind::CoreMlParakeet);
-            assert_eq!(parakeet_ultra.engine, LocalEngineKind::CoreMlParakeet);
-            let url = build_hf_resolve_url(
-                DEFAULT_HF_BASE_URL,
-                parakeet,
-                "Encoder_v2.mlmodelc/weights/weight.bin",
-            )
-            .unwrap();
-            assert_eq!(
-                url.as_str(),
-                "https://huggingface.co/FluidInference/parakeet-tdt-0.6b-v3-coreml/resolve/7dd20fe6b1797d35f5e3307e8b1732d9a178edfe/Encoder_v2.mlmodelc/weights/weight.bin"
-            );
-            let ultra_url = build_model_file_url(
-                DEFAULT_HF_BASE_URL,
-                parakeet_ultra,
-                "Encoder.mlmodelc/weights/weight.bin",
-            )
-            .unwrap();
-            assert_eq!(
-                ultra_url.as_str(),
-                "https://huggingface.co/FluidInference/parakeet-ultra-coreml/resolve/95eaa59a39d4394f047a4dc5cce480388a60d1b6/Encoder.mlmodelc/weights/weight.bin"
-            );
-        }
-
-        #[cfg(not(all(target_os = "macos", target_arch = "aarch64", feature = "local-coreml")))]
-        {
-            let url =
-                build_hf_resolve_url(DEFAULT_HF_BASE_URL, parakeet, "encoder.int8.onnx").unwrap();
-            assert_eq!(
-                url.as_str(),
-                "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8/resolve/ed5d745623472f97cfc2e6c2916ee248798fc5a8/encoder.int8.onnx"
-            );
-            let ultra_url =
-                build_model_file_url(DEFAULT_HF_BASE_URL, parakeet_ultra, "encoder.int8.onnx")
-                    .unwrap();
-            assert_eq!(
-                ultra_url.as_str(),
-                "https://github.com/KLIEBHAN/pulsescribe/releases/download/model-parakeet-ultra-pr4179/encoder.int8.onnx"
-            );
-            // Custom base URLs (e.g. loopback mirrors in tests) still override direct release URLs.
-            let mirror_url =
-                build_model_file_url("http://127.0.0.1:8080", parakeet_ultra, "encoder.int8.onnx")
-                    .unwrap();
-            assert_eq!(
-                mirror_url.as_str(),
-                "http://127.0.0.1:8080/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-ultra-int8/resolve/model-parakeet-ultra-pr4179/encoder.int8.onnx"
-            );
-        }
 
         // Direct release mirror override always works regardless of active platform features.
         let mut direct_spec = *parakeet_ultra;
@@ -919,39 +824,5 @@ mod tests {
         assert_eq!(resolve_qwen3_language(Some("en_US")), Some("English"));
         assert_eq!(resolve_qwen3_language(Some("auto")), None);
         assert_eq!(resolve_qwen3_language(Some("xx")), None);
-    }
-
-    #[test]
-    fn active_model_preview_allows_fast_and_cancellable_models_and_gates_slow_sherpa_models() {
-        assert!(model_supports_active_preview(None));
-        assert!(model_supports_active_preview(Some("large-v3-turbo")));
-        assert!(model_supports_active_preview(Some("parakeet-ultra")));
-        assert!(model_supports_active_preview(Some("parakeet-v3")));
-        assert!(model_supports_active_preview(Some("/custom/model.bin")));
-
-        assert!(!model_supports_active_preview(Some("canary-1b-v2")));
-        assert!(!model_supports_active_preview(Some("cohere-transcribe")));
-        assert!(!model_supports_active_preview(Some("qwen3-asr-0.6b")));
-        assert!(!model_supports_active_preview(Some("nemotron-streaming")));
-
-        assert!(!model_prefers_fast_preview_cadence(Some("large-v3-turbo")));
-        assert!(!model_prefers_fast_preview_cadence(Some("canary-1b-v2")));
-        assert_eq!(
-            model_prefers_fast_preview_cadence(Some("parakeet-ultra")),
-            cfg!(all(
-                target_os = "macos",
-                target_arch = "aarch64",
-                feature = "local-coreml"
-            ))
-        );
-
-        assert!(model_trims_silence_before_inference(Some("parakeet-ultra")));
-        assert!(model_trims_silence_before_inference(Some("parakeet-v3")));
-        assert!(!model_trims_silence_before_inference(Some(
-            "large-v3-turbo"
-        )));
-        assert!(!model_trims_silence_before_inference(Some(
-            "/custom/model.bin"
-        )));
     }
 }

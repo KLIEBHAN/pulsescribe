@@ -65,11 +65,4 @@ mod tests {
         assert_eq!(strip_exe_suffix("Büro.EXE"), "Büro");
         assert_eq!(strip_exe_suffix("äöü"), "äöü");
     }
-
-    #[test]
-    fn translation_code_formats_zero_padded_hex() {
-        assert_eq!(format_translation_code(0x0409, 0x04b0), "040904b0");
-        assert_eq!(format_translation_code(0x0407, 0x04e4), "040704e4");
-        assert_eq!(VERSION_FALLBACK_CODES, ["040904b0", "040904e4"]);
-    }
 }

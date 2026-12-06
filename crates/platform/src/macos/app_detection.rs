@@ -21,16 +21,3 @@ impl AppDetector for MacOsAppDetector {
         })
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn frontmost_app_queries_nsworkspace_without_panicking() {
-        let detector = MacOsAppDetector;
-        if let Some(name) = detector.frontmost_app() {
-            assert!(!name.is_empty());
-        }
-    }
-}

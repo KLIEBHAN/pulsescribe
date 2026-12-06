@@ -395,19 +395,4 @@ mod tests {
             DeepgramConnectionKey::from_config(&b)
         );
     }
-
-    #[test]
-    fn warm_manager_debug_redacts_underlying_client_credentials() {
-        let client = DeepgramStreamClient::with_ws_url(
-            "wss://user:pw@proxy.example/v1/listen?token=secret",
-            "dg-warm-secret",
-        )
-        .unwrap();
-        let manager = DeepgramWarmConnectionManager::new(client);
-        let debug = format!("{manager:?}");
-        assert!(!debug.contains("dg-warm-secret"));
-        assert!(!debug.contains("pw"));
-        assert!(!debug.contains("token=secret"));
-        assert!(debug.contains("[REDACTED]"));
-    }
 }

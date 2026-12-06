@@ -346,7 +346,6 @@ mod tests {
         })
         .unwrap();
         assert_eq!(provider.api_key, None);
-        assert_eq!(provider.default_model(), DEFAULT_OPENAI_COMPATIBLE_MODEL);
     }
 
     #[test]

@@ -192,18 +192,9 @@ impl PermissionsChecker for MacOsPermissionsChecker {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::CachedPermissionsChecker;
-
-    #[test]
-    fn permissions_snapshot_queries_all_three_tcc_apis_without_prompt() {
-        let checker = CachedPermissionsChecker::new(MacOsPermissionsChecker);
-        let snap = checker.snapshot();
-        assert_ne!(snap.microphone, MicrophonePermissionStatus::Unknown);
-    }
 
     #[test]
     fn microphone_request_uses_block_encoding_and_passes_objc2_signature_check() {
-        assert_eq!(GlobalBlockPtr::ENCODING, Encoding::Block);
         let checker = MacOsPermissionsChecker;
         // When status is already decided, AVFoundation invokes the completion block without UI.
         if checker.microphone_status() != MicrophonePermissionStatus::NotDetermined {

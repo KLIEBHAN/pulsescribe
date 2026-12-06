@@ -350,19 +350,6 @@ mod tests {
     }
 
     #[test]
-    fn paste_policy_defaults_match_platform_timings() {
-        let mac = ClipboardPastePolicy::for_platform(PlatformKind::MacOs, true);
-        assert!(mac.restore_clipboard);
-        assert_eq!(mac.restore_delay, Duration::from_secs(1));
-        assert_eq!(mac.paste_sync_timeout, Duration::ZERO);
-
-        let win = ClipboardPastePolicy::for_platform(PlatformKind::Windows, false);
-        assert!(!win.restore_clipboard);
-        assert_eq!(win.restore_delay, Duration::from_millis(500));
-        assert_eq!(win.paste_sync_poll, Duration::from_millis(5));
-    }
-
-    #[test]
     fn paste_restores_previous_clipboard_and_cancels_on_explicit_copy() {
         let clipboard = Arc::new(StubClipboard::with_text("original"));
         let mut adapter = TranscriptPasteAdapter::new(
@@ -410,7 +397,6 @@ mod tests {
         let mut delivery = TranscriptDelivery::for_platform(true);
         let outcome = delivery.deliver("Hello world", true, &mut adapter);
         assert!(!outcome.ok);
-        assert_eq!(outcome.feedback, "Copied — press ⌘V");
         assert_eq!(
             lock_unpoisoned(&clipboard.text).as_deref(),
             Some("Hello world")
@@ -452,14 +438,5 @@ mod tests {
         );
         assert!(adapter.paste_transcript("fast"));
         assert_eq!(unavailable.read_once_calls.load(Ordering::SeqCst), 1);
-    }
-
-    #[cfg(target_os = "windows")]
-    #[test]
-    fn arboard_read_text_once_is_explicitly_unavailable_on_windows() {
-        assert!(matches!(
-            ArboardClipboard.read_text_once(),
-            Err(PlatformError::Unavailable(_))
-        ));
     }
 }

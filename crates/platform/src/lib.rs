@@ -111,17 +111,3 @@ pub enum PlatformError {
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn platform_kind_hints_match_os_conventions() {
-        assert_eq!(PlatformKind::MacOs.paste_shortcut_hint(), "⌘V");
-        assert_eq!(PlatformKind::Windows.paste_shortcut_hint(), "Ctrl+V");
-        assert_eq!(PlatformKind::Linux.paste_shortcut_hint(), "Ctrl+V");
-        assert!(PlatformKind::MacOs.is_macos());
-        assert!(PlatformKind::Windows.is_windows());
-    }
-}

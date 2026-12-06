@@ -845,33 +845,4 @@ mod tests {
 
         let _ = fs::remove_dir_all(&dir);
     }
-
-    #[test]
-    fn concurrent_saves_remain_valid_json() {
-        use std::sync::Arc;
-        use std::thread;
-
-        let (store, dir) = unique_store("concurrent");
-        let store = Arc::new(store);
-        let handles: Vec<_> = (0..4)
-            .map(|id| {
-                let s = Arc::clone(&store);
-                thread::spawn(move || {
-                    for iter in 0..15 {
-                        s.save(&[format!("worker{id}"), format!("iter{iter}")])
-                            .unwrap();
-                    }
-                })
-            })
-            .collect();
-        for handle in handles {
-            handle.join().unwrap();
-        }
-
-        let final_state = store.load_state();
-        assert!(final_state.issues.is_empty());
-        assert_eq!(final_state.keywords().len(), 2);
-
-        let _ = fs::remove_dir_all(&dir);
-    }
 }

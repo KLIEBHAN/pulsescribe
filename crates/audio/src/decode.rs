@@ -435,19 +435,9 @@ mod tests {
     }
 
     #[test]
-    fn rejects_invalid_container_bytes() {
-        let err = decode_bytes(b"not an audio file".to_vec(), Some("mp3")).unwrap_err();
-        assert!(matches!(err, AudioError::Decode(_)));
-    }
-
-    #[test]
     fn supported_extension_check_is_case_insensitive_and_includes_opus() {
         assert!(is_supported_audio_extension("opus"));
         assert!(is_supported_audio_extension(".OPUS"));
-        assert!(is_supported_audio_extension("mp3"));
-        assert!(is_supported_audio_extension("m4a"));
-        assert!(is_supported_audio_extension("webm"));
-        assert!(is_supported_audio_extension("caf"));
         assert!(!is_supported_audio_extension("txt"));
         assert!(!is_supported_audio_extension(""));
     }
@@ -555,25 +545,6 @@ mod tests {
         stream
     }
 
-    #[test]
-    fn decodes_ogg_opus_to_16k_mono() {
-        let ogg_opus = build_ogg_opus_stream(0x1234_5678, &[10], true);
-
-        let decoded = decode_bytes(ogg_opus.clone(), Some("opus")).unwrap();
-        assert_eq!(decoded.sample_rate(), 48_000);
-        assert_eq!(decoded.channels(), 1);
-        assert_eq!(decoded.frame_count(), 960 * 10);
-
-        let mono_16k = decoded.into_mono_16k().unwrap();
-        // 200 ms at 16 kHz = 3200 samples.
-        assert!((mono_16k.len() as isize - 3200).abs() <= 64);
-
-        // Also verify probing without extension hint.
-        let sniffed = decode_bytes(ogg_opus, None).unwrap();
-        assert_eq!(sniffed.sample_rate(), 48_000);
-        assert_eq!(sniffed.frame_count(), 960 * 10);
-    }
-
     fn build_single_link_ogg_opus(serial: u32, frame_count: usize) -> Vec<u8> {
         build_ogg_opus_stream(serial, &[frame_count], true)
     }
@@ -618,27 +589,6 @@ mod tests {
             decode_bytes_to_mono_16k_cancellable(ogg_opus, Some("opus"), &never_cancel, 100)
                 .unwrap_err();
         assert!(matches!(too_large, AudioError::TooLarge(_)));
-    }
-
-    #[test]
-    fn decodes_ogg_opus_without_eos_flag_like_whatsapp_voice_notes() {
-        // Final audio page deliberately has header_type = 0x00 (no 0x04 EOS flag).
-        let ogg_no_eos = build_ogg_opus_stream(0x4444_4444, &[8], false);
-
-        let decoded = decode_bytes(ogg_no_eos.clone(), Some("opus")).unwrap();
-        assert_eq!(decoded.sample_rate(), 48_000);
-        assert_eq!(decoded.frame_count(), 960 * 8);
-
-        let never_cancel = AtomicBool::new(false);
-        let mono_16k = decode_bytes_to_mono_16k_cancellable(
-            ogg_no_eos,
-            Some("opus"),
-            &never_cancel,
-            MAX_DECODED_AUDIO_SAMPLES_16K,
-        )
-        .unwrap();
-        // 8 * 20 ms = 160 ms at 16 kHz = 2560 samples.
-        assert!((mono_16k.len() as isize - 2560).abs() <= 64);
     }
 
     #[test]

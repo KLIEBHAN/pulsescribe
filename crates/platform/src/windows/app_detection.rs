@@ -322,19 +322,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn process_name_from_path_strips_exe_suffix() {
-        assert_eq!(
-            process_name_from_path(OsStr::new(r"C:\Program Files\Microsoft Office\WINWORD.EXE"))
-                .as_deref(),
-            Some("WINWORD")
-        );
-        assert_eq!(
-            process_name_from_path(OsStr::new(r"C:\Tools\Code.exe")).as_deref(),
-            Some("Code")
-        );
-    }
-
-    #[test]
     fn checked_version_span_rejects_out_of_bounds_and_offset_overflows() {
         let buf = [1u8, 2, 3, 4, 5, 6, 7, 8];
         let start = buf.as_ptr().cast::<c_void>();

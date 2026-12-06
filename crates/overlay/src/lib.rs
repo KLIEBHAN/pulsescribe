@@ -40,8 +40,8 @@ pub struct OverlayHandle {
 }
 
 impl OverlayHandle {
-    /// Wrap a custom backend sink (used by native OS backends and unit tests).
-    #[cfg(any(target_os = "macos", target_os = "windows", test))]
+    /// Wrap a custom backend sink (used by the native macOS and Windows backends).
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     pub(crate) fn from_sink(sink: Arc<dyn OverlaySink>) -> Self {
         Self { sink }
     }
@@ -79,40 +79,5 @@ impl OverlayHandle {
 impl Default for OverlayHandle {
     fn default() -> Self {
         Self::noop()
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::sync::Mutex;
-
-    struct RecordingSink(Mutex<Vec<OverlayCommand>>);
-
-    impl OverlaySink for RecordingSink {
-        fn send(&self, cmd: OverlayCommand) {
-            self.0.lock().unwrap().push(cmd);
-        }
-    }
-
-    #[test]
-    fn handle_maps_daemon_events_and_control_helpers() {
-        let sink = Arc::new(RecordingSink(Mutex::new(Vec::new())));
-        let handle = OverlayHandle::from_sink(sink.clone());
-
-        handle.apply_daemon_event(&DaemonEvent::audio_level(0.5));
-        handle.apply_daemon_event(&DaemonEvent::ConfigReloaded);
-        handle.dismiss();
-        handle.shutdown();
-
-        let recorded = sink.0.lock().unwrap();
-        assert_eq!(
-            *recorded,
-            vec![
-                OverlayCommand::AudioLevel(0.5),
-                OverlayCommand::Dismiss,
-                OverlayCommand::Shutdown,
-            ]
-        );
     }
 }

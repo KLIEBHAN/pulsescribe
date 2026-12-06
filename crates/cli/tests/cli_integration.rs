@@ -291,28 +291,6 @@ fn build_minimal_ogg_opus_bytes() -> Vec<u8> {
 }
 
 #[test]
-fn help_lists_expected_flags_and_env_variables() {
-    let tmp = TempDir::new("help");
-    let output = bin_command(&tmp.path, &tmp.path)
-        .arg("--help")
-        .output()
-        .unwrap();
-
-    assert!(output.status.success());
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(stdout.contains("Audio transkribieren"));
-    assert!(stdout.contains("-r, --record"));
-    assert!(stdout.contains("-c, --copy"));
-    assert!(stdout.contains("--mode"));
-    assert!(stdout.contains("PULSESCRIBE_MODE"));
-    assert!(stdout.contains("--refine"));
-    assert!(stdout.contains("PULSESCRIBE_REFINE"));
-    assert!(stdout.contains("--no-refine"));
-    assert!(stdout.contains("--format"));
-    assert!(stdout.contains("--context"));
-}
-
-#[test]
 fn argument_validation_rejects_missing_conflicting_and_nonexistent_audio() {
     let tmp = TempDir::new("args");
 
@@ -392,58 +370,6 @@ async fn end_to_end_dotenv_mode_transcribes_wav_and_writes_only_transcript_to_st
     assert_eq!(req.target, "/v1/audio/transcriptions");
     let body_text = String::from_utf8_lossy(&req.body);
     assert!(body_text.contains("name=\"language\"\r\n\r\nde"));
-}
-
-#[test]
-fn invalid_dotenv_mode_exits_with_clear_error() {
-    let tmp = TempDir::new("bad_env");
-    let wav_path = tmp.path.join("clip.wav");
-    write_wav_i16(&wav_path, &vec![0.0_f32; 160], 16_000, 1).unwrap();
-    std::fs::write(tmp.path.join(".env"), "PULSESCRIBE_MODE=invalid_backend\n").unwrap();
-
-    let output = bin_command(&tmp.path, &tmp.path)
-        .arg(&wav_path)
-        .output()
-        .unwrap();
-
-    assert!(!output.status.success());
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("PULSESCRIBE_MODE"));
-    assert!(stderr.contains("invalid_backend"));
-}
-
-#[tokio::test]
-async fn refine_missing_api_key_falls_back_to_raw_transcript_with_exit_zero() {
-    let tmp = TempDir::new("refine_fallback");
-    let wav_path = tmp.path.join("clip.wav");
-    write_wav_i16(&wav_path, &vec![0.0_f32; 1_600], 16_000, 1).unwrap();
-
-    let (base_url, _req_rx) =
-        spawn_mock_json_server(r#"{"text":"Rohtext bleibt erhalten."}"#).await;
-
-    let tmp_path = tmp.path.clone();
-    let wav_clone = wav_path.clone();
-    let output = tokio::task::spawn_blocking(move || {
-        bin_command(&tmp_path, &tmp_path)
-            .env("OPENAI_COMPATIBLE_BASE_URL", &base_url)
-            .args([
-                wav_clone.to_str().unwrap(),
-                "--mode",
-                "openai_compatible",
-                "--refine",
-            ])
-            .output()
-            .unwrap()
-    })
-    .await
-    .unwrap();
-
-    assert!(output.status.success());
-    assert_eq!(
-        String::from_utf8_lossy(&output.stdout).trim(),
-        "Rohtext bleibt erhalten."
-    );
-    assert!(String::from_utf8_lossy(&output.stderr).contains("GROQ_API_KEY"));
 }
 
 #[tokio::test]

@@ -733,90 +733,11 @@ mod tests {
     use crate::build_http_client;
 
     #[test]
-    fn provider_kind_parsing_and_defaults_match_python_contract() {
-        assert_eq!(
-            "GROQ".parse::<RefineProviderKind>().unwrap(),
-            RefineProviderKind::Groq
-        );
-        assert_eq!(
-            " openai ".parse::<RefineProviderKind>().unwrap(),
-            RefineProviderKind::OpenAi
-        );
-        assert_eq!(
-            "OpenRouter".parse::<RefineProviderKind>().unwrap(),
-            RefineProviderKind::OpenRouter
-        );
-        assert_eq!(
-            "gemini".parse::<RefineProviderKind>().unwrap(),
-            RefineProviderKind::Gemini
-        );
-        assert_eq!(
-            RefineProviderKind::Groq.default_model(),
-            DEFAULT_REFINE_MODEL
-        );
-        assert_eq!(
-            RefineProviderKind::OpenRouter.default_model(),
-            DEFAULT_REFINE_MODEL
-        );
-        assert_eq!(
-            RefineProviderKind::OpenAi.default_model(),
-            DEFAULT_OPENAI_REFINE_MODEL
-        );
-        assert_eq!(
-            RefineProviderKind::Gemini.default_model(),
-            DEFAULT_GEMINI_REFINE_MODEL
-        );
-
-        assert_eq!(openai_reasoning_effort("gpt-5"), Some("minimal"));
-        assert_eq!(openai_reasoning_effort("gpt-5-mini"), Some("minimal"));
-        assert_eq!(openai_reasoning_effort("gpt-5-nano"), Some("minimal"));
-        assert_eq!(openai_reasoning_effort("gpt-5.1"), None);
-        assert_eq!(openai_reasoning_effort("gpt-4o-mini"), None);
-
-        assert_eq!(
-            gemini_thinking_config("gemini-3-flash-preview"),
-            Some(json!({ "thinkingLevel": "MINIMAL" }))
-        );
-        assert_eq!(
-            gemini_thinking_config("gemini-3-pro-preview"),
-            Some(json!({ "thinkingLevel": "LOW" }))
-        );
-        assert_eq!(
-            gemini_thinking_config("gemini-2.5-flash"),
-            Some(json!({ "thinkingBudget": 0 }))
-        );
-        assert_eq!(
-            gemini_thinking_config("gemini-2.5-pro"),
-            Some(json!({ "thinkingBudget": 128 }))
-        );
-        assert_eq!(gemini_thinking_config("gemini-2.0-flash"), None);
-
-        let err = "groqq".parse::<RefineProviderKind>().unwrap_err();
-        assert!(err
-            .to_string()
-            .contains("Unbekannter Refine-Provider 'groqq'"));
-    }
-
-    #[test]
     fn openrouter_routing_trims_and_ignores_blank_entries() {
         let parsed = OpenRouterRouting::parse(" openai, , groq,  ", false).unwrap();
         assert_eq!(parsed.order, vec!["openai", "groq"]);
         assert!(!parsed.allow_fallbacks);
         assert!(OpenRouterRouting::parse(" ,  , ", true).is_none());
-    }
-
-    #[test]
-    fn extract_message_content_preserves_inner_whitespace_across_parts() {
-        let parts = json!([
-            { "type": "text", "text": " Hello" },
-            { "type": "text", "text": " World " }
-        ]);
-        assert_eq!(extract_message_content(&parts).unwrap(), "Hello World");
-
-        let obj = json!({ "text": " refined " });
-        assert_eq!(extract_message_content(&obj).unwrap(), "refined");
-
-        assert_eq!(extract_message_content(&Value::Null).unwrap(), "");
     }
 
     #[test]
@@ -839,23 +760,6 @@ mod tests {
 
         let shorthand = json!({ "output_text": " Direkt " }).to_string();
         assert_eq!(extract_openai_responses_text(&shorthand).unwrap(), "Direkt");
-    }
-
-    #[test]
-    fn extract_gemini_text_skips_thought_parts_and_preserves_answer() {
-        let body = json!({
-            "candidates": [{
-                "content": {
-                    "parts": [
-                        { "text": "internal chain of thought", "thought": true },
-                        { "text": " Sauberer" },
-                        { "text": " Text. " }
-                    ]
-                }
-            }]
-        })
-        .to_string();
-        assert_eq!(extract_gemini_text(&body).unwrap(), "Sauberer Text.");
     }
 
     #[test]

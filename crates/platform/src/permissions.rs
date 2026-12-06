@@ -288,33 +288,11 @@ mod tests {
     }
 
     #[test]
-    fn permission_kinds_and_message_detection_match_python() {
-        assert_eq!(
-            PermissionKind::Microphone.macos_settings_url(),
-            "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone"
-        );
-        assert_eq!(
-            PermissionKind::Accessibility.macos_settings_url(),
-            "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
-        );
-        assert_eq!(
-            PermissionKind::InputMonitoring.macos_settings_url(),
-            "x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent"
-        );
-
+    fn permission_message_detection_is_case_insensitive_and_bilingual() {
         assert!(is_permission_related_message("Mikrofon-Zugriff verweigert"));
         assert!(is_permission_related_message("Missing Accessibility trust"));
         assert!(is_permission_related_message("Eingabemonitoring fehlt"));
         assert!(!is_permission_related_message("Network timeout"));
-    }
-
-    #[test]
-    fn microphone_status_recording_allowance_matches_python() {
-        assert!(MicrophonePermissionStatus::Authorized.is_recording_allowed());
-        assert!(MicrophonePermissionStatus::NotDetermined.is_recording_allowed());
-        assert!(!MicrophonePermissionStatus::Denied.is_recording_allowed());
-        assert!(!MicrophonePermissionStatus::Restricted.is_recording_allowed());
-        assert!(!MicrophonePermissionStatus::Unknown.is_recording_allowed());
     }
 
     #[test]

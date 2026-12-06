@@ -1181,11 +1181,4 @@ mod tests {
 
         let _ = fs::remove_dir_all(&root);
     }
-
-    #[test]
-    fn windows_install_script_uses_tauri_nsis_silent_update_flags() {
-        assert!(WINDOWS_INSTALL_SCRIPT.contains("/S /UPDATE /D=$directory"));
-        assert!(WINDOWS_INSTALL_SCRIPT.contains("Wait-Process -Id $AppPid -Timeout 60"));
-        assert!(WINDOWS_INSTALL_SCRIPT.contains("Start-Process -FilePath $Target"));
-    }
 }

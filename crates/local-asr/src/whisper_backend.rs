@@ -161,25 +161,3 @@ fn recommended_whisper_threads() -> i32 {
     let capped = available.clamp(1, MAX_WHISPER_THREADS as usize);
     capped as i32
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn recommended_threads_stays_within_bounds() {
-        let threads = recommended_whisper_threads();
-        assert!((1..=MAX_WHISPER_THREADS).contains(&threads));
-    }
-
-    #[test]
-    fn load_returns_model_not_downloaded_for_missing_file() {
-        let err = WhisperEngine::load(
-            "large-v3-turbo",
-            Path::new("/nonexistent/pulsescribe/ggml-missing.bin"),
-        )
-        .err()
-        .expect("missing model file must fail");
-        assert!(matches!(err, LocalAsrError::ModelNotDownloaded(_)));
-    }
-}

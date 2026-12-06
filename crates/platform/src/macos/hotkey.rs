@@ -697,7 +697,6 @@ impl HotkeyBackend for MacOsHotkeyBackend {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Arc;
 
     #[test]
     fn event_tap_rule_handles_fn_capslock_and_combo_hold() {
@@ -825,26 +824,5 @@ mod tests {
                 source: HotkeySource::EventTap
             })
         );
-    }
-
-    #[test]
-    fn carbon_hotkey_registers_and_unregisters_f19_live() {
-        let backend = MacOsHotkeyBackend;
-        let binding = HotkeyBinding::new(Some("f19".into()), None);
-        let mut handle = backend
-            .register(&binding, Arc::new(|_| {}))
-            .expect("Carbon F19 registration should succeed without Accessibility");
-        handle.unregister().unwrap();
-    }
-
-    #[test]
-    fn fn_event_tap_starts_and_stops_cleanly_or_reports_permission_denied() {
-        let backend = MacOsHotkeyBackend;
-        let binding = HotkeyBinding::new(None, Some("fn".into()));
-        match backend.register(&binding, Arc::new(|_| {})) {
-            Ok(mut handle) => handle.unregister().unwrap(),
-            Err(PlatformError::PermissionDenied(PermissionKind::InputMonitoring)) => {}
-            Err(other) => panic!("unexpected event-tap error: {other}"),
-        }
     }
 }

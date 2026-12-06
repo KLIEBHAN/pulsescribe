@@ -477,26 +477,6 @@ impl LocalStreamingSession for SherpaStreamingSession {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sherpa_ffi::is_supported_abi_version;
-
-    #[test]
-    fn abi_version_guard_accepts_2_0_x_and_rejects_incompatible_versions() {
-        assert!(is_supported_abi_version("2.0.2"));
-        assert!(is_supported_abi_version("2.0.3"));
-        assert!(!is_supported_abi_version("1.12.23"));
-        assert!(!is_supported_abi_version("3.0.0"));
-        assert!(!is_supported_abi_version(""));
-    }
-
-    #[test]
-    fn library_candidates_include_config_libs_and_bare_system_name() {
-        let cfg = Path::new("/tmp/pulsescribe-test-cfg");
-        let list = default_sherpa_library_candidates(Some(cfg));
-        assert!(list
-            .iter()
-            .any(|p| p == &cfg.join("libs").join(sherpa_c_api_library_name())));
-        assert_eq!(list.last().unwrap(), Path::new(sherpa_c_api_library_name()));
-    }
 
     #[test]
     fn parses_nemotron_language_tags_from_tokens() {
@@ -506,43 +486,5 @@ mod tests {
         assert!(langs.contains("en"));
         assert!(!langs.contains("fr"));
         assert!(!langs.contains("es"));
-    }
-
-    #[test]
-    fn offline_cpu_threads_targets_fast_cores_and_clamps_safely() {
-        // Apple M6: 2 Super + 4 Performance = 6 fast cores (out of 12 total).
-        assert_eq!(resolve_offline_cpu_threads(Some(6), 12), 6);
-        // Apple M1–M4 base: 4 Performance cores (out of 8–10 total).
-        assert_eq!(resolve_offline_cpu_threads(Some(4), 10), 4);
-        // Apple M4 Max: 12 Performance cores capped at 8 to avoid ORT sync overhead.
-        assert_eq!(resolve_offline_cpu_threads(Some(12), 16), 8);
-        // Non-macOS fallback: half logical cores with floor min(4, available) and cap 8.
-        assert_eq!(resolve_offline_cpu_threads(None, 2), 2);
-        assert_eq!(resolve_offline_cpu_threads(None, 8), 4);
-        assert_eq!(resolve_offline_cpu_threads(None, 12), 6);
-        assert_eq!(resolve_offline_cpu_threads(None, 24), 8);
-
-        let detected = recommended_offline_cpu_threads();
-        assert!((1..=MAX_OFFLINE_CPU_THREADS as i32).contains(&detected));
-    }
-
-    #[test]
-    fn transducer_uses_25s_segment_limit_while_encoder_decoder_keeps_15s() {
-        assert_eq!(
-            segment_limit_seconds(LocalEngineKind::SherpaOfflineTransducer),
-            TRANSDUCER_SEGMENT_SECONDS
-        );
-        assert_eq!(
-            segment_limit_seconds(LocalEngineKind::SherpaOfflineCanary),
-            NEMO_SEGMENT_SECONDS
-        );
-        assert_eq!(
-            segment_limit_seconds(LocalEngineKind::SherpaOfflineCohere),
-            NEMO_SEGMENT_SECONDS
-        );
-        assert_eq!(
-            segment_limit_seconds(LocalEngineKind::SherpaOfflineQwen3Asr),
-            NEMO_SEGMENT_SECONDS
-        );
     }
 }

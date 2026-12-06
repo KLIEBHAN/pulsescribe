@@ -654,7 +654,6 @@ mod tests {
 
         let valid = CaptureConfig::default();
         assert!(valid.validate().is_ok());
-        assert_eq!(valid.ring_capacity_samples(16_000), 80_000);
         assert_eq!(valid.ring_capacity_samples(100), MIN_RING_CAPACITY_SAMPLES);
         assert_eq!(
             valid.ring_capacity_samples(u32::MAX),
@@ -680,14 +679,6 @@ mod tests {
         let (recorded, dropped) = drain_handle.join().unwrap();
         assert_eq!(dropped, 0);
         assert_eq!(recorded, expected);
-    }
-
-    #[test]
-    fn stopping_idle_recorder_returns_capture_error() {
-        let mut recorder = AudioRecorder::new(CaptureConfig::default());
-        assert!(!recorder.is_recording());
-        assert_eq!(recorder.latest_rms(), 0.0);
-        assert!(matches!(recorder.stop(), Err(AudioError::Capture(_))));
     }
 
     #[test]

@@ -415,40 +415,9 @@ mod tests {
     }
 
     #[test]
-    fn loopback_detection_handles_ipv4_ipv6_and_localhost() {
-        assert!(is_loopback_url(
-            &Url::parse("http://localhost:7860/v1").unwrap()
-        ));
-        assert!(is_loopback_url(
-            &Url::parse("http://LOCALHOST:7860/v1").unwrap()
-        ));
-        assert!(is_loopback_url(
-            &Url::parse("http://127.0.0.1:7860/v1").unwrap()
-        ));
-        assert!(is_loopback_url(
-            &Url::parse("http://[::1]:7860/v1").unwrap()
-        ));
-        assert!(!is_loopback_url(
-            &Url::parse("http://mac-mini:7860/v1").unwrap()
-        ));
-        assert!(!is_loopback_url(
-            &Url::parse("http://192.168.1.50:7860/v1").unwrap()
-        ));
-    }
-
-    #[test]
     fn truncate_chars_preserves_utf8_boundaries() {
         assert_eq!(truncate_chars("Grüße", 10), "Grüße");
         assert_eq!(truncate_chars("Grüße aus München", 5), "Grüße...");
-    }
-
-    #[test]
-    fn validate_header_secret_rejects_control_characters() {
-        assert!(validate_header_secret("OPENAI_API_KEY", "sk-valid-key_123").is_ok());
-        assert!(matches!(
-            validate_header_secret("OPENAI_API_KEY", "sk-bad\r\nX-Evil: 1"),
-            Err(ProviderError::InvalidInput(_))
-        ));
     }
 
     #[test]

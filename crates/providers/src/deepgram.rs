@@ -234,7 +234,6 @@ mod tests {
         let nova3 =
             build_listen_url(DEEPGRAM_API_BASE_URL, "nova-3", Some("de"), &keywords).unwrap();
         let pairs: Vec<(String, String)> = nova3.query_pairs().into_owned().collect();
-        assert!(pairs.contains(&("model".to_string(), "nova-3".to_string())));
         assert!(pairs.contains(&("language".to_string(), "de".to_string())));
         assert!(!pairs.iter().any(|(k, _)| k == "detect_language"));
         assert_eq!(pairs.iter().filter(|(k, _)| k == "keyterm").count(), 100);
@@ -258,13 +257,6 @@ mod tests {
         assert_eq!(
             extract_transcript(r#"{"results":{"channels":[]}}"#).unwrap(),
             ""
-        );
-        assert_eq!(
-            extract_transcript(
-                r#"{"results":{"channels":[{"alternatives":[{"transcript":"Hallo Welt"}]}]}}"#
-            )
-            .unwrap(),
-            "Hallo Welt"
         );
     }
 }

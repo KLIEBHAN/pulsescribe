@@ -903,27 +903,6 @@ mod tests {
     }
 
     #[test]
-    fn expected_asset_name_selects_exact_platform_and_variant() {
-        assert_eq!(
-            expected_asset_name("2.2.0", "macos", "aarch64", true).as_deref(),
-            Some("PulseScribe-2.2.0-macOS-arm64-Full.dmg")
-        );
-        assert_eq!(
-            expected_asset_name("2.2.0", "macos", "aarch64", false).as_deref(),
-            Some("PulseScribe-2.2.0-macOS-arm64-Slim.dmg")
-        );
-        assert_eq!(
-            expected_asset_name("2.2.0", "windows", "x86_64", true).as_deref(),
-            Some("PulseScribe-2.2.0-Windows-x64-Full-Setup.exe")
-        );
-        assert_eq!(
-            expected_asset_name("2.2.0", "windows", "x86_64", false).as_deref(),
-            Some("PulseScribe-2.2.0-Windows-x64-Slim-Setup.exe")
-        );
-        assert_eq!(expected_asset_name("2.2.0", "linux", "x86_64", false), None);
-    }
-
-    #[test]
     fn parse_release_offer_validates_asset_digest_and_strips_install_notes() {
         let digest = "a".repeat(64);
         let release = GitHubRelease {

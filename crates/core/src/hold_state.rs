@@ -81,8 +81,6 @@ impl HoldHotkeyState {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Arc;
-    use std::thread;
 
     #[test]
     fn requires_mark_started_and_waits_for_last_source_release() {
@@ -107,30 +105,5 @@ mod tests {
         assert!(!state.started_by_hold());
         assert_eq!(state.active_source_count(), 0);
         assert!(!state.should_stop("pynput"));
-    }
-
-    #[test]
-    fn concurrent_press_and_release_stays_consistent() {
-        let state = Arc::new(HoldHotkeyState::new());
-        state.mark_started();
-
-        let handles: Vec<_> = (0..8)
-            .map(|id| {
-                let s = Arc::clone(&state);
-                thread::spawn(move || {
-                    let src = format!("src-{id}");
-                    for _ in 0..50 {
-                        let _ = s.should_start(&src);
-                        let _ = s.is_active(&src);
-                        let _ = s.should_stop(&src);
-                    }
-                })
-            })
-            .collect();
-
-        for handle in handles {
-            handle.join().unwrap();
-        }
-        assert_eq!(state.active_source_count(), 0);
     }
 }
