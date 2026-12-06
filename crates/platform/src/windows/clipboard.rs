@@ -348,6 +348,19 @@ impl PasteKeySender for WindowsPasteKeySender {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Mutex;
+
+    static LIVE_CLIPBOARD_LOCK: Mutex<()> = Mutex::new(());
+
+    struct RestoreClipboardGuard(Option<String>);
+
+    impl Drop for RestoreClipboardGuard {
+        fn drop(&mut self) {
+            if let Some(prev) = self.0.as_deref() {
+                let _ = WindowsClipboard.write_text(prev);
+            }
+        }
+    }
 
     #[test]
     fn pending_keyups_tracks_only_pressed_keys_from_partial_send() {
@@ -359,5 +372,38 @@ mod tests {
         );
         assert_eq!(pending_keyups_after_partial_send(3, VK_V), vec![VK_CONTROL]);
         assert!(pending_keyups_after_partial_send(4, VK_V).is_empty());
+    }
+
+    #[test]
+    fn windows_clipboard_read_write_and_vk_resolution_work_live() {
+        let _guard = LIVE_CLIPBOARD_LOCK.lock().unwrap();
+        let clipboard = WindowsClipboard;
+        let previous = clipboard.read_text().ok().flatten();
+        let _restore = RestoreClipboardGuard(previous);
+
+        // Tolerate transient external clipboard contention on shared runners while verifying
+        // neither `read_text` nor `read_text_once` returns `Unavailable`.
+        assert!(matches!(
+            clipboard.read_text(),
+            Ok(_) | Err(PlatformError::Clipboard(_))
+        ));
+        assert!(matches!(
+            clipboard.read_text_once(),
+            Ok(_) | Err(PlatformError::Clipboard(_))
+        ));
+
+        // Verify window-owned write succeeds and persists after the owner window is destroyed.
+        let probe = "pulsescribe-win-clipboard-üöäß-✓";
+        clipboard
+            .write_text(probe)
+            .expect("window-owned Windows clipboard write should succeed");
+        assert_eq!(
+            clipboard
+                .read_text()
+                .expect("Windows clipboard read after write should succeed")
+                .as_deref(),
+            Some(probe)
+        );
+        assert_ne!(resolve_paste_vk().0, 0);
     }
 }

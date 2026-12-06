@@ -946,6 +946,11 @@ mod tests {
         let url = build_stream_ws_url(DEEPGRAM_WS_URL, &config).unwrap();
         let pairs: Vec<(String, String)> = url.query_pairs().into_owned().collect();
         assert!(pairs.contains(&("language".to_string(), "multi".to_string())));
+        // Raw PCM framing: a wrong value makes Deepgram decode noise without an error.
+        assert!(pairs.contains(&("encoding".to_string(), "linear16".to_string())));
+        assert!(pairs.contains(&("sample_rate".to_string(), "16000".to_string())));
+        assert!(pairs.contains(&("channels".to_string(), "1".to_string())));
+        assert!(pairs.contains(&("interim_results".to_string(), "true".to_string())));
         assert!(!pairs.iter().any(|(k, _)| k == "detect_language"));
         assert_eq!(pairs.iter().filter(|(k, _)| k == "keyterm").count(), 100);
 

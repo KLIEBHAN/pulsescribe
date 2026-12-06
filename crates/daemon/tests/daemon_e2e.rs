@@ -9,7 +9,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use pulsescribe_core::transcript_delivery::{LAST_TRANSCRIPT_COPIED, PASTED};
 use pulsescribe_core::{
-    AppState, DaemonErrorCode, HistoryStore, PreferencesStore, TranscriptClipboardBackend,
+    AppState, DaemonErrorCode, DaemonStatusError, HistoryStore, PreferencesStore,
+    TranscriptClipboardBackend,
 };
 use pulsescribe_daemon::{
     ActiveSession, DaemonConfig, DaemonEvent, DaemonPlatform, DaemonRuntime, DaemonRuntimeOptions,
@@ -145,6 +146,7 @@ impl HotkeyBackend for StubHotkeyBackend {
 enum FakeBackendBehavior {
     ReturnText(String),
     HangAfterStop,
+    FailMidCapture,
 }
 
 struct FakeDictationBackend {
@@ -179,13 +181,29 @@ impl DictationBackend for FakeDictationBackend {
         let mode = match &self.behavior {
             FakeBackendBehavior::ReturnText(text) => Some(text.clone()),
             FakeBackendBehavior::HangAfterStop => None,
+            FakeBackendBehavior::FailMidCapture => Some(String::new()),
         };
+        let fail_mid = matches!(self.behavior, FakeBackendBehavior::FailMidCapture);
 
         tokio::spawn(async move {
             *observed_context_app.lock().unwrap() = app_detector.frontmost_app();
             let _ = event_tx.send((run_id, PipelineEvent::CaptureStarted));
             let _ = event_tx.send((run_id, PipelineEvent::AudioLevel(0.42)));
             let _ = event_tx.send((run_id, PipelineEvent::SpeechDetected));
+
+            if fail_mid {
+                let _ = event_tx.send((
+                    run_id,
+                    PipelineEvent::Failed(DaemonStatusError::new(
+                        DaemonErrorCode::Connection,
+                        Some("stream dropped".into()),
+                    )),
+                ));
+                if cancel_rx.await.is_ok() {
+                    received_cancel.store(true, Ordering::Release);
+                }
+                return;
+            }
 
             tokio::select! {
                 biased;
@@ -387,7 +405,7 @@ async fn file_ipc_wizard_test_roundtrip_and_config_hot_reload() {
     let mut ipc_client = IpcClient::new(ipc_paths.clone());
 
     let cmd_id = ipc_client.send_command(&IpcCommandKind::StartTest).unwrap();
-    tokio::time::timeout(Duration::from_secs(2), async {
+    let rec_resp = tokio::time::timeout(Duration::from_secs(2), async {
         loop {
             if let Some(resp) = ipc_client.poll_response(&cmd_id) {
                 if resp.status == IpcStatus::Recording {
@@ -399,6 +417,7 @@ async fn file_ipc_wizard_test_roundtrip_and_config_hot_reload() {
     })
     .await
     .expect("IPC recording status should arrive");
+    assert_eq!(rec_resp.status, IpcStatus::Recording);
 
     let _ = ipc_client.send_command(&IpcCommandKind::StopTest).unwrap();
     let done_resp = tokio::time::timeout(Duration::from_secs(2), async {
@@ -448,7 +467,7 @@ async fn file_ipc_wizard_test_roundtrip_and_config_hot_reload() {
 }
 
 #[tokio::test]
-async fn watchdog_timeout_cancels_hung_session_and_recovers_idle() {
+async fn watchdog_timeout_and_mid_capture_failure_cancel_active_sessions_cleanly() {
     let dir = TempDir::new("watchdog-fail");
     let store = Arc::new(PreferencesStore::new(dir.path()));
     let clipboard = Arc::new(Mutex::new(RecordingClipboard::default()));
@@ -474,7 +493,7 @@ async fn watchdog_timeout_cancels_hung_session_and_recovers_idle() {
 
     let runtime = DaemonRuntime::spawn(
         Arc::clone(&store),
-        config,
+        config.clone(),
         platform,
         Arc::clone(&hang_backend) as Arc<dyn DictationBackend>,
         DaemonRuntimeOptions {
@@ -538,4 +557,47 @@ async fn watchdog_timeout_cancels_hung_session_and_recovers_idle() {
     assert_eq!(handle.state(), AppState::Idle);
     assert!(hang_backend.received_cancel.load(Ordering::Acquire));
     runtime.shutdown().await;
+
+    // Also verify mid-capture `PipelineEvent::Failed` dispatches an explicit `cancel_tx` signal.
+    let fail_backend = Arc::new(FakeDictationBackend::new(
+        FakeBackendBehavior::FailMidCapture,
+    ));
+    let fail_runtime = DaemonRuntime::spawn(
+        store,
+        config,
+        DaemonPlatform::noop(clipboard),
+        Arc::clone(&fail_backend) as Arc<dyn DictationBackend>,
+        DaemonRuntimeOptions {
+            enable_ipc: false,
+            enable_reload_watcher: false,
+            ..DaemonRuntimeOptions::default()
+        },
+    )
+    .await;
+    let fail_handle = fail_runtime.handle();
+    let mut fail_events = fail_handle.subscribe();
+    fail_handle.start_recording();
+    tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            if let Ok(DaemonEvent::StateChanged {
+                state: AppState::Error,
+                error: Some(err),
+                ..
+            }) = fail_events.recv().await
+            {
+                assert_eq!(err.code, DaemonErrorCode::Connection);
+                break;
+            }
+        }
+    })
+    .await
+    .expect("mid-capture failure should enter Error state");
+    tokio::time::timeout(Duration::from_secs(1), async {
+        while !fail_backend.received_cancel.load(Ordering::Acquire) {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("mid-capture failure should explicitly cancel the active session");
+    fail_runtime.shutdown().await;
 }

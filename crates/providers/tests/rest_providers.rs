@@ -375,7 +375,7 @@ async fn openai_and_groq_forward_vocabulary_prompt_and_respect_diarize_exclusion
 }
 
 #[tokio::test]
-async fn openai_whisper1_supports_srt_and_pretty_json_output() {
+async fn openai_whisper1_passes_srt_through_and_omits_auto_language() {
     let srt_payload = "1\n00:00:00,000 --> 00:00:01,500\nHallo Welt\n";
     let (base_url, req_rx) = spawn_mock_server(MockResponse::ok_text(srt_payload)).await;
     let audio = TempAudioFile::new("mp3", b"ID3-fake-mp3");

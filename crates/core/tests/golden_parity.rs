@@ -6,7 +6,9 @@ use pulsescribe_core::daemon_status_feedback::infer_daemon_status_error;
 use pulsescribe_core::env::{
     apply_env_updates_to_lines, parse_bool, parse_dotenv_str, parse_env_line,
 };
+use pulsescribe_core::hotkey::validate_macos_hotkey_change;
 use pulsescribe_core::vocabulary::parse_vocabulary_text;
+use pulsescribe_core::{HotkeyKind, HotkeyValidationContext};
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
@@ -19,6 +21,23 @@ struct CoreContracts {
     dotenv_resolve: DotenvResolveCase,
     vocabulary_parse_text: Vec<VocabParseCase>,
     daemon_status_infer_error: Vec<InferErrorCase>,
+    hotkey_macos_validation: Vec<MacosValidationCase>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MacosValidationCase {
+    name: String,
+    kind: String,
+    hotkey: String,
+    toggle_current: String,
+    hold_current: String,
+    replace_other: bool,
+    input_monitoring_allowed: bool,
+    carbon_ok: bool,
+    expected_normalized: String,
+    expected_level: String,
+    expected_message: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -156,6 +175,44 @@ fn daemon_error_inference_matches_python_golden_fixture() {
             case.expected_detail,
             "infer_error detail mismatch for {:?}",
             case.input
+        );
+    }
+}
+
+/// Settings-dialog validation: Toggle/Hold same-key and overlap conflicts, the
+/// Input Monitoring gate and the Carbon registration fallback.
+#[test]
+fn hotkey_validation_matches_python_golden_fixture() {
+    let contracts = load_contracts();
+
+    for case in &contracts.hotkey_macos_validation {
+        let ctx = HotkeyValidationContext {
+            toggle_current: case.toggle_current.clone(),
+            hold_current: case.hold_current.clone(),
+            replace_other: case.replace_other,
+            input_monitoring_allowed: case.input_monitoring_allowed,
+        };
+        let result = validate_macos_hotkey_change(
+            HotkeyKind::from_str_or_toggle(&case.kind),
+            Some(&case.hotkey),
+            &ctx,
+            |_| case.carbon_ok,
+        );
+        assert_eq!(
+            result.normalized, case.expected_normalized,
+            "normalized mismatch for '{}'",
+            case.name
+        );
+        assert_eq!(
+            result.level.as_str(),
+            case.expected_level,
+            "level mismatch for '{}'",
+            case.name
+        );
+        assert_eq!(
+            result.message, case.expected_message,
+            "message mismatch for '{}'",
+            case.name
         );
     }
 }

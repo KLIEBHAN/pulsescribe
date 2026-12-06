@@ -331,4 +331,22 @@ mod tests {
         assert_eq!(checked_version_span(&buf, mid, 5), None);
         assert_eq!(checked_version_span(&buf, std::ptr::null(), 2), None);
     }
+
+    #[test]
+    fn current_process_exe_path_and_detector_run_safely() {
+        let exe = WindowsAppDetector::process_exe_path(std::process::id())
+            .expect("current test process image path should resolve");
+        assert!(!exe.is_empty());
+
+        let detector = WindowsAppDetector::new();
+        let _ = detector.frontmost_app();
+        let _ = detector.frontmost_app_label();
+
+        let cmd_exe = OsStr::new(r"C:\Windows\System32\cmd.exe");
+        if Path::new(cmd_exe).exists() {
+            let label = read_executable_display_name(cmd_exe)
+                .expect("cmd.exe version resource should expose a display label");
+            assert!(!label.is_empty());
+        }
+    }
 }

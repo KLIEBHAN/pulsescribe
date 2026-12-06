@@ -40,7 +40,7 @@ pub struct OverlayHandle {
 }
 
 impl OverlayHandle {
-    /// Wrap a custom backend sink (used by native OS backends and unit tests).
+    /// Wrap a custom backend sink (used by the native macOS and Windows backends).
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     pub(crate) fn from_sink(sink: Arc<dyn OverlaySink>) -> Self {
         Self { sink }

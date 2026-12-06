@@ -597,4 +597,36 @@ mod tests {
 
         let _ = fs::remove_dir_all(&dir);
     }
+
+    #[tokio::test]
+    async fn polling_task_discards_stale_command_and_response_on_startup() {
+        let dir = unique_ipc_dir("stale");
+        let paths = IpcPaths::in_dir(&dir);
+        fs::write(
+            &paths.command_file,
+            "{\"id\":\"stale\",\"command\":\"start_test\"}",
+        )
+        .unwrap();
+        fs::write(
+            &paths.response_file,
+            "{\"id\":\"stale\",\"status\":\"done\"}",
+        )
+        .unwrap();
+
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        let handle = IpcServer::new(paths.clone())
+            .spawn_polling_task(Duration::from_millis(20), shutdown_rx, |_, kind| {
+                panic!("stale command from a previous run must not dispatch: {kind:?}")
+            })
+            .await;
+
+        // Cleanup runs before the task spawns; a leftover start_test would otherwise
+        // start recording at daemon launch.
+        assert!(!paths.command_file.exists());
+        assert!(!paths.response_file.exists());
+
+        let _ = shutdown_tx.send(true);
+        handle.await.unwrap();
+        let _ = fs::remove_dir_all(&dir);
+    }
 }
