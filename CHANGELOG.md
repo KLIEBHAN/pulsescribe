@@ -7,21 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.5.5] - 2026-12-06
+
 ### Changed
 
 - **Ogg Opus dictation uploads** – Desktop/daemon dictations for OpenAI, Groq, and PulseScribe Pro
   (`openai_compatible` at `pulsescribe.me`) now upload as 24 kbit/s Ogg Opus (pure-Rust `opus-rs`
   encoder, new `pulsescribe_audio::encode_ogg_opus_16k_mono`) instead of 16 kHz WAV, about 11x
   smaller, which cuts end-to-end latency on slow uplinks. Deepgram and other OpenAI-compatible
-  servers keep WAV, and a failed encode falls back to WAV.
+  servers keep WAV, and a failed encode falls back to WAV (#277).
 
 ### Fixed
 
 - **Clear PulseScribe Pro error messages** – For PulseScribe Pro (`openai_compatible` at
   `pulsescribe.me`), HTTP 401 now reads "PulseScribe Pro license key invalid or subscription ended"
   instead of "Missing API key", and HTTP 429 reads "PulseScribe Pro monthly quota used up" instead
-  of a connection error, with matching recovery hints in English and German (overlay, tray,
-  settings, and the audio-file popup). Other providers keep their messages.
+  of a connection error. Tray, settings, and the audio-file popup show both in English or German,
+  and tray and settings add a recovery hint; the English-only overlay offers a Settings link for the
+  license error. Other providers keep their messages (#278).
 
 ## [2.5.4] - 2026-11-30
 
