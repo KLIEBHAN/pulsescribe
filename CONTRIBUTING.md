@@ -53,9 +53,10 @@ cargo test --workspace
 cargo test -p pulsescribe-desktop
 cargo test -p pulsescribe-core
 
-# Local ASR feature matrix (requires cmake; plus Xcode/Swift 6 on Apple Silicon macOS)
+# Local ASR feature matrix (requires cmake; plus Xcode/Swift 6 on Apple Silicon macOS).
+# Only local-asr has feature-gated tests; Clippy covers the all-local build of its dependents.
 cargo clippy -p pulsescribe-local-asr -p pulsescribe-daemon -p pulsescribe-cli -p pulsescribe-desktop --features all-local --all-targets -- -D warnings
-cargo test -p pulsescribe-local-asr -p pulsescribe-daemon -p pulsescribe-cli -p pulsescribe-desktop --features all-local
+cargo test -p pulsescribe-local-asr --features all-local
 
 # FluidAudio Swift bridge tests (Apple Silicon macOS)
 (cd crates/local-asr/swift && swift test)
