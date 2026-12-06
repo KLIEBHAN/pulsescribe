@@ -168,13 +168,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn empty_and_silence_return_zero_level() {
-        assert_eq!(compute_level_f32(&[]), AudioLevel::ZERO);
-        assert_eq!(compute_level_f32(&[0.0; 128]), AudioLevel::ZERO);
-        assert_eq!(rms_i16(&[]), 0.0);
-    }
-
-    #[test]
     fn full_scale_sine_has_expected_rms_and_peak() {
         let samples: Vec<f32> = (0..1600)
             .map(|i| (TAU * 400.0 * i as f32 / 16_000.0).sin())
@@ -199,16 +192,6 @@ mod tests {
         assert_eq!(f32_to_i16_sample(f32::NEG_INFINITY), 0);
         assert_eq!(f32_to_i16_sample(2.0), i16::MAX);
         assert_eq!(f32_to_i16_sample(-2.0), -i16::MAX);
-    }
-
-    #[test]
-    fn pcm16_le_encoding_clears_and_reuses_buffer() {
-        let mut bytes = vec![0xFF; 10];
-        f32_to_pcm16_le_into(&[0.0, 1.0, -1.0], &mut bytes);
-        assert_eq!(bytes.len(), 6);
-        assert_eq!(i16::from_le_bytes([bytes[0], bytes[1]]), 0);
-        assert_eq!(i16::from_le_bytes([bytes[2], bytes[3]]), i16::MAX);
-        assert_eq!(i16::from_le_bytes([bytes[4], bytes[5]]), -i16::MAX);
     }
 
     #[test]

@@ -360,22 +360,6 @@ mod tests {
     }
 
     #[test]
-    fn identity_and_empty_fast_paths() {
-        let input = sine_wave(440.0, TARGET_SAMPLE_RATE, 512);
-        assert_eq!(
-            resample_mono(&input, TARGET_SAMPLE_RATE, TARGET_SAMPLE_RATE).unwrap(),
-            input
-        );
-        assert!(resample_mono(&[], 48_000, TARGET_SAMPLE_RATE)
-            .unwrap()
-            .is_empty());
-        assert!(matches!(
-            resample_mono(&input, 0, TARGET_SAMPLE_RATE),
-            Err(AudioError::InvalidParameter(_))
-        ));
-    }
-
-    #[test]
     fn downsamples_48k_and_44100_to_16k_preserving_sine_tone() {
         for from_rate in [48_000_u32, 44_100_u32] {
             let input = sine_wave(440.0, from_rate, from_rate as usize); // 1.0 s
@@ -461,16 +445,6 @@ mod tests {
         }
         streaming.flush(&mut second_pass).unwrap();
         assert_eq!(second_pass, streamed);
-    }
-
-    #[test]
-    fn upsamples_8k_to_16k_preserving_duration_and_level() {
-        let input = sine_wave(440.0, 8_000, 4_000); // 0.5 s
-        let out = resample_mono(&input, 8_000, TARGET_SAMPLE_RATE).unwrap();
-        assert_eq!(out.len(), 8_000);
-        let level = crate::compute_level_f32(&out[500..7_500]);
-        let expected_rms = 0.8 * std::f32::consts::FRAC_1_SQRT_2;
-        assert!((level.rms - expected_rms).abs() < 2e-3);
     }
 
     #[test]

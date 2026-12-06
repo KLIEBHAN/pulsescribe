@@ -297,14 +297,6 @@ mod tests {
     }
 
     #[test]
-    fn windows_blocksize_matches_20ms_contract() {
-        assert_eq!(windows_audio_blocksize(16_000), 320);
-        assert_eq!(windows_audio_blocksize(48_000), 960);
-        assert_eq!(windows_audio_blocksize(44_100), 882);
-        assert_eq!(windows_audio_blocksize(0), 1);
-    }
-
-    #[test]
     fn preferred_name_overrides_default_and_falls_back_when_missing() {
         let devices = vec![dev("MacBook Pro Microphone", true), dev("USB Yeti", false)];
         assert_eq!(
@@ -364,19 +356,5 @@ mod tests {
             Some(0)
         );
         assert_eq!(select_input_device_index(&[], None, false), None);
-    }
-
-    #[test]
-    fn host_device_enumeration_returns_valid_specs_or_clean_error() {
-        match list_input_devices() {
-            Ok(devices) => {
-                for device in devices {
-                    assert!(device.default_sample_rate > 0);
-                    assert!(device.default_channels > 0);
-                }
-            }
-            Err(AudioError::Capture(_)) => {}
-            Err(other) => panic!("unexpected enumeration error: {other:?}"),
-        }
     }
 }

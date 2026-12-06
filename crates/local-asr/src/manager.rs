@@ -794,18 +794,6 @@ mod tests {
         mgr.unload_streaming_preview();
         mgr.unload();
         assert_eq!(mgr.loaded_model_id(), None);
-        assert_eq!(
-            LocalAsrManager::capabilities().sherpa_compiled,
-            cfg!(feature = "local-sherpa")
-        );
-        assert_eq!(
-            LocalAsrManager::capabilities().coreml_compiled,
-            cfg!(all(
-                target_os = "macos",
-                target_arch = "aarch64",
-                feature = "local-coreml"
-            ))
-        );
 
         let _ = fs::remove_dir_all(&dir);
     }

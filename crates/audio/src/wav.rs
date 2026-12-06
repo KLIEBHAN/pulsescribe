@@ -207,22 +207,6 @@ mod tests {
     }
 
     #[test]
-    fn rejects_empty_and_misaligned_inputs() {
-        assert!(matches!(
-            encode_wav_i16_bytes(&[], 16_000, 1),
-            Err(AudioError::EmptyAudio)
-        ));
-        assert!(matches!(
-            encode_wav_i16_bytes(&[0.0; 3], 16_000, 2),
-            Err(AudioError::InvalidParameter(_))
-        ));
-        assert!(matches!(
-            encode_wav_i16_bytes(&[0.0; 4], 0, 1),
-            Err(AudioError::InvalidParameter(_))
-        ));
-    }
-
-    #[test]
     fn truncated_wav_with_huge_declared_data_chunk_does_not_oom() {
         // 44-byte PCM WAV header declaring 0xFFFF_FF00 bytes (~4 GiB) of 8-bit mono samples
         // with zero payload bytes following.

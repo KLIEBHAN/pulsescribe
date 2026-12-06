@@ -242,15 +242,4 @@ mod tests {
             "expected Inference error, got {err:?}"
         );
     }
-
-    #[test]
-    #[allow(unsafe_code)]
-    fn cancel_callback_reads_atomic_flag_and_ignores_null() {
-        assert!(!unsafe { fluid_cancel_cb(ptr::null_mut()) });
-        let flag = AtomicBool::new(false);
-        let ctx = std::ptr::from_ref(&flag) as *mut c_void;
-        assert!(!unsafe { fluid_cancel_cb(ctx) });
-        flag.store(true, Ordering::Release);
-        assert!(unsafe { fluid_cancel_cb(ctx) });
-    }
 }

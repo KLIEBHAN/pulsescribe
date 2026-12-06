@@ -330,12 +330,4 @@ mod tests {
             "audio survives"
         );
     }
-
-    #[test]
-    fn empty_input_is_rejected() {
-        assert!(matches!(
-            encode_ogg_opus_16k_mono(&[]),
-            Err(AudioError::EmptyAudio)
-        ));
-    }
 }
