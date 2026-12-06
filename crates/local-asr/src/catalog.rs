@@ -263,9 +263,6 @@ pub struct ModelSpec {
     pub files: &'static [&'static str],
     pub approx_size_mb: u32,
     pub aliases: &'static [&'static str],
-    /// Whether this Whisper model uses fixed 30s positional embeddings and MUST NOT shorten `audio_ctx`
-    /// (ADR-003 Finding #2).
-    pub requires_full_audio_ctx: bool,
 }
 
 impl ModelSpec {
@@ -341,7 +338,6 @@ const CATALOG: &[ModelSpec] = &[
         files: &["ggml-large-v3-turbo-q8_0.bin"],
         approx_size_mb: 874,
         aliases: &["turbo", "whisper-large-v3-turbo", "large-v3-turbo-q8_0"],
-        requires_full_audio_ctx: true,
     },
     ModelSpec {
         id: "large-v3-turbo-q5_0",
@@ -354,7 +350,6 @@ const CATALOG: &[ModelSpec] = &[
         files: &["ggml-large-v3-turbo-q5_0.bin"],
         approx_size_mb: 574,
         aliases: &["turbo-q5", "turbo-q5_0"],
-        requires_full_audio_ctx: true,
     },
     ModelSpec {
         id: "large-v3-turbo-german",
@@ -367,7 +362,6 @@ const CATALOG: &[ModelSpec] = &[
         files: &["ggml-model-q5_0.bin"],
         approx_size_mb: 574,
         aliases: &["turbo-de", "turbo-german", "whisper-large-v3-turbo-german"],
-        requires_full_audio_ctx: true,
     },
     ModelSpec {
         id: "large-v3",
@@ -380,7 +374,6 @@ const CATALOG: &[ModelSpec] = &[
         files: &["ggml-large-v3-q5_0.bin"],
         approx_size_mb: 1080,
         aliases: &["large", "whisper-large-v3"],
-        requires_full_audio_ctx: false,
     },
     ModelSpec {
         id: "medium",
@@ -393,7 +386,6 @@ const CATALOG: &[ModelSpec] = &[
         files: &["ggml-medium.bin"],
         approx_size_mb: 1530,
         aliases: &["whisper-medium"],
-        requires_full_audio_ctx: false,
     },
     ModelSpec {
         id: "small",
@@ -406,7 +398,6 @@ const CATALOG: &[ModelSpec] = &[
         files: &["ggml-small.bin"],
         approx_size_mb: 466,
         aliases: &["whisper-small"],
-        requires_full_audio_ctx: false,
     },
     ModelSpec {
         id: "base",
@@ -419,7 +410,6 @@ const CATALOG: &[ModelSpec] = &[
         files: &["ggml-base.bin"],
         approx_size_mb: 142,
         aliases: &["whisper-base"],
-        requires_full_audio_ctx: false,
     },
     ModelSpec {
         id: "tiny",
@@ -432,7 +422,6 @@ const CATALOG: &[ModelSpec] = &[
         files: &["ggml-tiny.bin"],
         approx_size_mb: 75,
         aliases: &["whisper-tiny"],
-        requires_full_audio_ctx: false,
     },
     #[cfg(all(target_os = "macos", target_arch = "aarch64", feature = "local-coreml"))]
     ModelSpec {
@@ -446,7 +435,6 @@ const CATALOG: &[ModelSpec] = &[
         files: PARAKEET_ULTRA_COREML_FILES,
         approx_size_mb: 632,
         aliases: &["parakeet", "parakeet-tdt-0.6b-ultra", "parakeet-ultra-int8"],
-        requires_full_audio_ctx: false,
     },
     #[cfg(not(all(target_os = "macos", target_arch = "aarch64", feature = "local-coreml")))]
     ModelSpec {
@@ -465,7 +453,6 @@ const CATALOG: &[ModelSpec] = &[
         ],
         approx_size_mb: 672,
         aliases: &["parakeet", "parakeet-tdt-0.6b-ultra", "parakeet-ultra-int8"],
-        requires_full_audio_ctx: false,
     },
     #[cfg(all(target_os = "macos", target_arch = "aarch64", feature = "local-coreml"))]
     ModelSpec {
@@ -479,7 +466,6 @@ const CATALOG: &[ModelSpec] = &[
         files: PARAKEET_V3_COREML_FILES,
         approx_size_mb: 633,
         aliases: &["parakeet-tdt-0.6b-v3"],
-        requires_full_audio_ctx: false,
     },
     #[cfg(not(all(target_os = "macos", target_arch = "aarch64", feature = "local-coreml")))]
     ModelSpec {
@@ -498,7 +484,6 @@ const CATALOG: &[ModelSpec] = &[
         ],
         approx_size_mb: 670,
         aliases: &["parakeet-tdt-0.6b-v3"],
-        requires_full_audio_ctx: false,
     },
     ModelSpec {
         id: "canary-1b-v2",
@@ -511,7 +496,6 @@ const CATALOG: &[ModelSpec] = &[
         files: &["encoder.int8.onnx", "decoder.int8.onnx", "tokens.txt"],
         approx_size_mb: 1020,
         aliases: &["canary", "canary-1b"],
-        requires_full_audio_ctx: false,
     },
     ModelSpec {
         id: "cohere-transcribe",
@@ -529,7 +513,6 @@ const CATALOG: &[ModelSpec] = &[
         ],
         approx_size_mb: 2888,
         aliases: &["cohere", "cohere-transcribe-2b"],
-        requires_full_audio_ctx: false,
     },
     ModelSpec {
         id: "qwen3-asr-0.6b",
@@ -549,7 +532,6 @@ const CATALOG: &[ModelSpec] = &[
         ],
         approx_size_mb: 987,
         aliases: &["qwen3-asr", "qwen3"],
-        requires_full_audio_ctx: false,
     },
     ModelSpec {
         id: STREAMING_PREVIEW_MODEL_ID,
@@ -567,7 +549,6 @@ const CATALOG: &[ModelSpec] = &[
         ],
         approx_size_mb: 682,
         aliases: &["nemotron", "live-preview"],
-        requires_full_audio_ctx: false,
     },
 ];
 

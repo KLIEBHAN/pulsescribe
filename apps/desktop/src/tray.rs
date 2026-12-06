@@ -496,10 +496,6 @@ pub fn update_menu_label_for(snapshot: &UpdateStateSnapshot, lang: UiLanguage) -
     }
 }
 
-pub fn toggle_action_label(state: AppState) -> &'static str {
-    toggle_action_label_for(state, UiLanguage::En)
-}
-
 pub fn toggle_action_label_for(state: AppState, lang: UiLanguage) -> &'static str {
     match (lang, state) {
         (UiLanguage::En, AppState::Listening | AppState::Recording) => "Stop Dictation",

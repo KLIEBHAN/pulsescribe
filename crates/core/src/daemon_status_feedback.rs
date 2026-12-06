@@ -159,22 +159,6 @@ pub const fn error_code_hint(code: DaemonErrorCode) -> Option<&'static str> {
     }
 }
 
-/// Parse a state name (case-insensitive enum name or snake_case value), falling back to `Idle`.
-pub fn parse_app_state_or_idle(raw: Option<&str>) -> AppState {
-    match raw.unwrap_or("").trim().to_ascii_lowercase().as_str() {
-        "idle" => AppState::Idle,
-        "loading" => AppState::Loading,
-        "listening" => AppState::Listening,
-        "recording" => AppState::Recording,
-        "transcribing" => AppState::Transcribing,
-        "refining" => AppState::Refining,
-        "done" => AppState::Done,
-        "no_speech" => AppState::NoSpeech,
-        "error" => AppState::Error,
-        _ => AppState::Idle,
-    }
-}
-
 /// Collapse whitespace so titles and hints stay compact and readable.
 pub fn normalize_daemon_status_text(text: Option<&str>) -> String {
     let mut out = String::new();

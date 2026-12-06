@@ -70,11 +70,6 @@ impl MicrophonePermissionStatus {
             Self::Unknown => "unknown",
         }
     }
-
-    /// Returns `true` when recording may proceed (`Authorized` or first-use `NotDetermined`).
-    pub const fn is_recording_allowed(self) -> bool {
-        matches!(self, Self::Authorized | Self::NotDetermined)
-    }
 }
 
 /// Point-in-time snapshot of all three PulseScribe permissions.
