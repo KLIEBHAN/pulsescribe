@@ -2430,6 +2430,10 @@ impl TranscriptClipboardBackend for FileTrackingClipboard {
     fn clipboard_change_token(&self) -> Option<u64> {
         Some(self.change_token.load(Ordering::SeqCst))
     }
+
+    fn read_file(&self) -> Option<PathBuf> {
+        self.copied_files.lock().unwrap().last().cloned()
+    }
 }
 
 #[tokio::test]
@@ -2753,4 +2757,88 @@ async fn audio_clipboard_mode_cleans_up_temp_file_when_clipboard_write_fails() {
 
     runtime.shutdown().await;
     backend.shutdown().await;
+}
+
+#[tokio::test]
+async fn daemon_adopts_preserved_clipboard_audio_on_startup_and_deletes_on_change() {
+    let dir = TempDir::new("audio-clipboard-adopt");
+    let clip_dir = pulsescribe_daemon::clipboard_audio_dir_for_config(dir.path());
+    let preserved =
+        pulsescribe_daemon::write_clipboard_audio_wav(&clip_dir, &[0.2_f32; 800]).unwrap();
+    let orphan = pulsescribe_daemon::write_clipboard_audio_wav(&clip_dir, &[0.2_f32; 800]).unwrap();
+
+    // Startup cleanup deletes orphan while keeping the file still on the clipboard.
+    let removed =
+        pulsescribe_daemon::cleanup_orphaned_clipboard_audio_files(&clip_dir, Some(&preserved));
+    assert_eq!(removed, 1);
+    assert!(!orphan.exists());
+    assert!(preserved.exists());
+
+    let store = Arc::new(PreferencesStore::new(dir.path()));
+    let change_token = Arc::new(AtomicU64::new(42));
+    let clipboard: SharedClipboard = Arc::new(Mutex::new(FileTrackingClipboard {
+        pasted: Arc::new(Mutex::new(Vec::new())),
+        copied_files: Arc::new(Mutex::new(vec![preserved.clone()])),
+        change_token: Arc::clone(&change_token),
+        fail_copy_file: false,
+    }));
+    let permissions: Arc<dyn PermissionsChecker> = Arc::new(StaticPermissions {
+        mic: MicrophonePermissionStatus::Authorized,
+    });
+    let platform = DaemonPlatform {
+        app_detector: Arc::new(StaticAppDetector {
+            app_id: None,
+            app_label: None,
+        }),
+        sound: Arc::new(NoopSoundPlayer),
+        hotkeys: Arc::new(NoopHotkeyBackend),
+        permissions: Arc::clone(&permissions),
+        clipboard,
+        platform_kind: PlatformKind::MacOs,
+    };
+    let audio_factory = Arc::new(SyntheticAudioFactory::new(16_000, 1600, 1));
+    let backend = LiveDictationBackend::with_components(
+        dir.path(),
+        permissions,
+        audio_factory,
+        None,
+        ProviderEndpoints::default(),
+    )
+    .unwrap();
+
+    let runtime = DaemonRuntime::spawn(
+        store,
+        DaemonConfig::default(),
+        platform,
+        Arc::new(backend.clone()),
+        DaemonRuntimeOptions {
+            enable_ipc: false,
+            enable_reload_watcher: false,
+            clipboard_watch_interval: Duration::from_millis(20),
+            ..DaemonRuntimeOptions::default()
+        },
+    )
+    .await;
+
+    // Preserved file stays alive while token is unchanged, then deletes once clipboard changes.
+    tokio::time::sleep(Duration::from_millis(70)).await;
+    assert!(preserved.exists());
+
+    change_token.fetch_add(1, Ordering::SeqCst);
+    let mut deleted = false;
+    for _ in 0..40 {
+        if !preserved.exists() {
+            deleted = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(15)).await;
+    }
+    assert!(
+        deleted,
+        "adopted clipboard audio file must delete automatically when clipboard changes"
+    );
+
+    runtime.shutdown().await;
+    backend.shutdown().await;
+    let _ = fs::remove_dir_all(&clip_dir);
 }

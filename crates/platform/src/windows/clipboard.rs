@@ -4,7 +4,7 @@
 //! Mirrors `whisper_platform/clipboard.py::WindowsClipboard` and `utils/hotkey.py`.
 
 use std::os::windows::ffi::OsStrExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::ptr;
 use std::thread;
 use std::time::Duration;
@@ -27,7 +27,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WINDOW_EX_STYLE, WINDOW_STYLE,
 };
 
-use crate::clipboard::encode_windows_cf_hdrop;
+use crate::clipboard::{decode_windows_cf_hdrop_first_path, encode_windows_cf_hdrop};
 use crate::{ClipboardBackend, ClipboardChangeToken, PasteKeySender, PlatformError};
 
 const CF_UNICODETEXT: u32 = 13;
@@ -316,6 +316,39 @@ impl ClipboardBackend for WindowsClipboard {
         let seq = unsafe { GetClipboardSequenceNumber() };
         (seq != 0).then_some(ClipboardChangeToken(u64::from(seq)))
     }
+
+    fn read_file(&self) -> Result<Option<PathBuf>, PlatformError> {
+        let _guard = open_clipboard(None, CLIPBOARD_OPEN_RETRIES)?;
+        #[allow(unsafe_code)]
+        // SAFETY: Clipboard is open via `_guard`; missing `CF_HDROP` means no file list.
+        if unsafe { IsClipboardFormatAvailable(CF_HDROP) }.is_err() {
+            return Ok(None);
+        }
+        #[allow(unsafe_code)]
+        // SAFETY: Clipboard is open via `_guard`; handle stays valid until `CloseClipboard`.
+        let handle = match unsafe { GetClipboardData(CF_HDROP) } {
+            Ok(h) if !h.is_invalid() => h,
+            _ => return Ok(None),
+        };
+        let hglobal = HGLOBAL(handle.0);
+        #[allow(unsafe_code)]
+        // SAFETY: `hglobal` is a valid clipboard global memory handle while clipboard is open.
+        let byte_size = unsafe { GlobalSize(hglobal) };
+        if byte_size < 20 {
+            return Ok(None);
+        }
+        #[allow(unsafe_code)]
+        // SAFETY: `hglobal` is valid while `_guard` holds the clipboard open.
+        let ptr = unsafe { GlobalLock(hglobal) };
+        if ptr.is_null() {
+            return Err(PlatformError::Clipboard("GlobalLock failed".into()));
+        }
+        let _lock = GlobalLockGuard(hglobal);
+        #[allow(unsafe_code)]
+        // SAFETY: `ptr` points to `byte_size` readable bytes bounded by `GlobalSize(hglobal)`.
+        let slice = unsafe { std::slice::from_raw_parts(ptr.cast::<u8>(), byte_size) };
+        Ok(decode_windows_cf_hdrop_first_path(slice).map(PathBuf::from))
+    }
 }
 
 fn resolve_paste_vk() -> VIRTUAL_KEY {
@@ -476,6 +509,13 @@ mod tests {
         assert_eq!(clipboard.clipboard_change_token(), file_token);
         assert_eq!(
             clipboard
+                .read_file()
+                .expect("Windows CF_HDROP read should succeed")
+                .as_deref(),
+            Some(temp_file.as_path())
+        );
+        assert_eq!(
+            clipboard
                 .read_text()
                 .expect("reading non-text clipboard should return Ok(None)"),
             None
@@ -485,5 +525,6 @@ mod tests {
             .write_text("after-file")
             .expect("text write after file write should succeed");
         assert_ne!(clipboard.clipboard_change_token(), file_token);
+        assert_eq!(clipboard.read_file().unwrap(), None);
     }
 }

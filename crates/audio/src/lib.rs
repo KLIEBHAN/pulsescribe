@@ -184,4 +184,4 @@ pub use level::{
 pub use ogg_opus::encode_ogg_opus_16k_mono;
 pub use resample::{resample_mono, MonoResampler};
 pub use ring::{audio_ring_channel, AudioRingReader, AudioRingWriter};
-pub use wav::{encode_wav_i16_bytes, read_wav, read_wav_reader, write_wav_i16};
+pub use wav::{encode_wav_i16_bytes, read_wav, read_wav_reader, write_wav_i16, WavI16StreamWriter};

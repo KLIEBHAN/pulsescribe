@@ -3,7 +3,7 @@
 //! Mirrors `utils/transcript_delivery.py` while keeping clipboard/paste OS actions
 //! behind the `TranscriptClipboardBackend` trait boundary.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
@@ -106,6 +106,11 @@ pub trait TranscriptClipboardBackend {
 
     /// Query the current OS clipboard change token without reading clipboard contents.
     fn clipboard_change_token(&self) -> Option<u64> {
+        None
+    }
+
+    /// Return the filesystem path of a single file currently on the OS clipboard, if any.
+    fn read_file(&self) -> Option<PathBuf> {
         None
     }
 }

@@ -3,6 +3,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -15,7 +16,9 @@ use pulsescribe_platform::{AppDetector, HotkeyEvent, HotkeyRegistration, SoundNa
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 
-use crate::clipboard_audio::remove_clipboard_audio_file;
+use crate::clipboard_audio::{
+    clipboard_audio_dir_for_config, is_clipboard_audio_file_in_dir, remove_clipboard_audio_file,
+};
 use crate::config::{DaemonConfig, ReloadTracker};
 use crate::events::{DaemonEvent, DaemonEventBus};
 use crate::ipc::{IpcCommandKind, IpcPaths, IpcServer, IpcStatus, IPC_POLL_INTERVAL};
@@ -140,6 +143,10 @@ impl TranscriptClipboardBackend for DynClipboardRef<'_> {
 
     fn clipboard_change_token(&self) -> Option<u64> {
         self.0.clipboard_change_token()
+    }
+
+    fn read_file(&self) -> Option<PathBuf> {
+        self.0.read_file()
     }
 }
 
@@ -500,6 +507,7 @@ impl DaemonRuntime {
             reload_task,
             hotkey_registration: None,
             sessions: HashMap::new(),
+            delivery_cancels: HashMap::new(),
             delivery_tasks: Vec::new(),
             clipboard_watch_interval: options.clipboard_watch_interval,
             tracked_clipboard_audio: None,
@@ -511,6 +519,7 @@ impl DaemonRuntime {
             shutting_down: false,
         };
 
+        actor.adopt_existing_clipboard_audio().await;
         actor.register_hotkeys().await;
         let join_handle = tokio::spawn(actor.run(cmd_rx, pipeline_rx));
 
@@ -555,6 +564,7 @@ struct DaemonActor {
     reload_task: Option<JoinHandle<()>>,
     hotkey_registration: Option<Box<dyn HotkeyRegistration>>,
     sessions: HashMap<u64, ActiveSession>,
+    delivery_cancels: HashMap<u64, Arc<AtomicBool>>,
     delivery_tasks: Vec<JoinHandle<()>>,
     clipboard_watch_interval: Duration,
     tracked_clipboard_audio: Option<TrackedClipboardAudio>,
@@ -671,8 +681,37 @@ impl DaemonActor {
                 duration_secs,
             } => {
                 self.prune_finished_delivery_tasks();
+                self.delivery_cancels.remove(&run_id);
+                let is_active_run = self
+                    .state_machine
+                    .active_run()
+                    .is_some_and(|r| r.run_id == run_id && r.delivering);
                 if outcome.ok {
-                    self.track_clipboard_audio(path, change_token);
+                    if is_active_run {
+                        self.track_clipboard_audio(path, change_token);
+                    } else {
+                        // A stale/cancelled completion must never evict a newer live clipboard file.
+                        let still_tracked = self
+                            .tracked_clipboard_audio
+                            .as_ref()
+                            .is_some_and(|t| t.path == path);
+                        if !still_tracked {
+                            let clipboard = Arc::clone(&self.platform.clipboard);
+                            let handle = tokio::task::spawn_blocking(move || {
+                                let still_on_clipboard = change_token.is_some_and(|expected| {
+                                    clipboard
+                                        .lock()
+                                        .unwrap_or_else(|e| e.into_inner())
+                                        .clipboard_change_token()
+                                        == Some(expected)
+                                });
+                                if !still_on_clipboard {
+                                    remove_clipboard_audio_file(&path);
+                                }
+                            });
+                            self.track_delivery_task(handle);
+                        }
+                    }
                 }
                 self.state_machine.on_audio_delivery_finished(
                     run_id,
@@ -828,6 +867,9 @@ impl DaemonActor {
                     }
                 }
                 DaemonAction::CancelCapture { run_id } => {
+                    if let Some(cancel) = self.delivery_cancels.remove(&run_id) {
+                        cancel.store(true, Ordering::Release);
+                    }
                     if let Some(mut session) = self.sessions.remove(&run_id) {
                         session.cancel();
                     }
@@ -868,11 +910,25 @@ impl DaemonActor {
                     path,
                     duration_secs,
                 } => {
+                    let cancel_flag = Arc::new(AtomicBool::new(false));
+                    self.delivery_cancels
+                        .insert(run_id, Arc::clone(&cancel_flag));
                     let clipboard = Arc::clone(&self.platform.clipboard);
                     let cmd_tx = self.cmd_tx.clone();
                     let handle = tokio::task::spawn_blocking(move || {
+                        if cancel_flag.load(Ordering::Acquire) {
+                            remove_clipboard_audio_file(&path);
+                            return;
+                        }
                         let copy_result = {
                             let mut c = clipboard.lock().unwrap_or_else(|e| e.into_inner());
+                            // Re-check after acquiring the clipboard mutex so a cancellation that
+                            // raced while queued never overwrites the clipboard.
+                            if cancel_flag.load(Ordering::Acquire) {
+                                drop(c);
+                                remove_clipboard_audio_file(&path);
+                                return;
+                            }
                             c.copy_file(&path)
                         };
                         let (outcome, change_token) = match copy_result {
@@ -1002,6 +1058,26 @@ impl DaemonActor {
         self.event_bus.publish(DaemonEvent::ConfigReloaded);
     }
 
+    async fn adopt_existing_clipboard_audio(&mut self) {
+        let clip_dir = clipboard_audio_dir_for_config(self.store.paths().config_dir());
+        let clipboard = Arc::clone(&self.platform.clipboard);
+        let existing = tokio::task::spawn_blocking(move || {
+            let guard = clipboard.lock().unwrap_or_else(|e| e.into_inner());
+            let path = guard.read_file()?;
+            let token = guard.clipboard_change_token();
+            Some((path, token))
+        })
+        .await
+        .ok()
+        .flatten();
+
+        if let Some((path, token)) = existing {
+            if is_clipboard_audio_file_in_dir(&clip_dir, &path) {
+                self.track_clipboard_audio(path, token);
+            }
+        }
+    }
+
     fn track_clipboard_audio(&mut self, path: PathBuf, change_token: Option<u64>) {
         if let Some(prev) = self.tracked_clipboard_audio.take() {
             if prev.path != path {
@@ -1113,6 +1189,9 @@ impl DaemonActor {
         let actions = self.state_machine.on_cancel();
         self.execute_actions(actions).await;
 
+        for (_, cancel) in self.delivery_cancels.drain() {
+            cancel.store(true, Ordering::Release);
+        }
         for (_, mut session) in self.sessions.drain() {
             session.cancel();
         }

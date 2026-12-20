@@ -3,7 +3,7 @@
 //! Mirrors `whisper_platform/clipboard.py` and the paste/restore flow in `utils/hotkey.py`,
 //! bridging directly into [`pulsescribe_core::TranscriptClipboardBackend`].
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -55,6 +55,48 @@ pub trait ClipboardBackend: Send + Sync {
     /// Queries the current OS clipboard change counter without reading clipboard data.
     fn clipboard_change_token(&self) -> Option<ClipboardChangeToken> {
         None
+    }
+
+    /// Reads the first file path currently placed on the OS clipboard (`Ok(None)` when absent).
+    fn read_file(&self) -> Result<Option<PathBuf>, PlatformError> {
+        Ok(None)
+    }
+}
+
+/// Decode the first file path from a Win32 `CF_HDROP` (`DROPFILES`) byte buffer.
+#[cfg(any(target_os = "windows", test))]
+pub(crate) fn decode_windows_cf_hdrop_first_path(bytes: &[u8]) -> Option<String> {
+    if bytes.len() < 20 {
+        return None;
+    }
+    let p_files = u32::from_le_bytes(bytes[0..4].try_into().ok()?) as usize;
+    let f_wide = i32::from_le_bytes(bytes[16..20].try_into().ok()?) != 0;
+    if p_files < 20 || p_files >= bytes.len() {
+        return None;
+    }
+    let payload = &bytes[p_files..];
+    if f_wide {
+        let mut units = Vec::new();
+        for &chunk in payload.as_chunks::<2>().0 {
+            let unit = u16::from_le_bytes(chunk);
+            if unit == 0 {
+                break;
+            }
+            units.push(unit);
+        }
+        if units.is_empty() {
+            return None;
+        }
+        Some(String::from_utf16_lossy(&units))
+    } else {
+        let end = payload
+            .iter()
+            .position(|&b| b == 0)
+            .unwrap_or(payload.len());
+        if end == 0 {
+            return None;
+        }
+        Some(String::from_utf8_lossy(&payload[..end]).into_owned())
     }
 }
 
@@ -382,6 +424,10 @@ impl<C: ClipboardBackend + 'static, P: PasteKeySender> TranscriptClipboardBacken
     fn clipboard_change_token(&self) -> Option<u64> {
         self.clipboard.clipboard_change_token().map(|t| t.0)
     }
+
+    fn read_file(&self) -> Option<PathBuf> {
+        self.clipboard.read_file().ok().flatten()
+    }
 }
 
 #[cfg(test)]
@@ -448,6 +494,10 @@ mod tests {
             Some(ClipboardChangeToken(
                 self.change_count.load(Ordering::SeqCst) as u64,
             ))
+        }
+
+        fn read_file(&self) -> Result<Option<PathBuf>, PlatformError> {
+            Ok(lock_unpoisoned(&self.file).clone())
         }
     }
 
@@ -605,8 +655,13 @@ mod tests {
         assert_eq!(units.last_chunk::<2>(), Some(&[0, 0]));
         let decoded = String::from_utf16(&units[..units.len() - 2]).unwrap();
         assert_eq!(decoded, r"C:\Users\Fabi\Temp\audio ü.wav");
+        assert_eq!(
+            decode_windows_cf_hdrop_first_path(&bytes).as_deref(),
+            Some(r"C:\Users\Fabi\Temp\audio ü.wav")
+        );
 
         assert!(encode_windows_cf_hdrop(&[]).is_err());
         assert!(encode_windows_cf_hdrop(&[u16::from(b'a'), 0, u16::from(b'b')]).is_err());
+        assert_eq!(decode_windows_cf_hdrop_first_path(&[0; 10]), None);
     }
 }
