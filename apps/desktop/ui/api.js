@@ -1,7 +1,7 @@
 // Thin Tauri v2 IPC client with a deterministic in-memory browser preview fallback
 // so the UI works identically inside Tauri WebView and in headless/browser verification.
 
-export const FALLBACK_APP_VERSION = "2.5.5";
+export const FALLBACK_APP_VERSION = "2.6.0";
 
 const hasTauri = () => Boolean(window.__TAURI__?.core?.invoke);
 
@@ -568,10 +568,14 @@ function createPreviewStore() {
       case "get_changelog":
         return [
           {
-            version: "2.5.5",
-            date: "2026-12-06",
-            summary: "Faster cloud dictation uploads with Ogg Opus and clear PulseScribe Pro errors",
+            version: "2.6.0",
+            date: "2026-12-20",
+            summary: "Audio-to-clipboard mode for native AI audio chats, Ogg Opus uploads, and clear PulseScribe Pro errors",
             changes: [
+              {
+                title: "Audio-to-clipboard recording mode",
+                body: "New Recording Mode option under Settings -> General skips transcription and copies recordings directly as a native WAV file to the clipboard for pasting into AI chats. Temporary files stay available while on the clipboard and delete automatically once replaced.",
+              },
               {
                 title: "Ogg Opus dictation uploads",
                 body: "Desktop dictations for OpenAI, Groq, and PulseScribe Pro now upload as 24 kbit/s Ogg Opus instead of 16 kHz WAV, about 11 times smaller. Deepgram and other OpenAI-compatible servers keep WAV.",
@@ -582,7 +586,7 @@ function createPreviewStore() {
               },
             ],
             note: null,
-            release_url: "https://github.com/KLIEBHAN/pulsescribe/releases/tag/v2.5.5",
+            release_url: "https://github.com/KLIEBHAN/pulsescribe/releases/tag/v2.6.0",
           },
           {
             version: "2.5.4",
