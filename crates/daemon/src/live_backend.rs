@@ -2842,7 +2842,12 @@ async fn run_audio_clipboard_session(
         biased;
         _ = wait_cancelled(cancelled_rx) => {
             control.signal_cancel();
-            let _ = capture_handle.await;
+            if let Ok(Ok(Some((path, _)))) = capture_handle.await {
+                let _ = tokio::task::spawn_blocking(move || {
+                    remove_clipboard_audio_file(&path);
+                })
+                .await;
+            }
             return Ok(None);
         }
         res = &mut capture_handle => res,

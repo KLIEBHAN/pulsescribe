@@ -109,9 +109,10 @@ pub trait TranscriptClipboardBackend {
         None
     }
 
-    /// Return the filesystem path of a single file currently on the OS clipboard, if any.
-    fn read_file(&self) -> Option<PathBuf> {
-        None
+    /// Return the filesystem path of a single file currently on the OS clipboard (`Ok(None)` when
+    /// empty/non-file, `Err` if reading failed so callers fail closed instead of assuming empty).
+    fn read_file(&self) -> Result<Option<PathBuf>, String> {
+        Ok(None)
     }
 }
 

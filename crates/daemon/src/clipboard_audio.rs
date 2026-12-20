@@ -5,14 +5,11 @@
 //! and be cleaned up cleanly once the OS clipboard moves on.
 
 use std::fs::{self, OpenOptions};
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use chrono::Local;
-use pulsescribe_audio::{
-    encode_wav_i16_bytes, AudioError, WavI16StreamWriter, TARGET_CHANNELS, TARGET_SAMPLE_RATE,
-};
+use pulsescribe_audio::{AudioError, WavI16StreamWriter, TARGET_CHANNELS, TARGET_SAMPLE_RATE};
 use pulsescribe_core::paths::ensure_private_dir;
 
 const CLIPBOARD_AUDIO_DIR_NAME: &str = "pulsescribe-clipboard";
@@ -91,19 +88,6 @@ pub fn create_clipboard_audio_wav_writer(
             Err(err)
         }
     }
-}
-
-/// Encode `samples_16k` (16 kHz mono `f32`) as a 16-bit PCM WAV file inside `dir` with an
-/// AI-chat-friendly timestamped filename (e.g. `pulsescribe-2026-12-20_14-37-18.wav`).
-pub fn write_clipboard_audio_wav(dir: &Path, samples_16k: &[f32]) -> Result<PathBuf, AudioError> {
-    let wav_bytes = encode_wav_i16_bytes(samples_16k, TARGET_SAMPLE_RATE, TARGET_CHANNELS)?;
-    let (path, mut file) = open_unique_wav_file(dir)?;
-    if let Err(err) = file.write_all(&wav_bytes).and_then(|()| file.flush()) {
-        drop(file);
-        remove_clipboard_audio_file(&path);
-        return Err(AudioError::Io(err));
-    }
-    Ok(path)
 }
 
 /// Delete a temporary clipboard audio file with bounded retries for transient Windows file locks.
@@ -214,7 +198,10 @@ mod tests {
         let dir = unique_dir("wav");
         let samples = vec![0.1_f32, -0.1, 0.25, -0.25, 0.0];
 
-        let p1 = write_clipboard_audio_wav(&dir, &samples).expect("write first wav");
+        let (p1, mut s1) =
+            create_clipboard_audio_wav_writer(&dir).expect("create first streaming wav");
+        s1.push_samples(&samples).unwrap();
+        s1.finalize().unwrap();
         let (p2, mut stream) =
             create_clipboard_audio_wav_writer(&dir).expect("create streaming wav");
         stream.push_samples(&samples).unwrap();

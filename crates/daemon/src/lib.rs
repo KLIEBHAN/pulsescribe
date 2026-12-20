@@ -18,7 +18,7 @@ pub mod state_machine;
 pub use clipboard_audio::{
     cleanup_orphaned_clipboard_audio_files, clipboard_audio_dir_for_config,
     create_clipboard_audio_wav_writer, default_clipboard_audio_dir, is_clipboard_audio_file_in_dir,
-    remove_clipboard_audio_file, write_clipboard_audio_wav,
+    remove_clipboard_audio_file,
 };
 pub use config::{
     DaemonConfig, DaemonMode, DaemonTimings, LocalPreviewMode, RecordingMode, RedactedEnv,

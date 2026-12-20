@@ -145,7 +145,7 @@ impl TranscriptClipboardBackend for DynClipboardRef<'_> {
         self.0.clipboard_change_token()
     }
 
-    fn read_file(&self) -> Option<PathBuf> {
+    fn read_file(&self) -> Result<Option<PathBuf>, String> {
         self.0.read_file()
     }
 }
@@ -202,6 +202,10 @@ enum RuntimeCommand {
     },
     ClipboardAudioSuperseded {
         expected_path: PathBuf,
+    },
+    AdoptClipboardAudio {
+        path: PathBuf,
+        change_token: Option<u64>,
     },
     ConfigReloadLoaded(Box<DaemonConfig>),
     WatchdogTimeout {
@@ -697,6 +701,7 @@ impl DaemonActor {
                             .is_some_and(|t| t.path == path);
                         if !still_tracked {
                             let clipboard = Arc::clone(&self.platform.clipboard);
+                            let cmd_tx = self.cmd_tx.clone();
                             let handle = tokio::task::spawn_blocking(move || {
                                 let still_on_clipboard = change_token.is_some_and(|expected| {
                                     clipboard
@@ -705,7 +710,12 @@ impl DaemonActor {
                                         .clipboard_change_token()
                                         == Some(expected)
                                 });
-                                if !still_on_clipboard {
+                                if still_on_clipboard {
+                                    let _ = cmd_tx.send(RuntimeCommand::AdoptClipboardAudio {
+                                        path,
+                                        change_token,
+                                    });
+                                } else {
                                     remove_clipboard_audio_file(&path);
                                 }
                             });
@@ -727,6 +737,18 @@ impl DaemonActor {
                     .is_some_and(|tracked| tracked.path == expected_path)
                 {
                     self.clear_tracked_clipboard_audio();
+                }
+                Vec::new()
+            }
+            RuntimeCommand::AdoptClipboardAudio { path, change_token } => {
+                // Only adopt if no newer file already owns the clipboard (same token implies
+                // nothing has replaced this file since `copy_file` ran).
+                let current_matches = self
+                    .tracked_clipboard_audio
+                    .as_ref()
+                    .is_some_and(|t| t.path == path);
+                if !current_matches {
+                    self.track_clipboard_audio(path, change_token);
                 }
                 Vec::new()
             }
@@ -1063,7 +1085,7 @@ impl DaemonActor {
         let clipboard = Arc::clone(&self.platform.clipboard);
         let existing = tokio::task::spawn_blocking(move || {
             let guard = clipboard.lock().unwrap_or_else(|e| e.into_inner());
-            let path = guard.read_file()?;
+            let path = guard.read_file().ok()??;
             let token = guard.clipboard_change_token();
             Some((path, token))
         })

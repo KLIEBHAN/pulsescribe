@@ -2431,8 +2431,8 @@ impl TranscriptClipboardBackend for FileTrackingClipboard {
         Some(self.change_token.load(Ordering::SeqCst))
     }
 
-    fn read_file(&self) -> Option<PathBuf> {
-        self.copied_files.lock().unwrap().last().cloned()
+    fn read_file(&self) -> Result<Option<PathBuf>, String> {
+        Ok(self.copied_files.lock().unwrap().last().cloned())
     }
 }
 
@@ -2763,9 +2763,14 @@ async fn audio_clipboard_mode_cleans_up_temp_file_when_clipboard_write_fails() {
 async fn daemon_adopts_preserved_clipboard_audio_on_startup_and_deletes_on_change() {
     let dir = TempDir::new("audio-clipboard-adopt");
     let clip_dir = pulsescribe_daemon::clipboard_audio_dir_for_config(dir.path());
-    let preserved =
-        pulsescribe_daemon::write_clipboard_audio_wav(&clip_dir, &[0.2_f32; 800]).unwrap();
-    let orphan = pulsescribe_daemon::write_clipboard_audio_wav(&clip_dir, &[0.2_f32; 800]).unwrap();
+    let (preserved, mut w1) =
+        pulsescribe_daemon::create_clipboard_audio_wav_writer(&clip_dir).unwrap();
+    w1.push_samples(&[0.2_f32; 800]).unwrap();
+    w1.finalize().unwrap();
+    let (orphan, mut w2) =
+        pulsescribe_daemon::create_clipboard_audio_wav_writer(&clip_dir).unwrap();
+    w2.push_samples(&[0.2_f32; 800]).unwrap();
+    w2.finalize().unwrap();
 
     // Startup cleanup deletes orphan while keeping the file still on the clipboard.
     let removed =

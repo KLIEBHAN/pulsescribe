@@ -425,8 +425,8 @@ impl<C: ClipboardBackend + 'static, P: PasteKeySender> TranscriptClipboardBacken
         self.clipboard.clipboard_change_token().map(|t| t.0)
     }
 
-    fn read_file(&self) -> Option<PathBuf> {
-        self.clipboard.read_file().ok().flatten()
+    fn read_file(&self) -> Result<Option<PathBuf>, String> {
+        self.clipboard.read_file().map_err(|err| err.to_string())
     }
 }
 
