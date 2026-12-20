@@ -14,7 +14,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use futures_util::{SinkExt, StreamExt};
 use pulsescribe_audio::AudioError;
 use pulsescribe_core::{
-    AppState, DaemonErrorCode, DaemonStatusError, HistoryStore, PreferencesStore,
+    AppState, DaemonErrorCode, DaemonStatusError, FilePasteResult, HistoryStore, PreferencesStore,
     TranscriptClipboardBackend,
 };
 use pulsescribe_daemon::{
@@ -2402,8 +2402,10 @@ async fn local_mode_applies_vocabulary_post_correction_before_delivery() {
 struct FileTrackingClipboard {
     pasted: Arc<Mutex<Vec<String>>>,
     copied_files: Arc<Mutex<Vec<PathBuf>>>,
+    pasted_files: Arc<Mutex<Vec<PathBuf>>>,
     change_token: Arc<AtomicU64>,
     fail_copy_file: bool,
+    fail_paste_shortcut: bool,
 }
 
 impl TranscriptClipboardBackend for FileTrackingClipboard {
@@ -2427,6 +2429,18 @@ impl TranscriptClipboardBackend for FileTrackingClipboard {
         Ok(Some(next))
     }
 
+    fn paste_file(&mut self, path: &Path) -> Result<FilePasteResult, String> {
+        let change_token = self.copy_file(path)?;
+        if self.fail_paste_shortcut {
+            return Ok(FilePasteResult::CopiedOnly {
+                change_token,
+                error: "simulated accessibility denial".to_owned(),
+            });
+        }
+        self.pasted_files.lock().unwrap().push(path.to_path_buf());
+        Ok(FilePasteResult::Pasted { change_token })
+    }
+
     fn clipboard_change_token(&self) -> Option<u64> {
         Some(self.change_token.load(Ordering::SeqCst))
     }
@@ -2447,8 +2461,10 @@ async fn audio_clipboard_mode_skips_transcription_copies_wav_and_deletes_on_clip
     let clipboard: SharedClipboard = Arc::new(Mutex::new(FileTrackingClipboard {
         pasted: Arc::clone(&pasted),
         copied_files: Arc::clone(&copied_files),
+        pasted_files: Arc::new(Mutex::new(Vec::new())),
         change_token: Arc::clone(&change_token),
         fail_copy_file: false,
+        fail_paste_shortcut: false,
     }));
     let permissions: Arc<dyn PermissionsChecker> = Arc::new(StaticPermissions {
         mic: MicrophonePermissionStatus::Authorized,
@@ -2669,8 +2685,10 @@ async fn audio_clipboard_mode_cleans_up_temp_file_when_clipboard_write_fails() {
     let clipboard: SharedClipboard = Arc::new(Mutex::new(FileTrackingClipboard {
         pasted: Arc::new(Mutex::new(Vec::new())),
         copied_files: Arc::new(Mutex::new(Vec::new())),
+        pasted_files: Arc::new(Mutex::new(Vec::new())),
         change_token: Arc::new(AtomicU64::new(1)),
         fail_copy_file: true,
+        fail_paste_shortcut: false,
     }));
     let permissions: Arc<dyn PermissionsChecker> = Arc::new(StaticPermissions {
         mic: MicrophonePermissionStatus::Authorized,
@@ -2784,8 +2802,10 @@ async fn daemon_adopts_preserved_clipboard_audio_on_startup_and_deletes_on_chang
     let clipboard: SharedClipboard = Arc::new(Mutex::new(FileTrackingClipboard {
         pasted: Arc::new(Mutex::new(Vec::new())),
         copied_files: Arc::new(Mutex::new(vec![preserved.clone()])),
+        pasted_files: Arc::new(Mutex::new(Vec::new())),
         change_token: Arc::clone(&change_token),
         fail_copy_file: false,
+        fail_paste_shortcut: false,
     }));
     let permissions: Arc<dyn PermissionsChecker> = Arc::new(StaticPermissions {
         mic: MicrophonePermissionStatus::Authorized,
@@ -2846,4 +2866,248 @@ async fn daemon_adopts_preserved_clipboard_audio_on_startup_and_deletes_on_chang
     runtime.shutdown().await;
     backend.shutdown().await;
     let _ = fs::remove_dir_all(&clip_dir);
+}
+
+#[tokio::test]
+async fn audio_clipboard_auto_paste_pastes_file_and_preserves_until_clipboard_changes() {
+    let dir = TempDir::new("audio-auto-paste-ok");
+    let clip_dir = TempDir::new("audio-auto-paste-files");
+    let store = Arc::new(PreferencesStore::new(dir.path()));
+    let copied_files = Arc::new(Mutex::new(Vec::new()));
+    let pasted_files = Arc::new(Mutex::new(Vec::new()));
+    let change_token = Arc::new(AtomicU64::new(5));
+    let clipboard: SharedClipboard = Arc::new(Mutex::new(FileTrackingClipboard {
+        pasted: Arc::new(Mutex::new(Vec::new())),
+        copied_files: Arc::clone(&copied_files),
+        pasted_files: Arc::clone(&pasted_files),
+        change_token: Arc::clone(&change_token),
+        fail_copy_file: false,
+        fail_paste_shortcut: false,
+    }));
+    let permissions: Arc<dyn PermissionsChecker> = Arc::new(StaticPermissions {
+        mic: MicrophonePermissionStatus::Authorized,
+    });
+    let platform = DaemonPlatform {
+        app_detector: Arc::new(StaticAppDetector {
+            app_id: Some("com.apple.Safari".into()),
+            app_label: Some("Safari".into()),
+        }),
+        sound: Arc::new(NoopSoundPlayer),
+        hotkeys: Arc::new(NoopHotkeyBackend),
+        permissions: Arc::clone(&permissions),
+        clipboard,
+        platform_kind: PlatformKind::MacOs,
+    };
+    let audio_factory = Arc::new(SyntheticAudioFactory::new(16_000, 1600, 2));
+    let backend = LiveDictationBackend::with_components(
+        dir.path(),
+        permissions,
+        audio_factory,
+        None,
+        ProviderEndpoints::default(),
+    )
+    .unwrap();
+    backend.set_clipboard_audio_dir(clip_dir.path());
+
+    let mut config = DaemonConfig {
+        recording_mode: RecordingMode::AudioClipboard,
+        audio_auto_paste: true,
+        ..DaemonConfig::default()
+    };
+    config.timings.done_display_hold = Duration::from_millis(20);
+
+    let runtime = DaemonRuntime::spawn(
+        store,
+        config,
+        platform,
+        Arc::new(backend.clone()),
+        DaemonRuntimeOptions {
+            enable_ipc: false,
+            enable_reload_watcher: false,
+            clipboard_watch_interval: Duration::from_millis(20),
+            ..DaemonRuntimeOptions::default()
+        },
+    )
+    .await;
+    let handle = runtime.handle();
+    let mut events = handle.subscribe();
+
+    handle.start_recording();
+    next_matching_event(&mut events, |e| {
+        matches!(
+            e,
+            DaemonEvent::StateChanged {
+                state: AppState::Recording,
+                ..
+            }
+        )
+    })
+    .await;
+    handle.stop_recording();
+
+    let done_evt = next_matching_event(&mut events, |e| {
+        matches!(
+            e,
+            DaemonEvent::StateChanged {
+                state: AppState::Done,
+                ..
+            }
+        )
+    })
+    .await;
+    match done_evt {
+        DaemonEvent::StateChanged { detail, .. } => {
+            assert_eq!(detail.as_deref(), Some("Audio pasted into Safari"));
+        }
+        other => panic!("unexpected event: {other:?}"),
+    }
+
+    let pasted_path = {
+        let files = pasted_files.lock().unwrap();
+        assert_eq!(files.len(), 1);
+        files[0].clone()
+    };
+    assert!(
+        pasted_path.exists(),
+        "auto-pasted WAV must stay on disk while referenced by the clipboard"
+    );
+
+    change_token.fetch_add(1, Ordering::SeqCst);
+    let mut deleted = false;
+    for _ in 0..40 {
+        if !pasted_path.exists() {
+            deleted = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(15)).await;
+    }
+    assert!(
+        deleted,
+        "auto-pasted WAV must be deleted once clipboard contents change"
+    );
+
+    runtime.shutdown().await;
+    backend.shutdown().await;
+}
+
+#[tokio::test]
+async fn audio_clipboard_auto_paste_shortcut_failure_keeps_file_tracked_for_manual_paste() {
+    let dir = TempDir::new("audio-auto-paste-fallback");
+    let clip_dir = TempDir::new("audio-auto-paste-fallback-files");
+    let store = Arc::new(PreferencesStore::new(dir.path()));
+    let copied_files = Arc::new(Mutex::new(Vec::new()));
+    let change_token = Arc::new(AtomicU64::new(7));
+    let clipboard: SharedClipboard = Arc::new(Mutex::new(FileTrackingClipboard {
+        pasted: Arc::new(Mutex::new(Vec::new())),
+        copied_files: Arc::clone(&copied_files),
+        pasted_files: Arc::new(Mutex::new(Vec::new())),
+        change_token: Arc::clone(&change_token),
+        fail_copy_file: false,
+        fail_paste_shortcut: true,
+    }));
+    let permissions: Arc<dyn PermissionsChecker> = Arc::new(StaticPermissions {
+        mic: MicrophonePermissionStatus::Authorized,
+    });
+    let platform = DaemonPlatform {
+        app_detector: Arc::new(StaticAppDetector {
+            app_id: None,
+            app_label: None,
+        }),
+        sound: Arc::new(NoopSoundPlayer),
+        hotkeys: Arc::new(NoopHotkeyBackend),
+        permissions: Arc::clone(&permissions),
+        clipboard,
+        platform_kind: PlatformKind::MacOs,
+    };
+    let audio_factory = Arc::new(SyntheticAudioFactory::new(16_000, 1600, 1));
+    let backend = LiveDictationBackend::with_components(
+        dir.path(),
+        permissions,
+        audio_factory,
+        None,
+        ProviderEndpoints::default(),
+    )
+    .unwrap();
+    backend.set_clipboard_audio_dir(clip_dir.path());
+
+    let config = DaemonConfig {
+        recording_mode: RecordingMode::AudioClipboard,
+        audio_auto_paste: true,
+        ..DaemonConfig::default()
+    };
+    let runtime = DaemonRuntime::spawn(
+        store,
+        config,
+        platform,
+        Arc::new(backend.clone()),
+        DaemonRuntimeOptions {
+            enable_ipc: false,
+            enable_reload_watcher: false,
+            clipboard_watch_interval: Duration::from_millis(20),
+            ..DaemonRuntimeOptions::default()
+        },
+    )
+    .await;
+    let handle = runtime.handle();
+    let mut events = handle.subscribe();
+
+    handle.start_recording();
+    next_matching_event(&mut events, |e| {
+        matches!(
+            e,
+            DaemonEvent::StateChanged {
+                state: AppState::Recording,
+                ..
+            }
+        )
+    })
+    .await;
+    handle.stop_recording();
+
+    let err_evt = next_matching_event(&mut events, |e| {
+        matches!(
+            e,
+            DaemonEvent::StateChanged {
+                state: AppState::Error,
+                ..
+            }
+        )
+    })
+    .await;
+    match err_evt {
+        DaemonEvent::StateChanged { detail, .. } => {
+            assert_eq!(
+                detail.as_deref(),
+                Some(pulsescribe_core::transcript_delivery::PASTE_FAILED_MACOS)
+            );
+        }
+        other => panic!("unexpected event: {other:?}"),
+    }
+
+    let copied_path = {
+        let files = copied_files.lock().unwrap();
+        assert_eq!(files.len(), 1);
+        files[0].clone()
+    };
+    assert!(
+        copied_path.exists(),
+        "WAV must remain available for manual Cmd+V after paste-shortcut failure"
+    );
+
+    change_token.fetch_add(1, Ordering::SeqCst);
+    let mut deleted = false;
+    for _ in 0..40 {
+        if !copied_path.exists() {
+            deleted = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(15)).await;
+    }
+    assert!(
+        deleted,
+        "fallback WAV must still auto-delete once clipboard contents change"
+    );
+
+    runtime.shutdown().await;
+    backend.shutdown().await;
 }

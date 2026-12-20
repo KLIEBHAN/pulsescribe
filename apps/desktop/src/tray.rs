@@ -8,8 +8,8 @@ use pulsescribe_core::daemon_status_feedback::{
 };
 use pulsescribe_core::overlay_feedback::SAVING_AUDIO;
 use pulsescribe_core::transcript_delivery::{
-    AUDIO_COPIED, AUDIO_COPY_FAILED, COPIED, COPY_FAILED, PASTE_FAILED_MACOS, PASTE_FAILED_OTHER,
-    TEST_COMPLETE,
+    AUDIO_COPIED, AUDIO_COPY_FAILED, AUDIO_PASTED, COPIED, COPY_FAILED, PASTE_FAILED_MACOS,
+    PASTE_FAILED_OTHER, TEST_COMPLETE,
 };
 use pulsescribe_core::{AppState, DaemonErrorCode, DaemonStatusError, PreferencesStore};
 use serde_json::Value;
@@ -514,7 +514,9 @@ fn de_delivery_status_label(state: AppState, detail: Option<&str>) -> Option<&'s
     match state {
         AppState::Transcribing if raw == SAVING_AUDIO => Some("Speichere Audiodatei"),
         AppState::Done => {
-            if raw.starts_with(AUDIO_COPIED) {
+            if raw.starts_with(AUDIO_PASTED) {
+                Some("Audiodatei eingefügt")
+            } else if raw.starts_with(AUDIO_COPIED) {
                 Some("Audiodatei in Zwischenablage kopiert")
             } else if raw.starts_with(COPIED) {
                 Some("In Zwischenablage kopiert")
@@ -816,6 +818,15 @@ mod tests {
                 UiLanguage::De
             ),
             "Audiodatei in Zwischenablage kopiert"
+        );
+        assert_eq!(
+            localized_status_label(
+                AppState::Done,
+                Some("Audio pasted into Safari"),
+                None,
+                UiLanguage::De
+            ),
+            "Audiodatei eingefügt"
         );
         assert_eq!(
             localized_status_label(

@@ -75,6 +75,7 @@ pub enum DaemonAction {
     DeliverAudioFile {
         run_id: u64,
         path: PathBuf,
+        target_app: Option<String>,
         duration_secs: Option<f64>,
     },
     SaveHistory {
@@ -589,19 +590,22 @@ impl DaemonStateMachine {
 
         let run = self.active_run.as_mut().expect("checked above");
         run.delivering = true;
+        let target_app = run.target_app.clone();
         actions.push(DaemonAction::DeliverAudioFile {
             run_id,
             path: audio_path,
+            target_app,
             duration_secs,
         });
         actions
     }
 
-    /// Complete an audio-clipboard run after copying the recorded file to the OS clipboard.
+    /// Complete an audio-clipboard run after copying or auto-pasting the recorded file.
     pub fn on_audio_delivery_finished(
         &mut self,
         run_id: u64,
         outcome: DeliveryOutcome,
+        target_app: Option<String>,
         duration_secs: Option<f64>,
         show_rtf: bool,
     ) -> Vec<DaemonAction> {
@@ -617,7 +621,7 @@ impl DaemonStateMachine {
         let mut actions = Vec::new();
         if outcome.ok {
             let display_secs = show_rtf.then_some(duration_secs).flatten();
-            let status_text = done_status(&outcome.feedback, None, display_secs);
+            let status_text = done_status(&outcome.feedback, target_app.as_deref(), display_secs);
             actions.push(DaemonAction::PlaySound(SoundName::Done));
             let gen = self.transition_to(AppState::Done, Some(status_text), None, &mut actions);
             actions.push(DaemonAction::ScheduleIdleReset {

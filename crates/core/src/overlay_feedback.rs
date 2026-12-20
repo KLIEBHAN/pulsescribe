@@ -12,8 +12,8 @@ use crate::daemon_status_feedback::{
 use crate::overlay_style::{OverlayAction, OverlayBarMode, OverlayTone};
 use crate::state::AppState;
 use crate::transcript_delivery::{
-    AUDIO_COPIED, COPIED, COPY_FAILED, PASTED, PASTE_FAILED_MACOS, PASTE_FAILED_OTHER,
-    TEST_COMPLETE,
+    AUDIO_COPIED, AUDIO_PASTED, COPIED, COPY_FAILED, PASTED, PASTE_FAILED_MACOS,
+    PASTE_FAILED_OTHER, TEST_COMPLETE,
 };
 
 /// How long daemons keep `AppState::Error` before returning to `Idle`.
@@ -164,6 +164,8 @@ fn is_one_decimal_seconds(token: &str) -> bool {
 fn parse_done_status(detail: &str) -> Option<(&'static str, Option<&str>, Option<&str>)> {
     let (feedback, mut rest) = if let Some(after) = detail.strip_prefix(PASTED) {
         (PASTED, after)
+    } else if let Some(after) = detail.strip_prefix(AUDIO_PASTED) {
+        (AUDIO_PASTED, after)
     } else if let Some(after) = detail.strip_prefix(AUDIO_COPIED) {
         (AUDIO_COPIED, after)
     } else {
@@ -215,6 +217,9 @@ fn done_content(detail: &str) -> OverlayContent {
     OverlayContent {
         text: if feedback == AUDIO_COPIED {
             "Audio file".to_string()
+        } else if feedback == AUDIO_PASTED {
+            app.map(|a| format!("into {a}"))
+                .unwrap_or_else(|| "Audio file".to_string())
         } else {
             app.map(|a| format!("into {a}")).unwrap_or_default()
         },
@@ -372,6 +377,17 @@ mod tests {
         assert_eq!(audio_copied.text, "Audio file");
         assert_eq!(audio_copied.tone, Some(OverlayTone::Success));
         assert!(!audio_copied.dismissible);
+
+        let audio_pasted =
+            describe_overlay_content(AppState::Done, Some("Audio pasted into Safari"), 72);
+        assert_eq!(audio_pasted.badge, "Pasted");
+        assert_eq!(audio_pasted.text, "into Safari");
+        assert_eq!(audio_pasted.tone, Some(OverlayTone::Success));
+        assert!(!audio_pasted.dismissible);
+
+        let audio_pasted_no_app = describe_overlay_content(AppState::Done, Some(AUDIO_PASTED), 72);
+        assert_eq!(audio_pasted_no_app.badge, "Pasted");
+        assert_eq!(audio_pasted_no_app.text, "Audio file");
     }
 
     #[test]

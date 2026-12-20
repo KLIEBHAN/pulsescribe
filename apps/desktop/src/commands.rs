@@ -117,6 +117,7 @@ pub struct SettingsPayload {
     pub overlay_enabled: bool,
     pub sound_enabled: bool,
     pub auto_paste: bool,
+    pub audio_auto_paste: bool,
     pub show_rtf: bool,
     pub input_device: String,
     pub toggle_hotkey: String,
@@ -149,6 +150,7 @@ pub struct SaveSettingsInput {
     pub overlay_enabled: Option<bool>,
     pub sound_enabled: Option<bool>,
     pub auto_paste: Option<bool>,
+    pub audio_auto_paste: Option<bool>,
     pub show_rtf: Option<bool>,
     pub input_device: Option<String>,
     pub toggle_hotkey: Option<String>,
@@ -382,6 +384,7 @@ pub fn build_settings_payload(store: &PreferencesStore, cfg: &DaemonConfig) -> S
         overlay_enabled: cfg.overlay_enabled,
         sound_enabled: cfg.sound_enabled,
         auto_paste: cfg.auto_paste,
+        audio_auto_paste: cfg.audio_auto_paste,
         show_rtf: cfg.show_rtf,
         input_device: cfg.input_device.clone().unwrap_or_default(),
         toggle_hotkey: cfg.hotkeys.toggle.clone().unwrap_or_default(),
@@ -490,6 +493,9 @@ pub fn build_env_updates(
     }
     if let Some(val) = patch.auto_paste {
         push_bool(&mut updates, "PULSESCRIBE_AUTO_PASTE", val);
+    }
+    if let Some(val) = patch.audio_auto_paste {
+        push_bool(&mut updates, "PULSESCRIBE_AUDIO_AUTO_PASTE", val);
     }
     if let Some(val) = patch.show_rtf {
         push_bool(&mut updates, "PULSESCRIBE_SHOW_RTF", val);
@@ -1942,14 +1948,21 @@ mod tests {
 
         let audio_clip_patch = SaveSettingsInput {
             recording_mode: Some("audio_clipboard".to_owned()),
+            audio_auto_paste: Some(true),
             ..SaveSettingsInput::default()
         };
         assert_eq!(
             build_env_updates(&audio_clip_patch).unwrap(),
-            vec![(
-                "PULSESCRIBE_RECORDING_MODE".to_owned(),
-                Some("audio_clipboard".to_owned())
-            )]
+            vec![
+                (
+                    "PULSESCRIBE_RECORDING_MODE".to_owned(),
+                    Some("audio_clipboard".to_owned())
+                ),
+                (
+                    "PULSESCRIBE_AUDIO_AUTO_PASTE".to_owned(),
+                    Some("true".to_owned())
+                ),
+            ]
         );
 
         let bad_recording_mode = SaveSettingsInput {

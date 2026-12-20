@@ -181,6 +181,7 @@ Wird nur ausgewertet, wenn weder `PULSESCRIBE_TOGGLE_HOTKEY` noch `PULSESCRIBE_H
 | Variable                           | Werte              | Standard          | Beschreibung                                                                                          |
 | ---------------------------------- | ------------------ | ----------------- | ----------------------------------------------------------------------------------------------------- |
 | `PULSESCRIBE_RECORDING_MODE`       | `transcribe`, `audio_clipboard` | `transcribe` | `transcribe` transkribiert Sprache (Standard); `audio_clipboard` überspringt die Transkription und kopiert die aufgenommene WAV-Datei als echte Datei in die Zwischenablage, mit automatischer Löschung nach Wechsel der Zwischenablage |
+| `PULSESCRIBE_AUDIO_AUTO_PASTE`     | `true`, `false`    | `false`           | Optional im `audio_clipboard`-Modus: sendet nach dem Kopieren automatisch `⌘V` / `Ctrl+V` (Datei bleibt bis zum nächsten Clipboard-Wechsel erhalten) |
 | `PULSESCRIBE_INPUT_DEVICE`         | Mikrofonname       | Systemstandard    | Bevorzugtes Mikrofon (wird wörtlich gelesen, ohne `${VAR}`-Ersetzung)                                 |
 | `PULSESCRIBE_OVERLAY`              | `true`, `false`    | `true`            | Schwebendes Status-, Wellenform- und Live-Vorschau-Overlay anzeigen                                   |
 | `PULSESCRIBE_SOUND`                | `true`, `false`    | `true`            | Akustisches Feedback beim Starten/Stoppen abspielen                                                   |

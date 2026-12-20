@@ -260,6 +260,7 @@ pub struct DaemonConfig {
     pub overlay_enabled: bool,
     pub sound_enabled: bool,
     pub auto_paste: bool,
+    pub audio_auto_paste: bool,
     pub show_rtf: bool,
     pub input_device: Option<String>,
     pub hotkeys: HotkeyBinding,
@@ -285,6 +286,7 @@ impl Default for DaemonConfig {
             overlay_enabled: true,
             sound_enabled: true,
             auto_paste: true,
+            audio_auto_paste: false,
             show_rtf: false,
             input_device: None,
             hotkeys: HotkeyBinding::default(),
@@ -342,6 +344,7 @@ impl DaemonConfig {
         let overlay_enabled = get_bool(env, "PULSESCRIBE_OVERLAY", true);
         let sound_enabled = get_bool(env, "PULSESCRIBE_SOUND", true);
         let auto_paste = get_bool(env, "PULSESCRIBE_AUTO_PASTE", true);
+        let audio_auto_paste = get_bool(env, "PULSESCRIBE_AUDIO_AUTO_PASTE", false);
         let show_rtf = transcription_time_enabled_from_value(
             get_trimmed(env, "PULSESCRIBE_SHOW_RTF").as_deref(),
         );
@@ -376,6 +379,7 @@ impl DaemonConfig {
             overlay_enabled,
             sound_enabled,
             auto_paste,
+            audio_auto_paste,
             show_rtf,
             input_device,
             hotkeys,
@@ -710,6 +714,7 @@ mod tests {
 
         // Audio-clipboard recording mode defaults to Transcribe and disables live streaming.
         assert_eq!(compat_cfg.recording_mode, RecordingMode::Transcribe);
+        assert!(!compat_cfg.audio_auto_paste);
         let mut clip_env = BTreeMap::new();
         clip_env.insert("PULSESCRIBE_MODE".into(), "deepgram".into());
         clip_env.insert("PULSESCRIBE_STREAMING".into(), "true".into());
@@ -717,8 +722,10 @@ mod tests {
             "PULSESCRIBE_RECORDING_MODE".into(),
             "audio_clipboard".into(),
         );
+        clip_env.insert("PULSESCRIBE_AUDIO_AUTO_PASTE".into(), "true".into());
         let clip_cfg = DaemonConfig::from_env_map(&clip_env);
         assert_eq!(clip_cfg.recording_mode, RecordingMode::AudioClipboard);
+        assert!(clip_cfg.audio_auto_paste);
         assert!(!clip_cfg.uses_live_streaming());
     }
 }

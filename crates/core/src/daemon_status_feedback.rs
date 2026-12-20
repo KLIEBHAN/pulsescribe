@@ -6,7 +6,9 @@
 use crate::overlay_feedback::SAVING_AUDIO;
 use crate::overlay_text::normalized_text_prefix;
 use crate::state::{AppState, DaemonErrorCode, DaemonStatusError};
-use crate::transcript_delivery::{delivery_hint, AUDIO_COPIED, COPIED, TEST_COMPLETE};
+use crate::transcript_delivery::{
+    delivery_hint, AUDIO_COPIED, AUDIO_PASTED, COPIED, TEST_COMPLETE,
+};
 
 /// Borrowed detail payload passed to daemon status helpers (plain text or structured error).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -449,7 +451,9 @@ pub fn build_daemon_status_label<'a>(
         }
         AppState::Done => {
             let raw = detail_input.raw_text();
-            let label = if raw.starts_with(AUDIO_COPIED) {
+            let label = if raw.starts_with(AUDIO_PASTED) {
+                AUDIO_PASTED
+            } else if raw.starts_with(AUDIO_COPIED) {
                 AUDIO_COPIED
             } else if raw.starts_with(COPIED) {
                 COPIED
@@ -627,6 +631,10 @@ mod tests {
         assert_eq!(
             build_daemon_status_label(AppState::Done, AUDIO_COPIED, false, 80),
             AUDIO_COPIED
+        );
+        assert_eq!(
+            build_daemon_status_label(AppState::Done, "Audio pasted into Chrome", false, 80),
+            AUDIO_PASTED
         );
     }
 

@@ -13,6 +13,8 @@ pub const PASTED: &str = "Transcript pasted";
 pub const COPIED: &str = "Copied to clipboard";
 /// DONE payload when a recording is copied as an audio file instead of transcribed.
 pub const AUDIO_COPIED: &str = "Audio copied to clipboard";
+/// DONE payload when a recorded audio file is auto-pasted into the focused app.
+pub const AUDIO_PASTED: &str = "Audio pasted";
 /// DONE payload of onboarding test runs (nothing pasted).
 pub const TEST_COMPLETE: &str = "Test complete";
 pub const PASTE_FAILED_MACOS: &str = "Copied — press ⌘V";
@@ -60,7 +62,7 @@ pub fn delivery_hint(feedback: &str) -> Option<&'static str> {
 pub fn done_status(feedback: &str, app: Option<&str>, seconds: Option<f64>) -> String {
     let mut text = String::from(feedback);
     if let Some(app_name) = app.filter(|s| !s.is_empty()) {
-        if feedback == PASTED {
+        if feedback == PASTED || feedback == AUDIO_PASTED {
             text.push_str(" into ");
             text.push_str(app_name);
         }
@@ -90,6 +92,19 @@ pub fn transcription_time_enabled(store: &PreferencesStore) -> bool {
     transcription_time_enabled_from_value(raw.as_deref())
 }
 
+/// Result of copying and attempting to auto-paste a filesystem file from the OS clipboard.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FilePasteResult {
+    /// File was copied to the clipboard and the platform paste shortcut was emitted.
+    Pasted { change_token: Option<u64> },
+    /// File was copied to the clipboard, but emitting `Cmd+V` / `Ctrl+V` failed.
+    /// The file remains on the clipboard so the user can paste it manually.
+    CopiedOnly {
+        change_token: Option<u64>,
+        error: String,
+    },
+}
+
 /// OS adapter boundary for pasting and copying transcripts and recorded audio files.
 pub trait TranscriptClipboardBackend {
     fn paste_transcript(&mut self, text: &str) -> bool;
@@ -102,6 +117,16 @@ pub trait TranscriptClipboardBackend {
     /// `Err(reason)` if the write failed.
     fn copy_file(&mut self, _path: &Path) -> Result<Option<u64>, String> {
         Err("File clipboard copy is not supported on this platform".to_owned())
+    }
+
+    /// Copy a filesystem file onto the OS clipboard and emit the platform paste shortcut
+    /// without restoring previous clipboard contents (so target apps can finish reading the file).
+    fn paste_file(&mut self, path: &Path) -> Result<FilePasteResult, String> {
+        let change_token = self.copy_file(path)?;
+        Ok(FilePasteResult::CopiedOnly {
+            change_token,
+            error: "Auto-paste for files is not supported on this platform".to_owned(),
+        })
     }
 
     /// Query the current OS clipboard change token without reading clipboard contents.
@@ -236,6 +261,10 @@ mod tests {
         assert_eq!(
             done_status(PASTED, Some("Mail"), Some(1.24)),
             "Transcript pasted into Mail · 1.2 s"
+        );
+        assert_eq!(
+            done_status(AUDIO_PASTED, Some("Safari"), None),
+            "Audio pasted into Safari"
         );
         assert_eq!(
             done_status(COPIED, Some("Mail"), Some(1.25)),
