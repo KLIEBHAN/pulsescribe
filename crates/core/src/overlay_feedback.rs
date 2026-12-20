@@ -12,7 +12,8 @@ use crate::daemon_status_feedback::{
 use crate::overlay_style::{OverlayAction, OverlayBarMode, OverlayTone};
 use crate::state::AppState;
 use crate::transcript_delivery::{
-    COPIED, COPY_FAILED, PASTED, PASTE_FAILED_MACOS, PASTE_FAILED_OTHER, TEST_COMPLETE,
+    AUDIO_COPIED, COPIED, COPY_FAILED, PASTED, PASTE_FAILED_MACOS, PASTE_FAILED_OTHER,
+    TEST_COMPLETE,
 };
 
 /// How long daemons keep `AppState::Error` before returning to `Idle`.
@@ -21,6 +22,8 @@ pub const NO_SPEECH_TEXT: &str = "Nothing was pasted";
 pub const PASTED_BADGE: &str = "Pasted";
 /// Suffix appended to a `TRANSCRIBING` payload when a `REFINING` phase follows.
 pub const THEN_REFINING: &str = ", then refining";
+/// Detail payload while encoding and copying a recorded audio file (no transcription).
+pub const SAVING_AUDIO: &str = "Saving audio…";
 
 const FRIENDLY_ERROR_LABELS: [&str; 7] = [
     "missing api key",
@@ -161,6 +164,8 @@ fn is_one_decimal_seconds(token: &str) -> bool {
 fn parse_done_status(detail: &str) -> Option<(&'static str, Option<&str>, Option<&str>)> {
     let (feedback, mut rest) = if let Some(after) = detail.strip_prefix(PASTED) {
         (PASTED, after)
+    } else if let Some(after) = detail.strip_prefix(AUDIO_COPIED) {
+        (AUDIO_COPIED, after)
     } else {
         let after = detail.strip_prefix(COPIED)?;
         (COPIED, after)
@@ -208,8 +213,12 @@ fn done_content(detail: &str) -> OverlayContent {
     };
 
     OverlayContent {
-        text: app.map(|a| format!("into {a}")).unwrap_or_default(),
-        badge: if feedback == COPIED {
+        text: if feedback == AUDIO_COPIED {
+            "Audio file".to_string()
+        } else {
+            app.map(|a| format!("into {a}")).unwrap_or_default()
+        },
+        badge: if feedback == COPIED || feedback == AUDIO_COPIED {
             "Copied".to_string()
         } else {
             PASTED_BADGE.to_string()
@@ -240,6 +249,11 @@ pub fn describe_overlay_content(
         AppState::Loading => OverlayContent {
             bars: OverlayBarMode::Line,
             text: loading_text(&detail, max_chars),
+            ..Default::default()
+        },
+        AppState::Transcribing if detail == SAVING_AUDIO => OverlayContent {
+            bars: OverlayBarMode::Line,
+            text: SAVING_AUDIO.to_string(),
             ..Default::default()
         },
         AppState::Transcribing if detail.starts_with("Downloading ") => OverlayContent {
@@ -348,6 +362,16 @@ mod tests {
         assert_eq!(pasted.meta, "1.2 s");
         assert_eq!(pasted.tone, Some(OverlayTone::Success));
         assert!(!pasted.dismissible);
+
+        let saving = describe_overlay_content(AppState::Transcribing, Some(SAVING_AUDIO), 72);
+        assert_eq!(saving.bars, OverlayBarMode::Line);
+        assert_eq!(saving.text, SAVING_AUDIO);
+
+        let audio_copied = describe_overlay_content(AppState::Done, Some(AUDIO_COPIED), 72);
+        assert_eq!(audio_copied.badge, "Copied");
+        assert_eq!(audio_copied.text, "Audio file");
+        assert_eq!(audio_copied.tone, Some(OverlayTone::Success));
+        assert!(!audio_copied.dismissible);
     }
 
     #[test]

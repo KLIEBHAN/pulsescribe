@@ -334,7 +334,10 @@ async function loadRouteData(route, seq) {
         reconcileDownloadProgress(models);
         state.models = models;
       }
-      if (state.draft?.mode === "openai_compatible") {
+      if (
+        state.draft?.recording_mode !== "audio_clipboard" &&
+        state.draft?.mode === "openai_compatible"
+      ) {
         requestServerModels();
       }
     } else if (route === "models") {
@@ -648,6 +651,7 @@ async function saveSettingsAction() {
   }
 
   const patch = {
+    recording_mode: submittedDraft.recording_mode || "transcribe",
     mode: submittedDraft.mode,
     model: submittedDraft.model,
     local_model: submittedDraft.local_model,
@@ -917,7 +921,7 @@ function requestServerModels({ force = false, debounceMs = 0 } = {}) {
     sm.debounceTimer = null;
   }
   const d = state.draft;
-  if (!d || d.mode !== "openai_compatible") return;
+  if (!d || d.recording_mode === "audio_clipboard" || d.mode !== "openai_compatible") return;
 
   const url = (d.openai_compatible_base_url || "").trim();
   if (!url) {
@@ -984,36 +988,84 @@ function renderGeneralView() {
   if (!d) return el("p", { className: "muted", text: t("general.loading") });
 
   const stack = el("div", { className: "page-stack" });
+  const recordingMode = d.recording_mode === "audio_clipboard" ? "audio_clipboard" : "transcribe";
+  const isAudioClipboard = recordingMode === "audio_clipboard";
+  const pasteShortcut = state.app?.paste_shortcut || "⌘V";
 
-  // 1. Dictation Provider
+  // 1. Dictation & Recording Mode
   const providerPanel = el("div", { className: "panel" }, [
     el("div", { className: "panel-row" }, [
       el("div", { className: "row-copy" }, [
-        el("div", { className: "row-title", text: t("general.providerTitle") }),
-        el("div", { className: "row-sub", text: t("general.providerDesc") }),
+        el("div", { className: "row-title", text: t("general.recordingModeTitle") }),
+        el("div", {
+          className: "row-sub",
+          text: isAudioClipboard
+            ? t("general.recordingModeDescAudio", { shortcut: pasteShortcut })
+            : t("general.recordingModeDescTranscribe"),
+        }),
       ]),
       el("div", { className: "row-ctrl" }, [
         el("select", {
           className: "select",
-          id: "setting-mode",
-          "aria-label": t("general.providerTitle"),
+          id: "setting-recording-mode",
+          "aria-label": t("general.recordingModeTitle"),
           onChange: (e) => {
-            setDraftField("mode", e.target.value);
-            if (e.target.value !== "openai_compatible" && state.serverModels.debounceTimer) {
+            setDraftField("recording_mode", e.target.value);
+            if (e.target.value === "audio_clipboard" && state.serverModels.debounceTimer) {
               clearTimeout(state.serverModels.debounceTimer);
               state.serverModels.debounceTimer = null;
             }
             render();
-            if (e.target.value === "openai_compatible") {
+            if (e.target.value !== "audio_clipboard" && state.draft?.mode === "openai_compatible") {
               requestServerModels();
             }
           },
-        }, PROVIDER_IDS.map((id) => el("option", { value: id, text: t(`provider.${id}`), selected: d.mode === id }))),
+        }, [
+          el("option", {
+            value: "transcribe",
+            text: t("recordingMode.transcribe"),
+            selected: !isAudioClipboard,
+          }),
+          el("option", {
+            value: "audio_clipboard",
+            text: t("recordingMode.audio_clipboard"),
+            selected: isAudioClipboard,
+          }),
+        ]),
       ]),
     ]),
   ]);
 
-  if (d.mode === "local") {
+  if (!isAudioClipboard) {
+    providerPanel.append(
+      el("div", { className: "panel-row" }, [
+        el("div", { className: "row-copy" }, [
+          el("div", { className: "row-title", text: t("general.providerTitle") }),
+          el("div", { className: "row-sub", text: t("general.providerDesc") }),
+        ]),
+        el("div", { className: "row-ctrl" }, [
+          el("select", {
+            className: "select",
+            id: "setting-mode",
+            "aria-label": t("general.providerTitle"),
+            onChange: (e) => {
+              setDraftField("mode", e.target.value);
+              if (e.target.value !== "openai_compatible" && state.serverModels.debounceTimer) {
+                clearTimeout(state.serverModels.debounceTimer);
+                state.serverModels.debounceTimer = null;
+              }
+              render();
+              if (e.target.value === "openai_compatible") {
+                requestServerModels();
+              }
+            },
+          }, PROVIDER_IDS.map((id) => el("option", { value: id, text: t(`provider.${id}`), selected: d.mode === id }))),
+        ]),
+      ]),
+    );
+  }
+
+  if (!isAudioClipboard && d.mode === "local") {
     const offlineModels = (state.models?.models || []).filter((m) => m.engine !== STREAMING_PREVIEW_ENGINE);
     const nemotronInstalled = Boolean(
       (state.models?.models || []).find((m) => m.engine === STREAMING_PREVIEW_ENGINE)?.installed,
@@ -1103,7 +1155,7 @@ function renderGeneralView() {
         ]),
       ]),
     );
-  } else if (d.mode === "openai_compatible") {
+  } else if (!isAudioClipboard && d.mode === "openai_compatible") {
     const modelRow = el("div", { className: "panel-row", id: "openai-compatible-model-row" });
     renderServerModelRowContent(modelRow);
     providerPanel.append(
@@ -1134,7 +1186,7 @@ function renderGeneralView() {
       ]),
       modelRow,
     );
-  } else {
+  } else if (!isAudioClipboard) {
     providerPanel.append(
       el("div", { className: "panel-row" }, [
         el("div", { className: "row-copy" }, [
@@ -1155,7 +1207,7 @@ function renderGeneralView() {
     );
   }
 
-  if (d.mode === "deepgram") {
+  if (!isAudioClipboard && d.mode === "deepgram") {
     providerPanel.append(
       el("div", { className: "panel-row" }, [
         el("div", { className: "row-copy" }, [
@@ -1178,21 +1230,23 @@ function renderGeneralView() {
     );
   }
 
-  providerPanel.append(
-    el("div", { className: "panel-row" }, [
-      el("div", { className: "row-copy" }, [
-        el("div", { className: "row-title", text: t("general.dictationLangTitle") }),
-        el("div", { className: "row-sub", text: t("general.dictationLangDesc") }),
+  if (!isAudioClipboard) {
+    providerPanel.append(
+      el("div", { className: "panel-row" }, [
+        el("div", { className: "row-copy" }, [
+          el("div", { className: "row-title", text: t("general.dictationLangTitle") }),
+          el("div", { className: "row-sub", text: t("general.dictationLangDesc") }),
+        ]),
+        el("div", { className: "row-ctrl" }, [
+          el("select", {
+            className: "select",
+            "aria-label": t("general.dictationLangTitle"),
+            onChange: (e) => setDraftField("language", e.target.value),
+          }, LANGUAGE_CODES.map((code) => el("option", { value: code, text: t(`lang.${code}`), selected: d.language === code }))),
+        ]),
       ]),
-      el("div", { className: "row-ctrl" }, [
-        el("select", {
-          className: "select",
-          "aria-label": t("general.dictationLangTitle"),
-          onChange: (e) => setDraftField("language", e.target.value),
-        }, LANGUAGE_CODES.map((code) => el("option", { value: code, text: t(`lang.${code}`), selected: d.language === code }))),
-      ]),
-    ]),
-  );
+    );
+  }
 
   stack.append(
     el("section", { className: "section" }, [
@@ -1297,24 +1351,28 @@ function renderGeneralView() {
             makeSwitch(d.sound_enabled, t("general.soundTitle"), (v) => setDraftField("sound_enabled", v)),
           ]),
         ]),
-        el("div", { className: "panel-row" }, [
-          el("div", { className: "row-copy" }, [
-            el("div", { className: "row-title", text: t("general.autoPasteTitle") }),
-            el("div", { className: "row-sub", text: t("general.autoPasteDesc", { shortcut: state.app?.paste_shortcut || "⌘V" }) }),
-          ]),
-          el("div", { className: "row-ctrl" }, [
-            makeSwitch(d.auto_paste, t("general.autoPasteTitle"), (v) => setDraftField("auto_paste", v)),
-          ]),
-        ]),
-        el("div", { className: "panel-row" }, [
-          el("div", { className: "row-copy" }, [
-            el("div", { className: "row-title", text: t("general.showRtfTitle") }),
-            el("div", { className: "row-sub", text: t("general.showRtfDesc") }),
-          ]),
-          el("div", { className: "row-ctrl" }, [
-            makeSwitch(d.show_rtf, t("general.showRtfTitle"), (v) => setDraftField("show_rtf", v)),
-          ]),
-        ]),
+        !isAudioClipboard
+          ? el("div", { className: "panel-row" }, [
+              el("div", { className: "row-copy" }, [
+                el("div", { className: "row-title", text: t("general.autoPasteTitle") }),
+                el("div", { className: "row-sub", text: t("general.autoPasteDesc", { shortcut: pasteShortcut }) }),
+              ]),
+              el("div", { className: "row-ctrl" }, [
+                makeSwitch(d.auto_paste, t("general.autoPasteTitle"), (v) => setDraftField("auto_paste", v)),
+              ]),
+            ])
+          : null,
+        !isAudioClipboard
+          ? el("div", { className: "panel-row" }, [
+              el("div", { className: "row-copy" }, [
+                el("div", { className: "row-title", text: t("general.showRtfTitle") }),
+                el("div", { className: "row-sub", text: t("general.showRtfDesc") }),
+              ]),
+              el("div", { className: "row-ctrl" }, [
+                makeSwitch(d.show_rtf, t("general.showRtfTitle"), (v) => setDraftField("show_rtf", v)),
+              ]),
+            ])
+          : null,
         state.autostart?.supported
           ? el("div", { className: "panel-row" }, [
               el("div", { className: "row-copy" }, [
@@ -1452,13 +1510,15 @@ function renderGeneralView() {
     refineDetails,
   ]);
 
-  stack.append(
-    el("section", { className: "section" }, [
-      el("h2", { className: "section-title", text: t("general.refineSectionTitle") }),
-      el("p", { className: "section-desc", text: t("general.refineSectionDesc") }),
-      refinePanel,
-    ]),
-  );
+  if (!isAudioClipboard) {
+    stack.append(
+      el("section", { className: "section" }, [
+        el("h2", { className: "section-title", text: t("general.refineSectionTitle") }),
+        el("p", { className: "section-desc", text: t("general.refineSectionDesc") }),
+        refinePanel,
+      ]),
+    );
+  }
 
   // 5. API Keys (typing & clearing back to empty never deletes an existing key — only explicit Clear does!)
   const keyRows = API_KEY_ENV_KEYS.map((envKey) => {
@@ -2460,7 +2520,12 @@ function renderDiagnosticsView() {
         ]),
         el("div", { className: "metric-cell" }, [
           el("span", { className: "metric-label", text: t("diag.metricProvider") }),
-          el("span", { className: "metric-value metric-text", text: app.mode || "deepgram" }),
+          el("span", {
+            className: "metric-value metric-text",
+            text: app.recording_mode === "audio_clipboard"
+              ? t("diag.modeAudioClipboard")
+              : (app.mode || "deepgram"),
+          }),
         ]),
         el("div", { className: "metric-cell" }, [
           el("span", { className: "metric-label", text: t("diag.metricModels") }),
@@ -2858,7 +2923,10 @@ async function bootstrap() {
     state.dirtySettings = false;
     updateDirtyBar();
     render();
-    if (state.draft?.mode === "openai_compatible") {
+    if (
+      state.draft?.recording_mode !== "audio_clipboard" &&
+      state.draft?.mode === "openai_compatible"
+    ) {
       requestServerModels();
     }
   });

@@ -17,7 +17,8 @@ use std::time::Duration;
 use pulsescribe_core::paths::AppPaths;
 use pulsescribe_core::PreferencesStore;
 use pulsescribe_daemon::{
-    DaemonConfig, DaemonEvent, DaemonHandle, DaemonPlatform, DaemonRuntime, DaemonRuntimeOptions,
+    cleanup_orphaned_clipboard_audio_files, clipboard_audio_dir_for_config, DaemonConfig,
+    DaemonEvent, DaemonHandle, DaemonPlatform, DaemonRuntime, DaemonRuntimeOptions,
     LiveDictationBackend, LocalPreloadObserver,
 };
 use pulsescribe_local_asr::{DownloadProgress, LocalAsrManager, ModelDownloader};
@@ -217,10 +218,35 @@ pub fn run() -> i32 {
     let initial_config = DaemonConfig::from_store_startup(&store);
     tracing::info!(
         version = env!("CARGO_PKG_VERSION"),
+        recording_mode = initial_config.recording_mode.as_str(),
         mode = initial_config.mode.as_str(),
         "PulseScribe desktop starting"
     );
     let platform = DaemonPlatform::native(true);
+    let active_clipboard_file = platform
+        .clipboard
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .read_file();
+    let clip_dir = clipboard_audio_dir_for_config(&config_dir);
+    match active_clipboard_file {
+        Ok(preserve_path) => {
+            let cleaned_orphans =
+                cleanup_orphaned_clipboard_audio_files(&clip_dir, preserve_path.as_deref());
+            if cleaned_orphans > 0 {
+                tracing::info!(
+                    removed = cleaned_orphans,
+                    "cleaned up orphaned temporary clipboard audio files from previous run"
+                );
+            }
+        }
+        Err(err) => {
+            tracing::debug!(
+                error = %err,
+                "skipping startup clipboard audio cleanup after clipboard read error"
+            );
+        }
+    }
     let permissions = Arc::clone(&platform.permissions);
     let local_asr = LocalAsrManager::from_config_dir(&config_dir);
     let downloader = match ModelDownloader::new() {

@@ -6,18 +6,24 @@
 use std::ffi::{c_int, c_void};
 use std::io::Write;
 use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
 use std::time::Duration;
 
 use objc2::rc::autoreleasepool;
-use objc2_app_kit::{NSPasteboard, NSPasteboardTypeString};
+use objc2::runtime::ProtocolObject;
+use objc2_app_kit::{
+    NSPasteboard, NSPasteboardTypeFileURL, NSPasteboardTypeString, NSPasteboardWriting,
+};
 use objc2_core_graphics::{CGEvent, CGEventFlags, CGEventTapLocation};
-use objc2_foundation::NSString;
+use objc2_foundation::{NSArray, NSString, NSURL};
 use pulsescribe_core::hotkey::CARBON_CMD_KEY;
 
 use crate::macos::permissions::MacOsPermissionsChecker;
-use crate::{ClipboardBackend, PasteKeySender, PermissionKind, PlatformError};
+use crate::{
+    ClipboardBackend, ClipboardChangeToken, PasteKeySender, PermissionKind, PlatformError,
+};
 
 /// ANSI virtual key code for `'v'` (`kVK_ANSI_V`), used as fallback when TIS lookup fails.
 const KVK_ANSI_V: u16 = 9;
@@ -274,6 +280,72 @@ impl ClipboardBackend for MacOsClipboard {
             pb.stringForType(string_type).map(|s| s.to_string())
         }))
     }
+
+    fn write_file(&self, path: &Path) -> Result<Option<ClipboardChangeToken>, PlatformError> {
+        let abs_path = std::path::absolute(path).map_err(|err| {
+            PlatformError::Clipboard(format!("failed to resolve file path: {err}"))
+        })?;
+        autoreleasepool(|_| {
+            let pb = NSPasteboard::generalPasteboard();
+            write_file_to_pasteboard(&pb, &abs_path)
+        })
+    }
+
+    fn clipboard_change_token(&self) -> Option<ClipboardChangeToken> {
+        Some(autoreleasepool(|_| {
+            let pb = NSPasteboard::generalPasteboard();
+            ClipboardChangeToken(pb.changeCount() as u64)
+        }))
+    }
+
+    fn read_file(&self) -> Result<Option<PathBuf>, PlatformError> {
+        Ok(autoreleasepool(|_| {
+            let pb = NSPasteboard::generalPasteboard();
+            read_file_from_pasteboard(&pb)
+        }))
+    }
+}
+
+/// Read the filesystem path of a file-URL entry on `pb`, if any.
+fn read_file_from_pasteboard(pb: &NSPasteboard) -> Option<PathBuf> {
+    #[allow(unsafe_code)]
+    // SAFETY: `NSPasteboardTypeFileURL` is an immutable AppKit string constant.
+    let file_url_type = unsafe { NSPasteboardTypeFileURL };
+    let raw_url = pb.stringForType(file_url_type)?;
+    let url = NSURL::URLWithString(&raw_url)?;
+    if !url.isFileURL() {
+        return None;
+    }
+    url.path().map(|p| PathBuf::from(p.to_string()))
+}
+
+/// Write a real file-URL pasteboard item (`NSURL`) onto `pb` without adding plain-text path data.
+fn write_file_to_pasteboard(
+    pb: &NSPasteboard,
+    abs_path: &Path,
+) -> Result<Option<ClipboardChangeToken>, PlatformError> {
+    let path_str = abs_path
+        .to_str()
+        .ok_or_else(|| PlatformError::Clipboard("file path is not valid UTF-8".into()))?;
+    if path_str.is_empty() {
+        return Err(PlatformError::Clipboard(
+            "file path must not be empty".into(),
+        ));
+    }
+    // `clearContents` returns the exact changeCount owned by this pasteboard write; using it
+    // instead of re-reading `changeCount()` ensures an intervening write by another app is
+    // detected immediately by the watcher.
+    let write_change_count = pb.clearContents();
+    let ns_path = NSString::from_str(path_str);
+    let url = NSURL::fileURLWithPath_isDirectory(&ns_path, false);
+    let writing: &ProtocolObject<dyn NSPasteboardWriting> = ProtocolObject::from_ref(&*url);
+    let objects = NSArray::from_slice(&[writing]);
+    if !pb.writeObjects(&objects) {
+        return Err(PlatformError::Clipboard(
+            "NSPasteboard writeObjects failed for audio file".into(),
+        ));
+    }
+    Ok(Some(ClipboardChangeToken(write_change_count as u64)))
 }
 
 /// Emits `Cmd+V` on macOS via layout-aware Quartz `CGEventPost`, falling back to `osascript`.
@@ -402,5 +474,43 @@ mod tests {
                 .join()
                 .expect("worker thread must not panic");
         assert_eq!(result, None);
+    }
+
+    #[test]
+    fn write_file_to_private_pasteboard_sets_file_url_without_plain_text_and_tracks_changes() {
+        autoreleasepool(|_| {
+            let pb = NSPasteboard::pasteboardWithUniqueName();
+            let path = Path::new("/tmp/pulsescribe test audio.wav");
+            let token = write_file_to_pasteboard(&pb, path)
+                .expect("write_file_to_pasteboard should succeed")
+                .expect("macOS pasteboard returns changeCount token");
+
+            assert_eq!(token, ClipboardChangeToken(pb.changeCount() as u64));
+            assert_eq!(read_file_from_pasteboard(&pb).as_deref(), Some(path));
+
+            #[allow(unsafe_code)]
+            let (file_url_type, string_type) =
+                unsafe { (NSPasteboardTypeFileURL, NSPasteboardTypeString) };
+            let file_url = pb
+                .stringForType(file_url_type)
+                .map(|s| s.to_string())
+                .expect("pasteboard must expose NSPasteboardTypeFileURL");
+            assert_eq!(file_url, "file:///tmp/pulsescribe%20test%20audio.wav");
+            assert!(
+                pb.stringForType(string_type).is_none(),
+                "file clipboard entry must not leak plain-text path string"
+            );
+
+            // Overwriting the pasteboard advances changeCount and clears the file URL.
+            let _ = pb.clearContents();
+            let _ = pb.setString_forType(&NSString::from_str("hello"), string_type);
+            assert_ne!(token, ClipboardChangeToken(pb.changeCount() as u64));
+            assert_eq!(read_file_from_pasteboard(&pb), None);
+
+            #[allow(unsafe_code)]
+            // SAFETY: `pb` is a unique pasteboard created via `pasteboardWithUniqueName`;
+            // releasing it frees its server-side storage at test teardown.
+            let (): () = unsafe { objc2::msg_send![&*pb, releaseGlobally] };
+        });
     }
 }

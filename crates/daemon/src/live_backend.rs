@@ -48,6 +48,9 @@ use thiserror::Error;
 use tokio::sync::{mpsc, oneshot, watch, Mutex as AsyncMutex};
 use tokio::task::JoinHandle;
 
+use crate::clipboard_audio::{
+    clipboard_audio_dir_for_config, create_clipboard_audio_wav_writer, remove_clipboard_audio_file,
+};
 use crate::config::{DaemonConfig, DaemonMode, LocalPreviewMode};
 use crate::local_preview::{
     run_active_model_preview_worker, ActiveModelPreviewParams, PreviewCadence, SettledPreviewStore,
@@ -67,6 +70,10 @@ pub const AUDIO_LEVEL_EMIT_INTERVAL: Duration = Duration::from_millis(33);
 
 /// Safety cap on buffered 16 kHz mono samples during batch capture (~10 minutes, ~38 MiB).
 pub const MAX_BATCH_CAPTURE_SAMPLES: usize = (TARGET_SAMPLE_RATE as usize) * 60 * 10;
+
+/// Safety cap on streamed 16 kHz mono samples in Audio-to-Clipboard mode (~2 hours, ~230 MiB WAV).
+/// Exceeding this fails explicitly instead of silently truncating recorded audio.
+pub const MAX_AUDIO_CLIPBOARD_SAMPLES: usize = (TARGET_SAMPLE_RATE as usize) * 60 * 120;
 
 const STREAM_AUDIO_CHANNEL_CAPACITY: usize = 64;
 const STREAM_EVENT_CHANNEL_CAPACITY: usize = 32;
@@ -636,6 +643,7 @@ struct LiveBackendState {
     vocabulary_store: Arc<VocabularyStore>,
     prompts_store: Arc<PromptsStore>,
     endpoints: ProviderEndpoints,
+    clipboard_audio_dir: Mutex<PathBuf>,
     warm_deepgram: AsyncMutex<WarmDeepgramState>,
     rewarm_state: AsyncMutex<RewarmState>,
     // Lock order: `loading_emit_lock` -> `local_preload` (never lock `loading_emit_lock` while
@@ -738,6 +746,7 @@ impl LiveDictationBackend {
                 vocabulary_store: Arc::new(VocabularyStore::new(&dir)),
                 prompts_store: Arc::new(PromptsStore::new(&dir)),
                 endpoints,
+                clipboard_audio_dir: Mutex::new(clipboard_audio_dir_for_config(&dir)),
                 warm_deepgram: AsyncMutex::new(WarmDeepgramState::default()),
                 rewarm_state: AsyncMutex::new(RewarmState::default()),
                 loading_emit_lock: Mutex::new(()),
@@ -746,6 +755,16 @@ impl LiveDictationBackend {
                 shutdown_tx,
             }),
         })
+    }
+
+    /// Override the directory where temporary Audio-to-Clipboard WAV files are written.
+    pub fn set_clipboard_audio_dir(&self, dir: impl Into<PathBuf>) {
+        let mut guard = self
+            .inner
+            .clipboard_audio_dir
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        *guard = dir.into();
     }
 
     /// Preconnect a warm Deepgram WebSocket if streaming + warm WebSocket are enabled and
@@ -932,7 +951,7 @@ impl LiveDictationBackend {
         if *self.inner.shutdown_tx.borrow() {
             return;
         }
-        if config.mode != DaemonMode::Local {
+        if config.recording_mode.is_audio_clipboard() || config.mode != DaemonMode::Local {
             self.unload_local_model();
             return;
         }
@@ -1884,17 +1903,25 @@ async fn run_session(
         }
     }));
 
-    if let Err(err) = config.validate() {
-        emit_if_active(&event_tx, &cancelled_rx, run_id, PipelineEvent::Failed(err));
-        return;
+    let audio_clipboard_only = config.recording_mode.is_audio_clipboard() && !is_test;
+
+    if !audio_clipboard_only {
+        if let Err(err) = config.validate() {
+            emit_if_active(&event_tx, &cancelled_rx, run_id, PipelineEvent::Failed(err));
+            return;
+        }
     }
 
     // Fast-fail missing API keys / invalid provider config / missing local engine before opening mic.
-    let prepared_backend = match prepare_transcription_backend(&state, &config).await {
-        Ok(backend) => backend,
-        Err(err) => {
-            emit_if_active(&event_tx, &cancelled_rx, run_id, PipelineEvent::Failed(err));
-            return;
+    let prepared_backend = if audio_clipboard_only {
+        None
+    } else {
+        match prepare_transcription_backend(&state, &config).await {
+            Ok(backend) => Some(backend),
+            Err(err) => {
+                emit_if_active(&event_tx, &cancelled_rx, run_id, PipelineEvent::Failed(err));
+                return;
+            }
         }
     };
 
@@ -1931,6 +1958,54 @@ async fn run_session(
             return;
         }
     }
+
+    if audio_clipboard_only {
+        match run_audio_clipboard_session(
+            &state,
+            run_id,
+            &config,
+            &control,
+            &mut cancelled_rx,
+            &event_tx,
+        )
+        .await
+        {
+            Ok(Some((path, post_stop_started))) => {
+                if is_cancelled(&cancelled_rx) {
+                    let _ = tokio::task::spawn_blocking(move || {
+                        remove_clipboard_audio_file(&path);
+                    })
+                    .await;
+                    return;
+                }
+                let duration_secs = Some(post_stop_started.elapsed().as_secs_f64());
+                let _ = event_tx.send((
+                    run_id,
+                    PipelineEvent::AudioFileReady {
+                        path: Some(path),
+                        duration_secs,
+                    },
+                ));
+            }
+            Ok(None) => {
+                if !is_cancelled(&cancelled_rx) {
+                    let _ = event_tx.send((
+                        run_id,
+                        PipelineEvent::AudioFileReady {
+                            path: None,
+                            duration_secs: None,
+                        },
+                    ));
+                }
+            }
+            Err(err) => {
+                emit_if_active(&event_tx, &cancelled_rx, run_id, PipelineEvent::Failed(err));
+            }
+        }
+        return;
+    }
+
+    let prepared_backend = prepared_backend.expect("prepared backend present for transcription");
 
     let vocab_store = Arc::clone(&state.vocabulary_store);
     let keywords = tokio::task::spawn_blocking(move || vocab_store.load_keywords())
@@ -2731,6 +2806,164 @@ fn run_local_preview_worker(
             }
         }
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_audio_clipboard_session(
+    state: &Arc<LiveBackendState>,
+    run_id: u64,
+    config: &DaemonConfig,
+    control: &Arc<CaptureControl>,
+    cancelled_rx: &mut watch::Receiver<bool>,
+    event_tx: &mpsc::UnboundedSender<(u64, PipelineEvent)>,
+) -> Result<Option<(PathBuf, Instant)>, DaemonStatusError> {
+    let factory = Arc::clone(&state.audio_factory);
+    let device_name = config.input_device.clone();
+    let capture_control = Arc::clone(control);
+    let capture_events = event_tx.clone();
+    let output_dir = state
+        .clipboard_audio_dir
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+
+    let mut capture_handle = tokio::task::spawn_blocking(move || {
+        capture_audio_clipboard_loop(
+            factory.as_ref(),
+            device_name.as_deref(),
+            &capture_control,
+            run_id,
+            &capture_events,
+            &output_dir,
+        )
+    });
+
+    let captured = tokio::select! {
+        biased;
+        _ = wait_cancelled(cancelled_rx) => {
+            control.signal_cancel();
+            if let Ok(Ok(Some((path, _)))) = capture_handle.await {
+                let _ = tokio::task::spawn_blocking(move || {
+                    remove_clipboard_audio_file(&path);
+                })
+                .await;
+            }
+            return Ok(None);
+        }
+        res = &mut capture_handle => res,
+    };
+
+    let result = match captured {
+        Ok(Ok(res)) => res,
+        Ok(Err(audio_err)) => return Err(map_audio_error(&audio_err)),
+        Err(join_err) => {
+            return Err(DaemonStatusError::new(
+                DaemonErrorCode::MicrophoneUnavailable,
+                Some(format!("audio capture task panicked: {join_err}")),
+            ));
+        }
+    };
+
+    let Some((path, post_stop_started)) = result else {
+        return Ok(None);
+    };
+
+    if is_cancelled(cancelled_rx) {
+        let _ = tokio::task::spawn_blocking(move || {
+            remove_clipboard_audio_file(&path);
+        })
+        .await;
+        return Ok(None);
+    }
+
+    Ok(Some((path, post_stop_started)))
+}
+
+/// Stream 16 kHz mono audio directly into a private WAV file in constant memory.
+///
+/// Never silently truncates long recordings; fails explicitly with [`AudioError::TooLarge`]
+/// if the 2-hour safety cap is exceeded, and removes any partial file on cancel, error, or silence.
+fn capture_audio_clipboard_loop(
+    factory: &dyn AudioSourceFactory,
+    device_name: Option<&str>,
+    control: &CaptureControl,
+    run_id: u64,
+    event_tx: &mpsc::UnboundedSender<(u64, PipelineEvent)>,
+    output_dir: &Path,
+) -> Result<Option<(PathBuf, Instant)>, AudioError> {
+    let mut writer_slot: Option<(PathBuf, pulsescribe_audio::WavI16StreamWriter)> = None;
+    let mut write_err: Option<AudioError> = None;
+
+    let loop_res = capture_audio_loop(
+        factory,
+        device_name,
+        control,
+        run_id,
+        event_tx,
+        None,
+        |chunk_16k| {
+            if writer_slot.is_none() {
+                match create_clipboard_audio_wav_writer(output_dir) {
+                    Ok(pair) => writer_slot = Some(pair),
+                    Err(err) => {
+                        write_err = Some(err);
+                        return false;
+                    }
+                }
+            }
+            let Some((_, writer)) = writer_slot.as_mut() else {
+                return false;
+            };
+            let next_total = writer.samples_written().saturating_add(chunk_16k.len());
+            if next_total > MAX_AUDIO_CLIPBOARD_SAMPLES {
+                write_err = Some(AudioError::TooLarge(
+                    "recording exceeded the 2-hour audio-clipboard limit".to_owned(),
+                ));
+                return false;
+            }
+            if let Err(err) = writer.push_samples(chunk_16k) {
+                write_err = Some(err);
+                return false;
+            }
+            true
+        },
+    );
+
+    if let Some(err) = write_err {
+        if let Some((path, writer)) = writer_slot.take() {
+            drop(writer);
+            remove_clipboard_audio_file(&path);
+        }
+        return Err(err);
+    }
+
+    let (stopped_at, had_speech) = match loop_res {
+        Ok(res) => res,
+        Err(err) => {
+            if let Some((path, writer)) = writer_slot.take() {
+                drop(writer);
+                remove_clipboard_audio_file(&path);
+            }
+            return Err(err);
+        }
+    };
+
+    let Some((path, writer)) = writer_slot.take() else {
+        return Ok(None);
+    };
+
+    if control.is_cancelled() || !had_speech || writer.samples_written() == 0 {
+        drop(writer);
+        remove_clipboard_audio_file(&path);
+        return Ok(None);
+    }
+
+    if let Err(err) = writer.finalize() {
+        remove_clipboard_audio_file(&path);
+        return Err(err);
+    }
+
+    Ok(Some((path, stopped_at)))
 }
 
 #[allow(clippy::too_many_arguments)]

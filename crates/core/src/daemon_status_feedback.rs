@@ -3,9 +3,10 @@
 //! Mirrors `ui/daemon_status_feedback.py` so menu bar, tray tooltip, and overlay
 //! share identical error classification and recovery copy across macOS and Windows.
 
+use crate::overlay_feedback::SAVING_AUDIO;
 use crate::overlay_text::normalized_text_prefix;
 use crate::state::{AppState, DaemonErrorCode, DaemonStatusError};
-use crate::transcript_delivery::{delivery_hint, COPIED, TEST_COMPLETE};
+use crate::transcript_delivery::{delivery_hint, AUDIO_COPIED, COPIED, TEST_COMPLETE};
 
 /// Borrowed detail payload passed to daemon status helpers (plain text or structured error).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -437,9 +438,20 @@ pub fn build_daemon_status_label<'a>(
             let detail = normalize_daemon_status_text(Some(detail_input.raw_text()));
             truncate_status_text(&build_loading_label(&detail, prefer_detail), max_chars)
         }
+        AppState::Transcribing => {
+            let raw = detail_input.raw_text().trim();
+            let label = if raw == SAVING_AUDIO {
+                "Saving audio"
+            } else {
+                default_daemon_status_label(AppState::Transcribing)
+            };
+            truncate_status_text(label, max_chars)
+        }
         AppState::Done => {
             let raw = detail_input.raw_text();
-            let label = if raw.starts_with(COPIED) {
+            let label = if raw.starts_with(AUDIO_COPIED) {
+                AUDIO_COPIED
+            } else if raw.starts_with(COPIED) {
                 COPIED
             } else if raw.starts_with(TEST_COMPLETE) {
                 TEST_COMPLETE
@@ -607,6 +619,14 @@ mod tests {
         assert_eq!(
             build_daemon_status_label(AppState::Error, &code_only, true, 80),
             "Missing API key"
+        );
+        assert_eq!(
+            build_daemon_status_label(AppState::Transcribing, SAVING_AUDIO, false, 80),
+            "Saving audio"
+        );
+        assert_eq!(
+            build_daemon_status_label(AppState::Done, AUDIO_COPIED, false, 80),
+            AUDIO_COPIED
         );
     }
 

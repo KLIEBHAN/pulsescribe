@@ -395,6 +395,7 @@ async fn file_ipc_wizard_test_roundtrip_and_config_hot_reload() {
             ipc_poll_interval: Duration::from_millis(20),
             enable_reload_watcher: true,
             reload_poll_interval: Duration::from_millis(50),
+            ..DaemonRuntimeOptions::default()
         },
     )
     .await;

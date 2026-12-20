@@ -15,6 +15,7 @@ all-local = ["pulsescribe-local-asr/all-local"]
 
 [dependencies]
 bytes.workspace = true
+chrono.workspace = true
 clap.workspace = true
 pulsescribe-audio = { path = "../audio" }
 pulsescribe-core = { path = "../core" }

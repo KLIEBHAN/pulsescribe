@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Audio-to-clipboard recording mode (`PULSESCRIBE_RECORDING_MODE=audio_clipboard`)** - Configurable
+  recording mode under Settings -> General that skips speech-to-text transcription and LLM refinement
+  completely and copies the recorded 16 kHz mono WAV audio as a native file object (`NSURL` via
+  `NSPasteboard` on macOS, `CF_HDROP` on Windows) so it can be pasted directly into AI chats with
+  `Cmd+V` / `Ctrl+V`. Temporary WAV files live in a private directory and are deleted automatically
+  as soon as the system clipboard changes (monitored via `changeCount()` / `GetClipboardSequenceNumber()`).
+  Speech transcription (`transcribe`) remains the default.
+
 ## [2.5.5] - 2026-12-06
 
 ### Changed

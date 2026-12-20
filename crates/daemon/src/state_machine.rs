@@ -4,9 +4,11 @@
 //! onboarding test dictations (direct and via File-IPC), stale-run/generation guards,
 //! watchdog timeouts, and deferred config reloads without performing OS or network I/O.
 
+use std::path::PathBuf;
 use std::time::Duration;
 
 use pulsescribe_core::daemon_status_feedback::build_daemon_status_label;
+use pulsescribe_core::overlay_feedback::SAVING_AUDIO;
 use pulsescribe_core::transcript_delivery::{done_status, TEST_COMPLETE};
 use pulsescribe_core::{
     AppState, DaemonErrorCode, DaemonStatusError, DeliveryOutcome, HoldHotkeyState,
@@ -70,6 +72,11 @@ pub enum DaemonAction {
         target_app: Option<String>,
         duration_secs: Option<f64>,
     },
+    DeliverAudioFile {
+        run_id: u64,
+        path: PathBuf,
+        duration_secs: Option<f64>,
+    },
     SaveHistory {
         text: String,
         target_app: Option<String>,
@@ -103,6 +110,7 @@ pub struct DaemonStateMachine {
     active_run: Option<ActiveRun>,
     hold_state: HoldHotkeyState,
     test_hotkey_mode: bool,
+    audio_clipboard_mode: bool,
     pending_config_reload: bool,
     timings: DaemonTimings,
 }
@@ -123,6 +131,7 @@ impl DaemonStateMachine {
             active_run: None,
             hold_state: HoldHotkeyState::new(),
             test_hotkey_mode: false,
+            audio_clipboard_mode: false,
             pending_config_reload: false,
             timings,
         }
@@ -164,6 +173,10 @@ impl DaemonStateMachine {
 
     pub fn update_timings(&mut self, timings: DaemonTimings) {
         self.timings = timings;
+    }
+
+    pub fn set_audio_clipboard_mode(&mut self, enabled: bool) {
+        self.audio_clipboard_mode = enabled;
     }
 
     /// Enter (or update progress within) `Loading` during startup prewarm or local model download/load.
@@ -545,6 +558,84 @@ impl DaemonStateMachine {
         actions
     }
 
+    /// Handle a finished audio-clipboard capture for `run_id` (`path == None` means no speech).
+    pub fn on_audio_file_ready(
+        &mut self,
+        run_id: u64,
+        path: Option<PathBuf>,
+        duration_secs: Option<f64>,
+    ) -> Vec<DaemonAction> {
+        if !self.is_processing() {
+            return Vec::new();
+        }
+        let Some(run) = self.active_run.as_ref() else {
+            return Vec::new();
+        };
+        if run.run_id != run_id || run.delivering {
+            return Vec::new();
+        }
+
+        let mut actions = vec![DaemonAction::CancelWatchdog];
+        let Some(audio_path) = path else {
+            self.active_run = None;
+            self.hold_state.reset();
+            let gen = self.transition_to(AppState::NoSpeech, None, None, &mut actions);
+            actions.push(DaemonAction::ScheduleIdleReset {
+                generation: gen,
+                delay: self.timings.no_speech_reset_delay,
+            });
+            return actions;
+        };
+
+        let run = self.active_run.as_mut().expect("checked above");
+        run.delivering = true;
+        actions.push(DaemonAction::DeliverAudioFile {
+            run_id,
+            path: audio_path,
+            duration_secs,
+        });
+        actions
+    }
+
+    /// Complete an audio-clipboard run after copying the recorded file to the OS clipboard.
+    pub fn on_audio_delivery_finished(
+        &mut self,
+        run_id: u64,
+        outcome: DeliveryOutcome,
+        duration_secs: Option<f64>,
+        show_rtf: bool,
+    ) -> Vec<DaemonAction> {
+        let Some(run) = self.active_run.as_ref() else {
+            return Vec::new();
+        };
+        if run.run_id != run_id || !run.delivering {
+            return Vec::new();
+        }
+        self.active_run = None;
+        self.hold_state.reset();
+
+        let mut actions = Vec::new();
+        if outcome.ok {
+            let display_secs = show_rtf.then_some(duration_secs).flatten();
+            let status_text = done_status(&outcome.feedback, None, display_secs);
+            actions.push(DaemonAction::PlaySound(SoundName::Done));
+            let gen = self.transition_to(AppState::Done, Some(status_text), None, &mut actions);
+            actions.push(DaemonAction::ScheduleIdleReset {
+                generation: gen,
+                delay: self.timings.done_display_hold,
+            });
+        } else {
+            actions.push(DaemonAction::PlaySound(SoundName::Error));
+            let gen =
+                self.transition_to(AppState::Error, Some(outcome.feedback), None, &mut actions);
+            actions.push(DaemonAction::ScheduleIdleReset {
+                generation: gen,
+                delay: self.timings.error_reset_delay,
+            });
+        }
+        actions
+    }
+
     /// Complete a normal dictation run after `TranscriptDelivery::deliver` finishes.
     pub fn on_delivery_finished(
         &mut self,
@@ -764,6 +855,7 @@ impl DaemonStateMachine {
         }
 
         let run_id = run.run_id;
+        let is_test = run.is_test();
         let token = self.next_watchdog_token;
         self.next_watchdog_token = self.next_watchdog_token.wrapping_add(1).max(1);
         if let Some(active) = self.active_run.as_mut() {
@@ -773,7 +865,8 @@ impl DaemonStateMachine {
 
         let mut actions = Vec::new();
         actions.push(DaemonAction::PlaySound(SoundName::Stop));
-        self.transition_to(AppState::Transcribing, None, None, &mut actions);
+        let detail = (self.audio_clipboard_mode && !is_test).then(|| SAVING_AUDIO.to_owned());
+        self.transition_to(AppState::Transcribing, detail, None, &mut actions);
         actions.push(DaemonAction::StopCapture { run_id });
         actions.push(DaemonAction::ScheduleWatchdog {
             run_id,

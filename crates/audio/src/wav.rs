@@ -37,6 +37,50 @@ fn write_wav_i16_writer<W: Write + Seek>(
     Ok(())
 }
 
+/// Streaming 16-bit signed PCM WAV writer backed by a buffered OS file.
+///
+/// Allows long recordings to stream directly to disk in constant memory without truncating
+/// at an in-memory sample cap.
+pub struct WavI16StreamWriter {
+    writer: WavWriter<BufWriter<File>>,
+    samples_written: usize,
+}
+
+impl WavI16StreamWriter {
+    /// Start writing a 16-bit PCM WAV stream into an already-opened file handle.
+    pub fn from_file(file: File, sample_rate: u32, channels: u16) -> Result<Self, AudioError> {
+        validate_format(0, sample_rate, channels)?;
+        let writer = WavWriter::new(BufWriter::new(file), pcm16_spec(sample_rate, channels))?;
+        Ok(Self {
+            writer,
+            samples_written: 0,
+        })
+    }
+
+    /// Append normalized `f32` samples to the WAV stream.
+    pub fn push_samples(&mut self, samples: &[f32]) -> Result<(), AudioError> {
+        for &sample in samples {
+            self.writer.write_sample(f32_to_i16_sample(sample))?;
+        }
+        self.samples_written = self.samples_written.saturating_add(samples.len());
+        Ok(())
+    }
+
+    /// Number of samples written so far.
+    pub const fn samples_written(&self) -> usize {
+        self.samples_written
+    }
+
+    /// Flush buffered samples and finalize the WAV RIFF/data headers.
+    pub fn finalize(self) -> Result<(), AudioError> {
+        if self.samples_written == 0 {
+            return Err(AudioError::EmptyAudio);
+        }
+        self.writer.finalize()?;
+        Ok(())
+    }
+}
+
 /// Write normalized `f32` samples as a 16-bit signed PCM WAV file.
 ///
 /// Matches Python `soundfile.write(..., subtype="PCM_16")`.
