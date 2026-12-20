@@ -30,7 +30,7 @@ use pulsescribe_core::{
 };
 use pulsescribe_daemon::{
     effective_model_name, DaemonConfig, FileTranscriptionError, FileTranscriptionProgress,
-    LocalPreviewMode,
+    LocalPreviewMode, RecordingMode,
 };
 use pulsescribe_local_asr::{
     resolve_model_spec, LocalRuntimeCapabilities, ModelSpec, ModelStatus, DEFAULT_LOCAL_MODEL_ID,
@@ -92,6 +92,7 @@ pub struct AppStatePayload {
     pub local_capabilities: LocalRuntimeCapabilities,
     pub toggle_hotkey: Option<String>,
     pub hold_hotkey: Option<String>,
+    pub recording_mode: String,
     pub mode: String,
     pub ui_language: String,
     pub resolved_ui_language: String,
@@ -100,6 +101,7 @@ pub struct AppStatePayload {
 /// Settings view payload. Never exposes raw API key secrets to the WebView.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SettingsPayload {
+    pub recording_mode: String,
     pub mode: String,
     pub model: String,
     pub local_model: String,
@@ -131,6 +133,7 @@ pub struct SettingsPayload {
 /// Partial settings save payload accepted from the WebView.
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct SaveSettingsInput {
+    pub recording_mode: Option<String>,
     pub mode: Option<String>,
     pub model: Option<String>,
     pub local_model: Option<String>,
@@ -343,6 +346,7 @@ pub fn build_settings_payload(store: &PreferencesStore, cfg: &DaemonConfig) -> S
         parse_bool(cfg.provider_env.get("OPENROUTER_ALLOW_FALLBACKS")).unwrap_or(true);
 
     SettingsPayload {
+        recording_mode: cfg.recording_mode.as_str().to_owned(),
         mode: cfg.mode.as_str().to_owned(),
         model: env
             .get("PULSESCRIBE_MODEL")
@@ -424,6 +428,14 @@ pub fn build_env_updates(
         ));
     };
 
+    if let Some(ref recording_mode) = patch.recording_mode {
+        let normalized = RecordingMode::parse(recording_mode)
+            .ok_or_else(|| format!("Unsupported recording_mode setting: {recording_mode}"))?;
+        updates.push((
+            "PULSESCRIBE_RECORDING_MODE".to_owned(),
+            Some(normalized.as_str().to_owned()),
+        ));
+    }
     if let Some(ref mode) = patch.mode {
         push_opt(&mut updates, "PULSESCRIBE_MODE", mode);
     }
@@ -707,6 +719,7 @@ pub fn get_app_state(state: State<'_, DesktopState>) -> AppStatePayload {
         local_capabilities: LocalRuntimeCapabilities::current(),
         toggle_hotkey: cfg.hotkeys.toggle,
         hold_hotkey: cfg.hotkeys.hold,
+        recording_mode: cfg.recording_mode.as_str().to_owned(),
         mode: cfg.mode.as_str().to_owned(),
         ui_language: ui_language.to_owned(),
         resolved_ui_language: resolved_ui_language.as_str().to_owned(),
@@ -1926,6 +1939,24 @@ mod tests {
             ..SaveSettingsInput::default()
         };
         assert!(build_env_updates(&bad_patch).is_err());
+
+        let audio_clip_patch = SaveSettingsInput {
+            recording_mode: Some("audio_clipboard".to_owned()),
+            ..SaveSettingsInput::default()
+        };
+        assert_eq!(
+            build_env_updates(&audio_clip_patch).unwrap(),
+            vec![(
+                "PULSESCRIBE_RECORDING_MODE".to_owned(),
+                Some("audio_clipboard".to_owned())
+            )]
+        );
+
+        let bad_recording_mode = SaveSettingsInput {
+            recording_mode: Some("bogus".to_owned()),
+            ..SaveSettingsInput::default()
+        };
+        assert!(build_env_updates(&bad_recording_mode).is_err());
     }
 
     #[test]

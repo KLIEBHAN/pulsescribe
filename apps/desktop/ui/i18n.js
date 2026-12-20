@@ -70,6 +70,9 @@ const STRINGS = {
     "action.exportDiagnostics": "Export Diagnostics",
     "action.githubReleases": "GitHub Releases",
 
+    "recordingMode.transcribe": "Transcribe speech (Default)",
+    "recordingMode.audio_clipboard": "Copy audio file to clipboard",
+
     "provider.deepgram": "Deepgram (Live Streaming)",
     "provider.openai": "OpenAI Whisper API",
     "provider.groq": "Groq Whisper (Ultra Fast)",
@@ -88,7 +91,10 @@ const STRINGS = {
 
     "general.loading": "Loading settings…",
     "general.dictationTitle": "Dictation",
-    "general.dictationDesc": "Speech recognition engine, model selection, and language.",
+    "general.dictationDesc": "Recording mode, speech recognition engine, model selection, and language.",
+    "general.recordingModeTitle": "Recording Mode",
+    "general.recordingModeDescTranscribe": "Transcribe speech to text using the provider below.",
+    "general.recordingModeDescAudio": "Skips transcription and copies the recording as a WAV file to your clipboard. Paste directly into AI chats with {shortcut}. The temporary file is deleted automatically once replaced in the clipboard.",
     "general.providerTitle": "Transcription Provider",
     "general.providerDesc": "Choose cloud streaming or fully offline local models.",
     "general.localModelTitle": "Local Model",
@@ -320,6 +326,7 @@ const STRINGS = {
     "diag.metricVersion": "Version",
     "diag.metricPlatform": "Platform",
     "diag.metricProvider": "Provider",
+    "diag.modeAudioClipboard": "Audio Clipboard",
     "diag.metricModels": "Local Models",
     "diag.updatesSection": "Updates & Support",
     "diag.softwareUpdates": "Software Updates",
@@ -449,6 +456,9 @@ const STRINGS = {
     "action.exportDiagnostics": "Diagnose exportieren",
     "action.githubReleases": "GitHub Releases",
 
+    "recordingMode.transcribe": "Sprache transkribieren (Standard)",
+    "recordingMode.audio_clipboard": "Audiodatei in Zwischenablage kopieren",
+
     "provider.deepgram": "Deepgram (Live-Streaming)",
     "provider.openai": "OpenAI Whisper API",
     "provider.groq": "Groq Whisper (Sehr schnell)",
@@ -467,7 +477,10 @@ const STRINGS = {
 
     "general.loading": "Einstellungen werden geladen…",
     "general.dictationTitle": "Diktat",
-    "general.dictationDesc": "Spracherkennungs-Engine, Modellauswahl und Diktiersprache.",
+    "general.dictationDesc": "Aufnahmemodus, Spracherkennungs-Engine, Modellauswahl und Diktiersprache.",
+    "general.recordingModeTitle": "Aufnahmemodus",
+    "general.recordingModeDescTranscribe": "Transkribiert Sprache mit dem unten gewählten Anbieter in Text.",
+    "general.recordingModeDescAudio": "Überspringt die Transkription komplett und kopiert die Aufnahme als WAV-Datei in die Zwischenablage. Direkt per {shortcut} in KI-Chats einfügen; die temporäre Datei wird automatisch gelöscht, sobald die Zwischenablage geändert wird.",
     "general.providerTitle": "Transkriptionsanbieter",
     "general.providerDesc": "Wähle Cloud-Streaming oder vollständig lokale Offline-Modelle.",
     "general.localModelTitle": "Lokales Modell",
@@ -699,6 +712,7 @@ const STRINGS = {
     "diag.metricVersion": "Version",
     "diag.metricPlatform": "Plattform",
     "diag.metricProvider": "Anbieter",
+    "diag.modeAudioClipboard": "Audio-Zwischenablage",
     "diag.metricModels": "Lokale Modelle",
     "diag.updatesSection": "Updates & Support",
     "diag.softwareUpdates": "Software-Updates",
@@ -897,18 +911,28 @@ export function applyStaticTranslations() {
 }
 
 const DE_DELIVERY_OUTCOMES = {
+  savingAudio: "Saving audio…",
+  audioCopiedPrefix: "Audio copied to clipboard",
   copiedPrefix: "Copied to clipboard",
   testCompletePrefix: "Test complete",
   pasteFailedMacos: "Copied — press ⌘V",
   pasteFailedOther: "Copied — press Ctrl+V",
   copyFailed: "Copy failed — use Copy Last Transcript",
+  audioCopyFailed: "Could not copy audio file",
   pasteFailedHintDe: "Manuell einfügen oder „Letztes Transkript kopieren“ wählen.",
   copyFailedHintDe: "Im Menü „Letztes Transkript kopieren“ wählen, um es erneut zu versuchen.",
+  audioCopyFailedHintDe: "Erneut aufnehmen, um die Audiodatei in die Zwischenablage zu kopieren.",
 };
 
 function localizeDeDeliveryOutcome(state, detail) {
   if (!detail) return null;
+  if (state === "transcribing" && detail === DE_DELIVERY_OUTCOMES.savingAudio) {
+    return { label: "Speichere Audiodatei", hint: null };
+  }
   if (state === "done") {
+    if (detail.startsWith(DE_DELIVERY_OUTCOMES.audioCopiedPrefix)) {
+      return { label: "Audiodatei in Zwischenablage kopiert", hint: null };
+    }
     if (detail.startsWith(DE_DELIVERY_OUTCOMES.copiedPrefix)) {
       return { label: "In Zwischenablage kopiert", hint: null };
     }
@@ -928,6 +952,12 @@ function localizeDeDeliveryOutcome(state, detail) {
       return {
         label: "Kopieren fehlgeschlagen — Letztes Transkript kopieren",
         hint: DE_DELIVERY_OUTCOMES.copyFailedHintDe,
+      };
+    }
+    if (detail === DE_DELIVERY_OUTCOMES.audioCopyFailed) {
+      return {
+        label: "Audiodatei konnte nicht kopiert werden",
+        hint: DE_DELIVERY_OUTCOMES.audioCopyFailedHintDe,
       };
     }
   }

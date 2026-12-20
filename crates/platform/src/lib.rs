@@ -28,7 +28,7 @@ pub use autostart::{
     WINDOWS_RUN_KEY, WINDOWS_RUN_VALUE,
 };
 pub use clipboard::{
-    ArboardClipboard, ClipboardBackend, ClipboardPastePolicy, PasteKeySender,
+    ArboardClipboard, ClipboardBackend, ClipboardChangeToken, ClipboardPastePolicy, PasteKeySender,
     TranscriptPasteAdapter, MACOS_CLIPBOARD_RESTORE_DELAY, WINDOWS_CLIPBOARD_RESTORE_DELAY,
     WINDOWS_CLIPBOARD_SYNC_POLL,
 };

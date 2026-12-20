@@ -2,9 +2,11 @@
 //! file-based IPC, history persistence, hot-reload polling, and a pluggable [`DictationBackend`].
 
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use pulsescribe_core::transcript_delivery::{AUDIO_COPIED, AUDIO_COPY_FAILED};
 use pulsescribe_core::{
     AppState, DaemonStatusError, DeliveryOutcome, HistoryStore, PreferencesStore,
     TranscriptClipboardBackend, TranscriptDelivery,
@@ -13,6 +15,7 @@ use pulsescribe_platform::{AppDetector, HotkeyEvent, HotkeyRegistration, SoundNa
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 
+use crate::clipboard_audio::remove_clipboard_audio_file;
 use crate::config::{DaemonConfig, ReloadTracker};
 use crate::events::{DaemonEvent, DaemonEventBus};
 use crate::ipc::{IpcCommandKind, IpcPaths, IpcServer, IpcStatus, IPC_POLL_INTERVAL};
@@ -21,6 +24,9 @@ use crate::state_machine::{DaemonAction, DaemonStateMachine};
 
 /// Default interval for polling `~/.pulsescribe/.env` and `.reload` signal changes.
 pub const DEFAULT_RELOAD_POLL_INTERVAL: Duration = Duration::from_secs(1);
+
+/// Default interval for checking whether a temporary audio file is still on the OS clipboard.
+pub const DEFAULT_CLIPBOARD_WATCH_INTERVAL: Duration = Duration::from_secs(1);
 
 /// Events pushed from an active [`DictationBackend`] capture/transcription session into the runtime.
 #[derive(Debug, Clone, PartialEq)]
@@ -39,6 +45,11 @@ pub enum PipelineEvent {
     RefiningStarted,
     TranscriptReady {
         text: String,
+        duration_secs: Option<f64>,
+    },
+    /// Recorded temporary WAV file ready to be copied onto the OS clipboard (`None` = no speech).
+    AudioFileReady {
+        path: Option<PathBuf>,
         duration_secs: Option<f64>,
     },
     Failed(DaemonStatusError),
@@ -97,6 +108,7 @@ pub struct DaemonRuntimeOptions {
     pub ipc_poll_interval: Duration,
     pub enable_reload_watcher: bool,
     pub reload_poll_interval: Duration,
+    pub clipboard_watch_interval: Duration,
 }
 
 impl Default for DaemonRuntimeOptions {
@@ -106,6 +118,7 @@ impl Default for DaemonRuntimeOptions {
             ipc_poll_interval: IPC_POLL_INTERVAL,
             enable_reload_watcher: true,
             reload_poll_interval: DEFAULT_RELOAD_POLL_INTERVAL,
+            clipboard_watch_interval: DEFAULT_CLIPBOARD_WATCH_INTERVAL,
         }
     }
 }
@@ -120,6 +133,19 @@ impl TranscriptClipboardBackend for DynClipboardRef<'_> {
     fn copy_transcript(&mut self, text: &str) -> bool {
         self.0.copy_transcript(text)
     }
+
+    fn copy_file(&mut self, path: &Path) -> Result<Option<u64>, String> {
+        self.0.copy_file(path)
+    }
+
+    fn clipboard_change_token(&self) -> Option<u64> {
+        self.0.clipboard_change_token()
+    }
+}
+
+struct TrackedClipboardAudio {
+    path: PathBuf,
+    change_token: Option<u64>,
 }
 
 struct PendingIpcResponse {
@@ -159,6 +185,16 @@ enum RuntimeCommand {
         outcome: DeliveryOutcome,
         target_app: Option<String>,
         duration_secs: Option<f64>,
+    },
+    AudioDeliveryFinished {
+        run_id: u64,
+        path: PathBuf,
+        outcome: DeliveryOutcome,
+        change_token: Option<u64>,
+        duration_secs: Option<f64>,
+    },
+    ClipboardAudioSuperseded {
+        expected_path: PathBuf,
     },
     ConfigReloadLoaded(Box<DaemonConfig>),
     WatchdogTimeout {
@@ -437,7 +473,8 @@ impl DaemonRuntime {
         let delivery = Arc::new(Mutex::new(TranscriptDelivery::for_platform(
             platform.platform_kind.is_macos(),
         )));
-        let state_machine = DaemonStateMachine::new(initial_config.timings);
+        let mut state_machine = DaemonStateMachine::new(initial_config.timings);
+        state_machine.set_audio_clipboard_mode(initial_config.recording_mode.is_audio_clipboard());
 
         let mut actor = DaemonActor {
             store,
@@ -464,6 +501,9 @@ impl DaemonRuntime {
             hotkey_registration: None,
             sessions: HashMap::new(),
             delivery_tasks: Vec::new(),
+            clipboard_watch_interval: options.clipboard_watch_interval,
+            tracked_clipboard_audio: None,
+            clipboard_watch_task: None,
             watchdog_task: None,
             idle_reset_task: None,
             reload_in_flight: false,
@@ -516,6 +556,9 @@ struct DaemonActor {
     hotkey_registration: Option<Box<dyn HotkeyRegistration>>,
     sessions: HashMap<u64, ActiveSession>,
     delivery_tasks: Vec<JoinHandle<()>>,
+    clipboard_watch_interval: Duration,
+    tracked_clipboard_audio: Option<TrackedClipboardAudio>,
+    clipboard_watch_task: Option<JoinHandle<()>>,
     watchdog_task: Option<JoinHandle<()>>,
     idle_reset_task: Option<JoinHandle<()>>,
     reload_in_flight: bool,
@@ -606,6 +649,11 @@ impl DaemonActor {
                 duration_secs,
             } => {
                 self.prune_finished_delivery_tasks();
+                if outcome.ok {
+                    // PulseScribe just wrote text to the clipboard; release any previously copied
+                    // temporary audio file immediately instead of waiting for the next poll tick.
+                    self.clear_tracked_clipboard_audio();
+                }
                 self.state_machine.on_delivery_finished(
                     run_id,
                     text,
@@ -614,6 +662,34 @@ impl DaemonActor {
                     duration_secs,
                     self.config.show_rtf,
                 )
+            }
+            RuntimeCommand::AudioDeliveryFinished {
+                run_id,
+                path,
+                outcome,
+                change_token,
+                duration_secs,
+            } => {
+                self.prune_finished_delivery_tasks();
+                if outcome.ok {
+                    self.track_clipboard_audio(path, change_token);
+                }
+                self.state_machine.on_audio_delivery_finished(
+                    run_id,
+                    outcome,
+                    duration_secs,
+                    self.config.show_rtf,
+                )
+            }
+            RuntimeCommand::ClipboardAudioSuperseded { expected_path } => {
+                if self
+                    .tracked_clipboard_audio
+                    .as_ref()
+                    .is_some_and(|tracked| tracked.path == expected_path)
+                {
+                    self.clear_tracked_clipboard_audio();
+                }
+                Vec::new()
             }
             RuntimeCommand::ConfigReloadLoaded(new_cfg) => {
                 self.reload_in_flight = false;
@@ -673,6 +749,29 @@ impl DaemonActor {
                 self.sessions.remove(&run_id);
                 self.state_machine
                     .on_transcript_ready(run_id, text, duration_secs)
+            }
+            PipelineEvent::AudioFileReady {
+                path,
+                duration_secs,
+            } => {
+                self.sessions.remove(&run_id);
+                let actions =
+                    self.state_machine
+                        .on_audio_file_ready(run_id, path.clone(), duration_secs);
+                // If the run was already cancelled/timed out before `AudioFileReady` arrived,
+                // delete the orphaned temp WAV immediately instead of leaking it on disk.
+                let delivered = actions
+                    .iter()
+                    .any(|a| matches!(a, DaemonAction::DeliverAudioFile { .. }));
+                if !delivered {
+                    if let Some(orphan) = path {
+                        let handle = tokio::task::spawn_blocking(move || {
+                            remove_clipboard_audio_file(&orphan);
+                        });
+                        self.track_delivery_task(handle);
+                    }
+                }
+                actions
             }
             PipelineEvent::Failed(err) => {
                 // Keep the session registered until `on_run_failed`'s `CancelCapture` action runs
@@ -764,6 +863,52 @@ impl DaemonActor {
                     });
                     self.track_delivery_task(handle);
                 }
+                DaemonAction::DeliverAudioFile {
+                    run_id,
+                    path,
+                    duration_secs,
+                } => {
+                    let clipboard = Arc::clone(&self.platform.clipboard);
+                    let cmd_tx = self.cmd_tx.clone();
+                    let handle = tokio::task::spawn_blocking(move || {
+                        let copy_result = {
+                            let mut c = clipboard.lock().unwrap_or_else(|e| e.into_inner());
+                            c.copy_file(&path)
+                        };
+                        let (outcome, change_token) = match copy_result {
+                            Ok(token) => (
+                                DeliveryOutcome {
+                                    ok: true,
+                                    feedback: AUDIO_COPIED.to_owned(),
+                                },
+                                token,
+                            ),
+                            Err(err) => {
+                                tracing::warn!(
+                                    path = %path.display(),
+                                    error = %err,
+                                    "failed to copy recorded audio file to clipboard"
+                                );
+                                remove_clipboard_audio_file(&path);
+                                (
+                                    DeliveryOutcome {
+                                        ok: false,
+                                        feedback: AUDIO_COPY_FAILED.to_owned(),
+                                    },
+                                    None,
+                                )
+                            }
+                        };
+                        let _ = cmd_tx.send(RuntimeCommand::AudioDeliveryFinished {
+                            run_id,
+                            path,
+                            outcome,
+                            change_token,
+                            duration_secs,
+                        });
+                    });
+                    self.track_delivery_task(handle);
+                }
                 DaemonAction::SaveHistory { text, target_app } => {
                     if let Some(tx) = &self.history_tx {
                         let _ = tx.send(PendingHistoryEntry {
@@ -846,6 +991,8 @@ impl DaemonActor {
     async fn apply_reloaded_config(&mut self, new_cfg: DaemonConfig) {
         let hotkeys_changed = new_cfg.hotkeys != self.config.hotkeys;
         self.state_machine.update_timings(new_cfg.timings);
+        self.state_machine
+            .set_audio_clipboard_mode(new_cfg.recording_mode.is_audio_clipboard());
         self.config = new_cfg.clone();
         let _ = self.config_tx.send(new_cfg);
 
@@ -853,6 +1000,70 @@ impl DaemonActor {
             self.register_hotkeys().await;
         }
         self.event_bus.publish(DaemonEvent::ConfigReloaded);
+    }
+
+    fn track_clipboard_audio(&mut self, path: PathBuf, change_token: Option<u64>) {
+        if let Some(prev) = self.tracked_clipboard_audio.take() {
+            if prev.path != path {
+                let handle = tokio::task::spawn_blocking(move || {
+                    remove_clipboard_audio_file(&prev.path);
+                });
+                self.track_delivery_task(handle);
+            }
+        }
+        if let Some(prev_watch) = self.clipboard_watch_task.take() {
+            prev_watch.abort();
+        }
+
+        self.tracked_clipboard_audio = Some(TrackedClipboardAudio {
+            path: path.clone(),
+            change_token,
+        });
+
+        let Some(expected_token) = change_token else {
+            return;
+        };
+        let clipboard = Arc::clone(&self.platform.clipboard);
+        let cmd_tx = self.cmd_tx.clone();
+        let interval = self.clipboard_watch_interval.max(Duration::from_millis(10));
+        self.clipboard_watch_task = Some(tokio::spawn(async move {
+            let mut ticker = tokio::time::interval(interval);
+            ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            // Consume initial immediate tick before polling for external clipboard changes.
+            ticker.tick().await;
+            loop {
+                ticker.tick().await;
+                let cb = Arc::clone(&clipboard);
+                let current = tokio::task::spawn_blocking(move || {
+                    cb.lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .clipboard_change_token()
+                })
+                .await;
+                match current {
+                    Ok(Some(token)) if token == expected_token => continue,
+                    Ok(_) => {
+                        let _ = cmd_tx.send(RuntimeCommand::ClipboardAudioSuperseded {
+                            expected_path: path,
+                        });
+                        break;
+                    }
+                    Err(_) => break,
+                }
+            }
+        }));
+    }
+
+    fn clear_tracked_clipboard_audio(&mut self) {
+        if let Some(prev_watch) = self.clipboard_watch_task.take() {
+            prev_watch.abort();
+        }
+        if let Some(prev) = self.tracked_clipboard_audio.take() {
+            let handle = tokio::task::spawn_blocking(move || {
+                remove_clipboard_audio_file(&prev.path);
+            });
+            self.track_delivery_task(handle);
+        }
     }
 
     async fn register_hotkeys(&mut self) {
@@ -919,8 +1130,28 @@ impl DaemonActor {
         }
 
         // Drain outstanding clipboard delivery, history persistence, and sound tasks.
+        if let Some(task) = self.clipboard_watch_task.take() {
+            task.abort();
+            let _ = task.await;
+        }
         for task in self.delivery_tasks.drain(..) {
             let _ = task.await;
+        }
+        if let Some(tracked) = self.tracked_clipboard_audio.take() {
+            let clipboard = Arc::clone(&self.platform.clipboard);
+            let _ = tokio::task::spawn_blocking(move || {
+                let still_active = tracked.change_token.is_some_and(|expected| {
+                    clipboard
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .clipboard_change_token()
+                        == Some(expected)
+                });
+                if !still_active {
+                    remove_clipboard_audio_file(&tracked.path);
+                }
+            })
+            .await;
         }
         self.history_tx.take();
         if let Some(task) = self.history_writer_task.take() {

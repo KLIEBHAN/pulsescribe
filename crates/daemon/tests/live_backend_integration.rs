@@ -21,6 +21,7 @@ use pulsescribe_daemon::{
     AudioSource, AudioSourceFactory, DaemonConfig, DaemonEvent, DaemonMode, DaemonPlatform,
     DaemonRuntime, DaemonRuntimeOptions, LiveDictationBackend, LocalPreloadObserver,
     LocalTranscriber, LocalTranscriptionRequest, NoopHotkeyBackend, ProviderEndpoints,
+    RecordingMode,
 };
 use pulsescribe_local_asr::{
     resolve_model_spec, DownloadProgress, LocalAsrError, LocalStreamingSession, ModelCache,
@@ -2392,6 +2393,362 @@ async fn local_mode_applies_vocabulary_post_correction_before_delivery() {
     assert_eq!(
         *pasted.lock().unwrap(),
         vec!["Wir testen PulseScribe mit Parakeet Ultra bei TATEX GmbH auf macOS.".to_owned()]
+    );
+
+    runtime.shutdown().await;
+    backend.shutdown().await;
+}
+
+struct FileTrackingClipboard {
+    pasted: Arc<Mutex<Vec<String>>>,
+    copied_files: Arc<Mutex<Vec<PathBuf>>>,
+    change_token: Arc<AtomicU64>,
+    fail_copy_file: bool,
+}
+
+impl TranscriptClipboardBackend for FileTrackingClipboard {
+    fn paste_transcript(&mut self, text: &str) -> bool {
+        self.pasted.lock().unwrap().push(text.to_owned());
+        self.change_token.fetch_add(1, Ordering::SeqCst);
+        true
+    }
+
+    fn copy_transcript(&mut self, _text: &str) -> bool {
+        self.change_token.fetch_add(1, Ordering::SeqCst);
+        true
+    }
+
+    fn copy_file(&mut self, path: &Path) -> Result<Option<u64>, String> {
+        if self.fail_copy_file {
+            return Err("simulated clipboard error".to_owned());
+        }
+        self.copied_files.lock().unwrap().push(path.to_path_buf());
+        let next = self.change_token.fetch_add(1, Ordering::SeqCst) + 1;
+        Ok(Some(next))
+    }
+
+    fn clipboard_change_token(&self) -> Option<u64> {
+        Some(self.change_token.load(Ordering::SeqCst))
+    }
+}
+
+#[tokio::test]
+async fn audio_clipboard_mode_skips_transcription_copies_wav_and_deletes_on_clipboard_change() {
+    let dir = TempDir::new("audio-clipboard-ok");
+    let clip_dir = TempDir::new("audio-clipboard-files");
+    let store = Arc::new(PreferencesStore::new(dir.path()));
+    let pasted = Arc::new(Mutex::new(Vec::new()));
+    let copied_files = Arc::new(Mutex::new(Vec::new()));
+    let change_token = Arc::new(AtomicU64::new(10));
+    let clipboard: SharedClipboard = Arc::new(Mutex::new(FileTrackingClipboard {
+        pasted: Arc::clone(&pasted),
+        copied_files: Arc::clone(&copied_files),
+        change_token: Arc::clone(&change_token),
+        fail_copy_file: false,
+    }));
+    let permissions: Arc<dyn PermissionsChecker> = Arc::new(StaticPermissions {
+        mic: MicrophonePermissionStatus::Authorized,
+    });
+    let platform = DaemonPlatform {
+        app_detector: Arc::new(StaticAppDetector {
+            app_id: Some("com.apple.Safari".into()),
+            app_label: Some("Safari".into()),
+        }),
+        sound: Arc::new(NoopSoundPlayer),
+        hotkeys: Arc::new(NoopHotkeyBackend),
+        permissions: Arc::clone(&permissions),
+        clipboard,
+        platform_kind: PlatformKind::MacOs,
+    };
+
+    let audio_factory = Arc::new(SyntheticAudioFactory::new(16_000, 1600, 2));
+
+    // Deliberately configure cloud OpenAI + LLM refine WITHOUT any API keys; AudioClipboard
+    // must skip transcription and refinement completely without failing.
+    let backend = LiveDictationBackend::with_components(
+        dir.path(),
+        permissions,
+        audio_factory,
+        None,
+        ProviderEndpoints::default(),
+    )
+    .unwrap();
+    backend.set_clipboard_audio_dir(clip_dir.path());
+
+    let mut config = DaemonConfig {
+        recording_mode: RecordingMode::AudioClipboard,
+        mode: DaemonMode::OpenAi,
+        streaming: true,
+        refine: true,
+        auto_paste: true,
+        ..DaemonConfig::default()
+    };
+    config.timings.done_display_hold = Duration::from_millis(20);
+
+    let runtime = DaemonRuntime::spawn(
+        store,
+        config,
+        platform,
+        Arc::new(backend.clone()),
+        DaemonRuntimeOptions {
+            enable_ipc: false,
+            enable_reload_watcher: false,
+            clipboard_watch_interval: Duration::from_millis(25),
+            ..DaemonRuntimeOptions::default()
+        },
+    )
+    .await;
+    let handle = runtime.handle();
+    let mut events = handle.subscribe();
+
+    // 1. First recording: copied as valid WAV, no text paste, no history entry.
+    handle.start_recording();
+    next_matching_event(&mut events, |e| {
+        matches!(
+            e,
+            DaemonEvent::StateChanged {
+                state: AppState::Recording,
+                ..
+            }
+        )
+    })
+    .await;
+    handle.stop_recording();
+
+    let saving_evt = next_matching_event(&mut events, |e| {
+        matches!(
+            e,
+            DaemonEvent::StateChanged {
+                state: AppState::Transcribing,
+                ..
+            }
+        )
+    })
+    .await;
+    match saving_evt {
+        DaemonEvent::StateChanged { detail, .. } => {
+            assert_eq!(
+                detail.as_deref(),
+                Some(pulsescribe_core::overlay_feedback::SAVING_AUDIO)
+            );
+        }
+        other => panic!("unexpected event: {other:?}"),
+    }
+
+    let done_evt = next_matching_event(&mut events, |e| {
+        matches!(
+            e,
+            DaemonEvent::StateChanged {
+                state: AppState::Done,
+                ..
+            }
+        )
+    })
+    .await;
+    match done_evt {
+        DaemonEvent::StateChanged { detail, .. } => {
+            assert_eq!(
+                detail.as_deref(),
+                Some(pulsescribe_core::transcript_delivery::AUDIO_COPIED)
+            );
+        }
+        other => panic!("unexpected event: {other:?}"),
+    }
+
+    assert!(pasted.lock().unwrap().is_empty());
+    let first_path = {
+        let files = copied_files.lock().unwrap();
+        assert_eq!(files.len(), 1);
+        files[0].clone()
+    };
+    assert!(
+        first_path.exists(),
+        "WAV file must exist while on clipboard"
+    );
+    let decoded = pulsescribe_audio::read_wav(&first_path).expect("copied file must be valid WAV");
+    assert_eq!(decoded.sample_rate(), 16_000);
+    assert_eq!(decoded.channels(), 1);
+    assert!(!decoded.samples().is_empty());
+
+    let history = HistoryStore::new(dir.path()).get_recent_transcripts(10);
+    assert!(
+        history.is_empty(),
+        "audio clipboard mode must not write transcript history"
+    );
+
+    // 2. While clipboard token stays unchanged across several poll ticks, file stays alive.
+    tokio::time::sleep(Duration::from_millis(90)).await;
+    assert!(
+        first_path.exists(),
+        "WAV file must remain available as long as it is in the clipboard"
+    );
+
+    // 3. Second recording replaces the first: first file is automatically removed, second exists.
+    next_matching_event(&mut events, |e| {
+        matches!(
+            e,
+            DaemonEvent::StateChanged {
+                state: AppState::Idle,
+                ..
+            }
+        )
+    })
+    .await;
+    handle.start_recording();
+    next_matching_event(&mut events, |e| {
+        matches!(
+            e,
+            DaemonEvent::StateChanged {
+                state: AppState::Recording,
+                ..
+            }
+        )
+    })
+    .await;
+    handle.stop_recording();
+    next_matching_event(&mut events, |e| {
+        matches!(
+            e,
+            DaemonEvent::StateChanged {
+                state: AppState::Done,
+                ..
+            }
+        )
+    })
+    .await;
+
+    let second_path = {
+        let files = copied_files.lock().unwrap();
+        assert_eq!(files.len(), 2);
+        files[1].clone()
+    };
+    assert_ne!(first_path, second_path);
+    assert!(second_path.exists());
+
+    let mut first_removed = false;
+    for _ in 0..40 {
+        if !first_path.exists() {
+            first_removed = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(15)).await;
+    }
+    assert!(
+        first_removed,
+        "first WAV file should be deleted when replaced by a newer recording"
+    );
+
+    // 4. Simulate another app overwriting the clipboard: second file must be deleted automatically.
+    change_token.fetch_add(1, Ordering::SeqCst);
+    let mut second_removed = false;
+    for _ in 0..40 {
+        if !second_path.exists() {
+            second_removed = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(
+        second_removed,
+        "WAV file must be automatically deleted once clipboard contents change"
+    );
+
+    runtime.shutdown().await;
+    backend.shutdown().await;
+}
+
+#[tokio::test]
+async fn audio_clipboard_mode_cleans_up_temp_file_when_clipboard_write_fails() {
+    let dir = TempDir::new("audio-clipboard-err");
+    let clip_dir = TempDir::new("audio-clipboard-err-files");
+    let store = Arc::new(PreferencesStore::new(dir.path()));
+    let clipboard: SharedClipboard = Arc::new(Mutex::new(FileTrackingClipboard {
+        pasted: Arc::new(Mutex::new(Vec::new())),
+        copied_files: Arc::new(Mutex::new(Vec::new())),
+        change_token: Arc::new(AtomicU64::new(1)),
+        fail_copy_file: true,
+    }));
+    let permissions: Arc<dyn PermissionsChecker> = Arc::new(StaticPermissions {
+        mic: MicrophonePermissionStatus::Authorized,
+    });
+    let platform = DaemonPlatform {
+        app_detector: Arc::new(StaticAppDetector {
+            app_id: None,
+            app_label: None,
+        }),
+        sound: Arc::new(NoopSoundPlayer),
+        hotkeys: Arc::new(NoopHotkeyBackend),
+        permissions: Arc::clone(&permissions),
+        clipboard,
+        platform_kind: PlatformKind::MacOs,
+    };
+    let audio_factory = Arc::new(SyntheticAudioFactory::new(16_000, 1600, 1));
+    let backend = LiveDictationBackend::with_components(
+        dir.path(),
+        permissions,
+        audio_factory,
+        None,
+        ProviderEndpoints::default(),
+    )
+    .unwrap();
+    backend.set_clipboard_audio_dir(clip_dir.path());
+
+    let config = DaemonConfig {
+        recording_mode: RecordingMode::AudioClipboard,
+        ..DaemonConfig::default()
+    };
+    let runtime = DaemonRuntime::spawn(
+        store,
+        config,
+        platform,
+        Arc::new(backend.clone()),
+        DaemonRuntimeOptions {
+            enable_ipc: false,
+            enable_reload_watcher: false,
+            ..DaemonRuntimeOptions::default()
+        },
+    )
+    .await;
+    let handle = runtime.handle();
+    let mut events = handle.subscribe();
+
+    handle.start_recording();
+    next_matching_event(&mut events, |e| {
+        matches!(
+            e,
+            DaemonEvent::StateChanged {
+                state: AppState::Recording,
+                ..
+            }
+        )
+    })
+    .await;
+    handle.stop_recording();
+
+    let err_evt = next_matching_event(&mut events, |e| {
+        matches!(
+            e,
+            DaemonEvent::StateChanged {
+                state: AppState::Error,
+                ..
+            }
+        )
+    })
+    .await;
+    match err_evt {
+        DaemonEvent::StateChanged { detail, .. } => {
+            assert_eq!(
+                detail.as_deref(),
+                Some(pulsescribe_core::transcript_delivery::AUDIO_COPY_FAILED)
+            );
+        }
+        other => panic!("unexpected event: {other:?}"),
+    }
+
+    let remaining: Vec<_> = fs::read_dir(clip_dir.path()).unwrap().flatten().collect();
+    assert!(
+        remaining.is_empty(),
+        "failed clipboard copy must not leave temp WAV files behind: {remaining:?}"
     );
 
     runtime.shutdown().await;

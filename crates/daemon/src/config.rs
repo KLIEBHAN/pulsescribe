@@ -152,6 +152,40 @@ impl DaemonMode {
     }
 }
 
+/// Output behavior after a microphone recording stops (`PULSESCRIBE_RECORDING_MODE`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum RecordingMode {
+    /// Transcribe speech (with optional LLM refinement) and paste/copy the text (default).
+    #[default]
+    Transcribe,
+    /// Skip transcription completely and copy the recorded WAV file to the system clipboard.
+    AudioClipboard,
+}
+
+impl RecordingMode {
+    /// Parse a `PULSESCRIBE_RECORDING_MODE` value (`transcribe`, `audio_clipboard`).
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "transcribe" | "transcription" | "text" => Some(Self::Transcribe),
+            "audio_clipboard" | "audio-clipboard" | "audio" | "clipboard_audio" => {
+                Some(Self::AudioClipboard)
+            }
+            _ => None,
+        }
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Transcribe => "transcribe",
+            Self::AudioClipboard => "audio_clipboard",
+        }
+    }
+
+    pub const fn is_audio_clipboard(self) -> bool {
+        matches!(self, Self::AudioClipboard)
+    }
+}
+
 /// Live-preview strategy during local offline dictation (`PULSESCRIBE_LOCAL_PREVIEW`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum LocalPreviewMode {
@@ -209,6 +243,7 @@ impl Default for DaemonTimings {
 /// Immutable configuration snapshot consumed by the daemon state machine and runtime.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DaemonConfig {
+    pub recording_mode: RecordingMode,
     pub mode: DaemonMode,
     /// Preserves an unrecognized `PULSESCRIBE_MODE` value so the daemon can still start and
     /// surface `DaemonErrorCode::InvalidProvider` cleanly instead of silently rewriting it.
@@ -235,6 +270,7 @@ pub struct DaemonConfig {
 impl Default for DaemonConfig {
     fn default() -> Self {
         Self {
+            recording_mode: RecordingMode::Transcribe,
             mode: DaemonMode::Deepgram,
             invalid_mode: None,
             model: None,
@@ -270,6 +306,10 @@ impl DaemonConfig {
         env: &BTreeMap<String, String>,
         platform: PlatformKind,
     ) -> Self {
+        let recording_mode = get_trimmed(env, "PULSESCRIBE_RECORDING_MODE")
+            .and_then(|raw| RecordingMode::parse(&raw))
+            .unwrap_or_default();
+
         let (mode, invalid_mode) = match get_trimmed(env, "PULSESCRIBE_MODE") {
             None => (DaemonMode::default(), None),
             Some(raw) => match DaemonMode::parse(&raw) {
@@ -321,6 +361,7 @@ impl DaemonConfig {
         let provider_env = RedactedEnv::from_env_map(env);
 
         Self {
+            recording_mode,
             mode,
             invalid_mode,
             model,
@@ -394,7 +435,9 @@ impl DaemonConfig {
 
     /// Returns `true` when live WebSocket streaming should be used for the configured mode.
     pub const fn uses_live_streaming(&self) -> bool {
-        self.streaming && self.mode.supports_live_streaming()
+        !self.recording_mode.is_audio_clipboard()
+            && self.streaming
+            && self.mode.supports_live_streaming()
     }
 }
 
@@ -664,5 +707,18 @@ mod tests {
         let compat_cfg = DaemonConfig::from_env_map(&compat);
         assert_eq!(compat_cfg.mode, DaemonMode::OpenAiCompatible);
         assert_eq!(compat_cfg.model.as_deref(), Some("faster-whisper"));
+
+        // Audio-clipboard recording mode defaults to Transcribe and disables live streaming.
+        assert_eq!(compat_cfg.recording_mode, RecordingMode::Transcribe);
+        let mut clip_env = BTreeMap::new();
+        clip_env.insert("PULSESCRIBE_MODE".into(), "deepgram".into());
+        clip_env.insert("PULSESCRIBE_STREAMING".into(), "true".into());
+        clip_env.insert(
+            "PULSESCRIBE_RECORDING_MODE".into(),
+            "audio_clipboard".into(),
+        );
+        let clip_cfg = DaemonConfig::from_env_map(&clip_env);
+        assert_eq!(clip_cfg.recording_mode, RecordingMode::AudioClipboard);
+        assert!(!clip_cfg.uses_live_streaming());
     }
 }

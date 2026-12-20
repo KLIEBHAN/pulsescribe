@@ -3,6 +3,7 @@
 //! Mirrors `whisper_platform/clipboard.py` and the paste/restore flow in `utils/hotkey.py`,
 //! bridging directly into [`pulsescribe_core::TranscriptClipboardBackend`].
 
+use std::path::Path;
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -10,6 +11,13 @@ use std::time::{Duration, Instant};
 use pulsescribe_core::TranscriptClipboardBackend;
 
 use crate::{lock_unpoisoned, PlatformError, PlatformKind};
+
+/// Opaque monotonic change counter / sequence number from the OS clipboard.
+///
+/// Used to detect when another application overwrites or clears the clipboard without
+/// locking or reading user clipboard contents.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ClipboardChangeToken(pub u64);
 
 /// Default grace period before restoring the previous clipboard on macOS (`1.0 s`).
 pub const MACOS_CLIPBOARD_RESTORE_DELAY: Duration = Duration::from_secs(1);
@@ -33,6 +41,71 @@ pub trait ClipboardBackend: Send + Sync {
     fn read_text_once(&self) -> Result<Option<String>, PlatformError> {
         self.read_text()
     }
+
+    /// Places a real filesystem file reference (not plain path text) onto the system clipboard
+    /// so applications and browsers accept it as a file upload on `Cmd+V` / `Ctrl+V`.
+    ///
+    /// Returns the OS clipboard change token immediately after the write when supported.
+    fn write_file(&self, _path: &Path) -> Result<Option<ClipboardChangeToken>, PlatformError> {
+        Err(PlatformError::Unavailable(
+            "file clipboard copy is not supported on this platform",
+        ))
+    }
+
+    /// Queries the current OS clipboard change counter without reading clipboard data.
+    fn clipboard_change_token(&self) -> Option<ClipboardChangeToken> {
+        None
+    }
+}
+
+/// Encode a single Windows file path (as UTF-16 code units, without NUL terminator) into a
+/// Win32 `CF_HDROP` (`DROPFILES` + double-NUL-terminated wide path list) byte buffer.
+///
+/// Strips any verbatim `\\?\X:\` prefix so browsers and Electron apps accept the file path.
+#[cfg(any(target_os = "windows", test))]
+pub(crate) fn encode_windows_cf_hdrop(path_utf16: &[u16]) -> Result<Vec<u8>, PlatformError> {
+    let stripped = if path_utf16.len() >= 6
+        && path_utf16[0] == u16::from(b'\\')
+        && path_utf16[1] == u16::from(b'\\')
+        && path_utf16[2] == u16::from(b'?')
+        && path_utf16[3] == u16::from(b'\\')
+        && path_utf16[5] == u16::from(b':')
+    {
+        &path_utf16[4..]
+    } else {
+        path_utf16
+    };
+
+    if stripped.is_empty() || stripped.contains(&0) {
+        return Err(PlatformError::Clipboard(
+            "invalid file path for CF_HDROP clipboard payload".into(),
+        ));
+    }
+
+    // Win32 DROPFILES header is 20 bytes:
+    // DWORD pFiles (20), POINT pt (0, 0), BOOL fNC (0), BOOL fWide (1).
+    const DROPFILES_HEADER_BYTES: u32 = 20;
+    let wide_units = stripped
+        .len()
+        .checked_add(2) // NUL for this path + NUL ending the list
+        .ok_or_else(|| PlatformError::Clipboard("CF_HDROP path length overflow".into()))?;
+    let total_bytes = wide_units
+        .checked_mul(std::mem::size_of::<u16>())
+        .and_then(|n| n.checked_add(DROPFILES_HEADER_BYTES as usize))
+        .ok_or_else(|| PlatformError::Clipboard("CF_HDROP payload size overflow".into()))?;
+
+    let mut buf = Vec::with_capacity(total_bytes);
+    buf.extend_from_slice(&DROPFILES_HEADER_BYTES.to_le_bytes());
+    buf.extend_from_slice(&0i32.to_le_bytes()); // pt.x
+    buf.extend_from_slice(&0i32.to_le_bytes()); // pt.y
+    buf.extend_from_slice(&0i32.to_le_bytes()); // fNC = FALSE
+    buf.extend_from_slice(&1i32.to_le_bytes()); // fWide = TRUE
+    for &unit in stripped {
+        buf.extend_from_slice(&unit.to_le_bytes());
+    }
+    buf.extend_from_slice(&0u16.to_le_bytes());
+    buf.extend_from_slice(&0u16.to_le_bytes());
+    Ok(buf)
 }
 
 /// OS shortcut injector boundary (`Cmd+V` on macOS, `Ctrl+V` on Windows).
@@ -289,6 +362,26 @@ impl<C: ClipboardBackend + 'static, P: PasteKeySender> TranscriptClipboardBacken
             }
         }
     }
+
+    fn copy_file(&mut self, path: &Path) -> Result<Option<u64>, String> {
+        let mut guard = lock_unpoisoned(&self.restore_state.0);
+        match self.clipboard.write_file(path) {
+            Ok(token) => {
+                // Cancel any pending delayed text-clipboard restore so it never overwrites the file.
+                guard.generation = guard.generation.wrapping_add(1);
+                self.restore_state.1.notify_all();
+                Ok(token.map(|t| t.0))
+            }
+            Err(err) => {
+                tracing::warn!(error = %err, path = %path.display(), "clipboard file copy failed");
+                Err(err.to_string())
+            }
+        }
+    }
+
+    fn clipboard_change_token(&self) -> Option<u64> {
+        self.clipboard.clipboard_change_token().map(|t| t.0)
+    }
 }
 
 #[cfg(test)]
@@ -300,6 +393,8 @@ mod tests {
     #[derive(Default)]
     struct StubClipboard {
         text: Mutex<Option<String>>,
+        file: Mutex<Option<std::path::PathBuf>>,
+        change_count: AtomicUsize,
         history: Mutex<Vec<String>>,
         read_once_misses: Mutex<usize>,
         read_once_unavailable: bool,
@@ -318,6 +413,8 @@ mod tests {
     impl ClipboardBackend for StubClipboard {
         fn write_text(&self, text: &str) -> Result<(), PlatformError> {
             *lock_unpoisoned(&self.text) = Some(text.to_owned());
+            *lock_unpoisoned(&self.file) = None;
+            self.change_count.fetch_add(1, Ordering::SeqCst);
             lock_unpoisoned(&self.history).push(text.to_owned());
             Ok(())
         }
@@ -338,6 +435,19 @@ mod tests {
             }
             drop(misses);
             self.read_text()
+        }
+
+        fn write_file(&self, path: &Path) -> Result<Option<ClipboardChangeToken>, PlatformError> {
+            *lock_unpoisoned(&self.text) = None;
+            *lock_unpoisoned(&self.file) = Some(path.to_path_buf());
+            let next = self.change_count.fetch_add(1, Ordering::SeqCst) + 1;
+            Ok(Some(ClipboardChangeToken(next as u64)))
+        }
+
+        fn clipboard_change_token(&self) -> Option<ClipboardChangeToken> {
+            Some(ClipboardChangeToken(
+                self.change_count.load(Ordering::SeqCst) as u64,
+            ))
         }
     }
 
@@ -438,5 +548,65 @@ mod tests {
         );
         assert!(adapter.paste_transcript("fast"));
         assert_eq!(unavailable.read_once_calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn copy_file_cancels_pending_text_restore_and_tracks_change_token() {
+        let clipboard = Arc::new(StubClipboard::with_text("original"));
+        let mut adapter = TranscriptPasteAdapter::new(
+            Arc::clone(&clipboard),
+            StubPasteKeys(Ok(())),
+            ClipboardPastePolicy {
+                restore_clipboard: true,
+                restore_delay: Duration::from_millis(60),
+                paste_sync_timeout: Duration::ZERO,
+                paste_sync_poll: WINDOWS_CLIPBOARD_SYNC_POLL,
+            },
+        );
+        assert!(adapter.paste_transcript("dictated"));
+
+        let audio_path = Path::new("/tmp/pulsescribe-sample.wav");
+        let token = adapter.copy_file(audio_path).expect("copy_file succeeds");
+        assert_eq!(token, adapter.clipboard_change_token());
+        assert_eq!(
+            lock_unpoisoned(&clipboard.file).as_deref(),
+            Some(audio_path)
+        );
+        assert_eq!(lock_unpoisoned(&clipboard.text).as_deref(), None);
+
+        // Delayed restore from the prior paste must not overwrite the copied audio file.
+        thread::sleep(Duration::from_millis(90));
+        assert_eq!(
+            lock_unpoisoned(&clipboard.file).as_deref(),
+            Some(audio_path)
+        );
+        assert_eq!(token, adapter.clipboard_change_token());
+    }
+
+    #[test]
+    fn encode_windows_cf_hdrop_formats_dropfiles_header_and_strips_verbatim_prefix() {
+        let wide: Vec<u16> = r"\\?\C:\Users\Fabi\Temp\audio ü.wav"
+            .encode_utf16()
+            .collect();
+        let bytes = encode_windows_cf_hdrop(&wide).expect("valid CF_HDROP");
+
+        assert_eq!(u32::from_le_bytes(bytes[0..4].try_into().unwrap()), 20);
+        assert_eq!(i32::from_le_bytes(bytes[4..8].try_into().unwrap()), 0);
+        assert_eq!(i32::from_le_bytes(bytes[8..12].try_into().unwrap()), 0);
+        assert_eq!(i32::from_le_bytes(bytes[12..16].try_into().unwrap()), 0);
+        assert_eq!(i32::from_le_bytes(bytes[16..20].try_into().unwrap()), 1);
+
+        let units: Vec<u16> = bytes[20..]
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|&c| u16::from_le_bytes(c))
+            .collect();
+        assert_eq!(units.last_chunk::<2>(), Some(&[0, 0]));
+        let decoded = String::from_utf16(&units[..units.len() - 2]).unwrap();
+        assert_eq!(decoded, r"C:\Users\Fabi\Temp\audio ü.wav");
+
+        assert!(encode_windows_cf_hdrop(&[]).is_err());
+        assert!(encode_windows_cf_hdrop(&[u16::from(b'a'), 0, u16::from(b'b')]).is_err());
     }
 }

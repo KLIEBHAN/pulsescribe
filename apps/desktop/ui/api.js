@@ -28,6 +28,7 @@ function createPreviewStore() {
   } catch { /* ignore */ }
   let uiLanguageResolved = uiLanguagePref === "de" ? "de" : "en";
   const settings = {
+    recording_mode: "transcribe",
     mode: "deepgram",
     model: "nova-3",
     local_model: "large-v3-turbo",
@@ -266,6 +267,7 @@ function createPreviewStore() {
           local_capabilities: { whisper_compiled: true, sherpa_compiled: true, coreml_compiled: true },
           toggle_hotkey: settings.toggle_hotkey,
           hold_hotkey: settings.hold_hotkey,
+          recording_mode: settings.recording_mode,
           mode: settings.mode,
           ui_language: uiLanguagePref,
           resolved_ui_language: uiLanguageResolved,

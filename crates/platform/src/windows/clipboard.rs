@@ -3,6 +3,8 @@
 //!
 //! Mirrors `whisper_platform/clipboard.py::WindowsClipboard` and `utils/hotkey.py`.
 
+use std::os::windows::ffi::OsStrExt;
+use std::path::Path;
 use std::ptr;
 use std::thread;
 use std::time::Duration;
@@ -10,8 +12,8 @@ use std::time::Duration;
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL, HWND};
 use windows::Win32::System::DataExchange::{
-    CloseClipboard, EmptyClipboard, GetClipboardData, IsClipboardFormatAvailable, OpenClipboard,
-    SetClipboardData,
+    CloseClipboard, EmptyClipboard, GetClipboardData, GetClipboardSequenceNumber,
+    IsClipboardFormatAvailable, OpenClipboard, SetClipboardData,
 };
 use windows::Win32::System::Memory::{
     GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock, GMEM_MOVEABLE,
@@ -25,9 +27,11 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WINDOW_EX_STYLE, WINDOW_STYLE,
 };
 
-use crate::{ClipboardBackend, PasteKeySender, PlatformError};
+use crate::clipboard::encode_windows_cf_hdrop;
+use crate::{ClipboardBackend, ClipboardChangeToken, PasteKeySender, PlatformError};
 
 const CF_UNICODETEXT: u32 = 13;
+const CF_HDROP: u32 = 15;
 const CLIPBOARD_OPEN_RETRIES: usize = 5;
 const CLIPBOARD_OPEN_RETRY_DELAY: Duration = Duration::from_millis(50);
 const STATIC_WINDOW_CLASS_UTF16: &[u16] = &[
@@ -255,6 +259,63 @@ impl ClipboardBackend for WindowsClipboard {
     fn read_text_once(&self) -> Result<Option<String>, PlatformError> {
         Self::read_text_with_attempts(1)
     }
+
+    fn write_file(&self, path: &Path) -> Result<Option<ClipboardChangeToken>, PlatformError> {
+        let abs_path = std::path::absolute(path).map_err(|err| {
+            PlatformError::Clipboard(format!("failed to resolve file path: {err}"))
+        })?;
+        let wide: Vec<u16> = abs_path.as_os_str().encode_wide().collect();
+        let payload = encode_windows_cf_hdrop(&wide)?;
+
+        // Prepare global memory before opening the clipboard so allocation errors never empty it.
+        #[allow(unsafe_code)]
+        // SAFETY: `GlobalAlloc` returns an owned `HGLOBAL` wrapped in `OwnedHGlobal`.
+        let hmem = unsafe { GlobalAlloc(GMEM_MOVEABLE, payload.len()) }
+            .map_err(|err| PlatformError::Clipboard(format!("GlobalAlloc failed: {err}")))?;
+        let mut owned = OwnedHGlobal(Some(hmem));
+
+        {
+            #[allow(unsafe_code)]
+            // SAFETY: `hmem` is validly allocated for `payload.len()` bytes.
+            let dst = unsafe { GlobalLock(hmem) };
+            if dst.is_null() {
+                return Err(PlatformError::Clipboard("GlobalLock failed".into()));
+            }
+            let _lock = GlobalLockGuard(hmem);
+            #[allow(unsafe_code)]
+            // SAFETY: `dst` has `payload.len()` writable bytes and does not overlap `payload`.
+            unsafe {
+                ptr::copy_nonoverlapping(payload.as_ptr(), dst.cast::<u8>(), payload.len());
+            }
+        }
+
+        let owner = ClipboardOwnerWindow::new()?;
+        let _clipboard = open_clipboard(Some(owner.0), CLIPBOARD_OPEN_RETRIES)?;
+        #[allow(unsafe_code)]
+        // SAFETY: Clipboard is open via `_clipboard`.
+        unsafe { EmptyClipboard() }
+            .map_err(|err| PlatformError::Clipboard(format!("EmptyClipboard failed: {err}")))?;
+
+        #[allow(unsafe_code)]
+        // SAFETY: `hmem` is unlocked, movable, contains a valid `DROPFILES` + double-NUL UTF-16
+        // path list, and ownership transfers to Windows once `SetClipboardData` succeeds.
+        unsafe { SetClipboardData(CF_HDROP, Some(HANDLE(hmem.0))) }
+            .map_err(|err| PlatformError::Clipboard(format!("SetClipboardData failed: {err}")))?;
+        owned.disarm();
+
+        // Capture the sequence number before releasing the clipboard so we observe our own write.
+        #[allow(unsafe_code)]
+        // SAFETY: `GetClipboardSequenceNumber` is a pure Win32 query taking no arguments.
+        let seq = unsafe { GetClipboardSequenceNumber() };
+        Ok((seq != 0).then_some(ClipboardChangeToken(u64::from(seq))))
+    }
+
+    fn clipboard_change_token(&self) -> Option<ClipboardChangeToken> {
+        #[allow(unsafe_code)]
+        // SAFETY: `GetClipboardSequenceNumber` is a pure Win32 query taking no arguments.
+        let seq = unsafe { GetClipboardSequenceNumber() };
+        (seq != 0).then_some(ClipboardChangeToken(u64::from(seq)))
+    }
 }
 
 fn resolve_paste_vk() -> VIRTUAL_KEY {
@@ -405,5 +466,24 @@ mod tests {
             Some(probe)
         );
         assert_ne!(resolve_paste_vk().0, 0);
+
+        // Verify CF_HDROP file copy succeeds, does not expose CF_UNICODETEXT, and advances sequence.
+        let temp_file = std::env::temp_dir().join("pulsescribe-win-file-clipboard-test.wav");
+        let file_token = clipboard
+            .write_file(&temp_file)
+            .expect("Windows CF_HDROP file write should succeed");
+        assert!(file_token.is_some());
+        assert_eq!(clipboard.clipboard_change_token(), file_token);
+        assert_eq!(
+            clipboard
+                .read_text()
+                .expect("reading non-text clipboard should return Ok(None)"),
+            None
+        );
+
+        clipboard
+            .write_text("after-file")
+            .expect("text write after file write should succeed");
+        assert_ne!(clipboard.clipboard_change_token(), file_token);
     }
 }

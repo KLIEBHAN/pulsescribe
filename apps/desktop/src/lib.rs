@@ -17,8 +17,9 @@ use std::time::Duration;
 use pulsescribe_core::paths::AppPaths;
 use pulsescribe_core::PreferencesStore;
 use pulsescribe_daemon::{
-    DaemonConfig, DaemonEvent, DaemonHandle, DaemonPlatform, DaemonRuntime, DaemonRuntimeOptions,
-    LiveDictationBackend, LocalPreloadObserver,
+    cleanup_orphaned_clipboard_audio_files, DaemonConfig, DaemonEvent, DaemonHandle,
+    DaemonPlatform, DaemonRuntime, DaemonRuntimeOptions, LiveDictationBackend,
+    LocalPreloadObserver,
 };
 use pulsescribe_local_asr::{DownloadProgress, LocalAsrManager, ModelDownloader};
 use pulsescribe_overlay::{OverlayActionEvent, OverlayCommand, OverlayHandle};
@@ -202,6 +203,14 @@ pub fn run() -> i32 {
 
     logging::init_desktop_logging(&config_dir);
 
+    let cleaned_orphans = cleanup_orphaned_clipboard_audio_files(None);
+    if cleaned_orphans > 0 {
+        tracing::info!(
+            removed = cleaned_orphans,
+            "cleaned up orphaned temporary clipboard audio files from previous run"
+        );
+    }
+
     let tokio_rt = match tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -217,6 +226,7 @@ pub fn run() -> i32 {
     let initial_config = DaemonConfig::from_store_startup(&store);
     tracing::info!(
         version = env!("CARGO_PKG_VERSION"),
+        recording_mode = initial_config.recording_mode.as_str(),
         mode = initial_config.mode.as_str(),
         "PulseScribe desktop starting"
     );

@@ -117,13 +117,15 @@ async fn run_daemon(
     let watch_stdin = io::stdin().is_terminal() || exit_on_stdin_eof;
     if watch_stdin {
         eprintln!(
-            "pulsescribe-daemon gestartet (mode={}, config={}). Zum sauberen Beenden Ctrl+C drücken oder 'quit' eingeben.",
+            "pulsescribe-daemon gestartet (recording_mode={}, mode={}, config={}). Zum sauberen Beenden Ctrl+C drücken oder 'quit' eingeben.",
+            config.recording_mode.as_str(),
             config.mode.as_str(),
             config_dir.display()
         );
     } else {
         eprintln!(
-            "pulsescribe-daemon gestartet (mode={}, config={}). Zum sauberen Beenden SIGINT/SIGTERM senden.",
+            "pulsescribe-daemon gestartet (recording_mode={}, mode={}, config={}). Zum sauberen Beenden SIGINT/SIGTERM senden.",
+            config.recording_mode.as_str(),
             config.mode.as_str(),
             config_dir.display()
         );
@@ -171,7 +173,11 @@ async fn run_daemon(
                 }
                 Ok(DaemonEvent::ConfigReloaded) => {
                     let reloaded = reload_handle.config();
-                    tracing::info!(mode = reloaded.mode.as_str(), "config reloaded");
+                    tracing::info!(
+                        recording_mode = reloaded.recording_mode.as_str(),
+                        mode = reloaded.mode.as_str(),
+                        "config reloaded"
+                    );
                     reload_backend.sync_local_preload_state(&reloaded);
                     reload_backend.sync_deepgram_warm_state(&reloaded).await;
                 }

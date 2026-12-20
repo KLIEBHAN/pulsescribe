@@ -6,8 +6,10 @@ use pulsescribe_core::daemon_status_feedback::{
     build_daemon_status_hint, build_daemon_status_label, build_daemon_tray_title, StatusDetail,
     PRO_LICENSE_INVALID, PRO_QUOTA_EXHAUSTED,
 };
+use pulsescribe_core::overlay_feedback::SAVING_AUDIO;
 use pulsescribe_core::transcript_delivery::{
-    COPIED, COPY_FAILED, PASTE_FAILED_MACOS, PASTE_FAILED_OTHER, TEST_COMPLETE,
+    AUDIO_COPIED, AUDIO_COPY_FAILED, COPIED, COPY_FAILED, PASTE_FAILED_MACOS, PASTE_FAILED_OTHER,
+    TEST_COMPLETE,
 };
 use pulsescribe_core::{AppState, DaemonErrorCode, DaemonStatusError, PreferencesStore};
 use serde_json::Value;
@@ -510,8 +512,11 @@ pub fn toggle_action_label_for(state: AppState, lang: UiLanguage) -> &'static st
 fn de_delivery_status_label(state: AppState, detail: Option<&str>) -> Option<&'static str> {
     let raw = detail?;
     match state {
+        AppState::Transcribing if raw == SAVING_AUDIO => Some("Speichere Audiodatei"),
         AppState::Done => {
-            if raw.starts_with(COPIED) {
+            if raw.starts_with(AUDIO_COPIED) {
+                Some("Audiodatei in Zwischenablage kopiert")
+            } else if raw.starts_with(COPIED) {
                 Some("In Zwischenablage kopiert")
             } else if raw.starts_with(TEST_COMPLETE) {
                 Some("Test abgeschlossen")
@@ -526,6 +531,8 @@ fn de_delivery_status_label(state: AppState, detail: Option<&str>) -> Option<&'s
                 Some("Kopiert — Strg+V drücken")
             } else if raw == COPY_FAILED {
                 Some("Kopieren fehlgeschlagen — Letztes Transkript kopieren")
+            } else if raw == AUDIO_COPY_FAILED {
+                Some("Audiodatei konnte nicht kopiert werden")
             } else {
                 None
             }
@@ -543,6 +550,8 @@ fn de_delivery_status_hint(state: AppState, detail: Option<&str>) -> Option<&'st
         Some("Manuell einfügen oder „Letztes Transkript kopieren“ wählen.")
     } else if raw == COPY_FAILED {
         Some("Im Menü „Letztes Transkript kopieren“ wählen, um es erneut zu versuchen.")
+    } else if raw == AUDIO_COPY_FAILED {
+        Some("Erneut aufnehmen, um die Audiodatei in die Zwischenablage zu kopieren.")
     } else {
         None
     }
@@ -798,6 +807,24 @@ mod tests {
                 UiLanguage::De
             ),
             "In Zwischenablage kopiert"
+        );
+        assert_eq!(
+            localized_status_label(
+                AppState::Done,
+                Some("Audio copied to clipboard"),
+                None,
+                UiLanguage::De
+            ),
+            "Audiodatei in Zwischenablage kopiert"
+        );
+        assert_eq!(
+            localized_status_label(
+                AppState::Transcribing,
+                Some(SAVING_AUDIO),
+                None,
+                UiLanguage::De
+            ),
+            "Speichere Audiodatei"
         );
         let wrapped_err = DaemonStatusError::new(
             DaemonErrorCode::Unknown,

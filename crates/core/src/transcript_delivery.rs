@@ -3,12 +3,16 @@
 //! Mirrors `utils/transcript_delivery.py` while keeping clipboard/paste OS actions
 //! behind the `TranscriptClipboardBackend` trait boundary.
 
+use std::path::Path;
+
 use serde::{Deserialize, Serialize};
 
 use crate::preferences::PreferencesStore;
 
 pub const PASTED: &str = "Transcript pasted";
 pub const COPIED: &str = "Copied to clipboard";
+/// DONE payload when a recording is copied as an audio file instead of transcribed.
+pub const AUDIO_COPIED: &str = "Audio copied to clipboard";
 /// DONE payload of onboarding test runs (nothing pasted).
 pub const TEST_COMPLETE: &str = "Test complete";
 pub const PASTE_FAILED_MACOS: &str = "Copied — press ⌘V";
@@ -18,10 +22,12 @@ pub const PASTE_FAILED: &str = PASTE_FAILED_MACOS;
 #[cfg(not(target_os = "macos"))]
 pub const PASTE_FAILED: &str = PASTE_FAILED_OTHER;
 pub const COPY_FAILED: &str = "Copy failed — use Copy Last Transcript";
+pub const AUDIO_COPY_FAILED: &str = "Could not copy audio file";
 
 pub const PASTE_FAILED_HINT: &str =
     "Paste manually, or choose Copy Last Transcript to copy it again.";
 pub const COPY_FAILED_HINT: &str = "Choose Copy Last Transcript in the menu to try copying again.";
+pub const AUDIO_COPY_FAILED_HINT: &str = "Try recording again to copy the audio file.";
 
 pub const NO_TRANSCRIPT_TO_COPY: &str = "No transcript to copy yet.";
 pub const LAST_TRANSCRIPT_COPIED: &str = "Last transcript copied.";
@@ -42,6 +48,8 @@ pub fn delivery_hint(feedback: &str) -> Option<&'static str> {
         Some(PASTE_FAILED_HINT)
     } else if feedback == COPY_FAILED {
         Some(COPY_FAILED_HINT)
+    } else if feedback == AUDIO_COPY_FAILED {
+        Some(AUDIO_COPY_FAILED_HINT)
     } else {
         None
     }
@@ -82,10 +90,24 @@ pub fn transcription_time_enabled(store: &PreferencesStore) -> bool {
     transcription_time_enabled_from_value(raw.as_deref())
 }
 
-/// OS adapter boundary for pasting and copying transcripts.
+/// OS adapter boundary for pasting and copying transcripts and recorded audio files.
 pub trait TranscriptClipboardBackend {
     fn paste_transcript(&mut self, text: &str) -> bool;
     fn copy_transcript(&mut self, text: &str) -> bool;
+
+    /// Copy a filesystem file onto the OS clipboard as a native file object (not a path string).
+    ///
+    /// Returns `Ok(Some(token))` with the OS clipboard change token immediately after writing
+    /// when change tracking is supported, `Ok(None)` when copied without change tracking, or
+    /// `Err(reason)` if the write failed.
+    fn copy_file(&mut self, _path: &Path) -> Result<Option<u64>, String> {
+        Err("File clipboard copy is not supported on this platform".to_owned())
+    }
+
+    /// Query the current OS clipboard change token without reading clipboard contents.
+    fn clipboard_change_token(&self) -> Option<u64> {
+        None
+    }
 }
 
 /// Result of `TranscriptDelivery::deliver`.

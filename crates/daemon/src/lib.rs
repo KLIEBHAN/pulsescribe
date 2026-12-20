@@ -5,6 +5,7 @@
 //! platform adapter bundle, async runtime actor, and live audio/provider dictation backend
 //! into one platform-agnostic crate.
 
+pub mod clipboard_audio;
 pub mod config;
 pub mod events;
 pub mod ipc;
@@ -14,11 +15,15 @@ pub mod platform_bundle;
 pub mod runtime;
 pub mod state_machine;
 
+pub use clipboard_audio::{
+    cleanup_orphaned_clipboard_audio_files, default_clipboard_audio_dir,
+    remove_clipboard_audio_file, write_clipboard_audio_wav,
+};
 pub use config::{
-    DaemonConfig, DaemonMode, DaemonTimings, LocalPreviewMode, RedactedEnv, ReloadTracker,
-    DEFAULT_DONE_DISPLAY_HOLD, DEFAULT_MACOS_HOLD_HOTKEY, DEFAULT_NO_SPEECH_RESET_DELAY,
-    DEFAULT_TRANSCRIBING_TIMEOUT, DEFAULT_WINDOWS_HOLD_HOTKEY, DEFAULT_WINDOWS_TOGGLE_HOTKEY,
-    RELOAD_SIGNAL_FILENAME,
+    DaemonConfig, DaemonMode, DaemonTimings, LocalPreviewMode, RecordingMode, RedactedEnv,
+    ReloadTracker, DEFAULT_DONE_DISPLAY_HOLD, DEFAULT_MACOS_HOLD_HOTKEY,
+    DEFAULT_NO_SPEECH_RESET_DELAY, DEFAULT_TRANSCRIBING_TIMEOUT, DEFAULT_WINDOWS_HOLD_HOTKEY,
+    DEFAULT_WINDOWS_TOGGLE_HOTKEY, RELOAD_SIGNAL_FILENAME,
 };
 pub use events::{DaemonEvent, DaemonEventBus, DEFAULT_EVENT_BUS_CAPACITY};
 pub use ipc::{
@@ -36,6 +41,6 @@ pub use live_backend::{
 pub use platform_bundle::{DaemonPlatform, NoopHotkeyBackend, NoopHotkeyRegistration};
 pub use runtime::{
     ActiveSession, DaemonHandle, DaemonRuntime, DaemonRuntimeOptions, DictationBackend,
-    PipelineEvent, DEFAULT_RELOAD_POLL_INTERVAL,
+    PipelineEvent, DEFAULT_CLIPBOARD_WATCH_INTERVAL, DEFAULT_RELOAD_POLL_INTERVAL,
 };
 pub use state_machine::{ActiveRun, DaemonAction, DaemonStateMachine, RunKind};
