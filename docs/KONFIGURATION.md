@@ -181,6 +181,7 @@ Wird nur ausgewertet, wenn weder `PULSESCRIBE_TOGGLE_HOTKEY` noch `PULSESCRIBE_H
 | Variable                           | Werte              | Standard          | Beschreibung                                                                                          |
 | ---------------------------------- | ------------------ | ----------------- | ----------------------------------------------------------------------------------------------------- |
 | `PULSESCRIBE_RECORDING_MODE`       | `transcribe`, `audio_clipboard` | `transcribe` | `transcribe` transkribiert Sprache (Standard); `audio_clipboard` überspringt die Transkription und kopiert die aufgenommene WAV-Datei als echte Datei in die Zwischenablage, mit automatischer Löschung nach Wechsel der Zwischenablage |
+| `PULSESCRIBE_AUDIO_AUTO_PASTE`     | `true`, `false`    | `false`           | Optional im `audio_clipboard`-Modus: sendet nach dem Kopieren automatisch `⌘V` / `Ctrl+V` (Datei bleibt bis zum nächsten Clipboard-Wechsel erhalten) |
 | `PULSESCRIBE_INPUT_DEVICE`         | Mikrofonname       | Systemstandard    | Bevorzugtes Mikrofon (wird wörtlich gelesen, ohne `${VAR}`-Ersetzung)                                 |
 | `PULSESCRIBE_OVERLAY`              | `true`, `false`    | `true`            | Schwebendes Status-, Wellenform- und Live-Vorschau-Overlay anzeigen                                   |
 | `PULSESCRIBE_SOUND`                | `true`, `false`    | `true`            | Akustisches Feedback beim Starten/Stoppen abspielen                                                   |
@@ -190,7 +191,7 @@ Wird nur ausgewertet, wenn weder `PULSESCRIBE_TOGGLE_HOTKEY` noch `PULSESCRIBE_H
 | `PULSESCRIBE_DEBUG`                | `true`, `false`    | `false`           | CLI (`pulsescribe`): ausführliches Debug-Logging aktivieren                                           |
 | `PULSESCRIBE_CONFIG_DIR`           | Verzeichnispfad    | `~/.pulsescribe`  | Nur Desktop-App: Basisverzeichnis überschreiben (der Headless-Daemon `pulsescribe-daemon` nutzt `--config-dir`) |
 
-> Die Desktop-App stellt den vorherigen Inhalt der Zwischenablage nach dem automatischen Einfügen selbstständig wieder her. Beim Headless-Daemon (`pulsescribe-daemon`) deaktiviert `--no-clipboard-restore` diese Wiederherstellung.
+> Beim automatischen Einfügen von Transkripten (`PULSESCRIBE_AUTO_PASTE`) stellt die Desktop-App den vorherigen Inhalt der Zwischenablage selbstständig wieder her (beim Headless-Daemon `pulsescribe-daemon` deaktiviert `--no-clipboard-restore` dies). Bei `PULSESCRIBE_AUDIO_AUTO_PASTE` bleibt die WAV-Datei in der Zwischenablage, damit Ziel-Apps sie lesen können; sie wird nach dem nächsten Clipboard-Wechsel automatisch gelöscht.
 
 ---
 

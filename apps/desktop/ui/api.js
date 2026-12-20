@@ -44,6 +44,7 @@ function createPreviewStore() {
     overlay_enabled: true,
     sound_enabled: true,
     auto_paste: true,
+    audio_auto_paste: false,
     show_rtf: true,
     input_device: "",
     toggle_hotkey: "f19",

@@ -43,6 +43,8 @@ pub use prompts::{
     PromptEditorContext, PromptOverrides, PromptsConfig, PromptsError, PromptsStore,
 };
 pub use state::{AppState, DaemonErrorCode, DaemonMessage, DaemonStatusError, MessageType};
-pub use transcript_delivery::{DeliveryOutcome, TranscriptClipboardBackend, TranscriptDelivery};
+pub use transcript_delivery::{
+    DeliveryOutcome, FilePasteResult, TranscriptClipboardBackend, TranscriptDelivery,
+};
 pub use vocabulary::{VocabularyError, VocabularyInputAnalysis, VocabularyState, VocabularyStore};
 pub use vocabulary_correction::apply_vocabulary_corrections;

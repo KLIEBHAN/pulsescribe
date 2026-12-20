@@ -667,6 +667,7 @@ async function saveSettingsAction() {
     overlay_enabled: submittedDraft.overlay_enabled,
     sound_enabled: submittedDraft.sound_enabled,
     auto_paste: submittedDraft.auto_paste,
+    audio_auto_paste: Boolean(submittedDraft.audio_auto_paste),
     show_rtf: submittedDraft.show_rtf,
     input_device: submittedDraft.input_device,
     toggle_hotkey: submittedDraft.toggle_hotkey,
@@ -1036,7 +1037,26 @@ function renderGeneralView() {
     ]),
   ]);
 
-  if (!isAudioClipboard) {
+  if (isAudioClipboard) {
+    const audioAutoPasteSwitch = makeSwitch(
+      Boolean(d.audio_auto_paste),
+      t("general.audioAutoPasteTitle"),
+      (v) => setDraftField("audio_auto_paste", v),
+    );
+    audioAutoPasteSwitch.id = "switch-audio-auto-paste";
+    providerPanel.append(
+      el("div", { className: "panel-row" }, [
+        el("div", { className: "row-copy" }, [
+          el("div", { className: "row-title", text: t("general.audioAutoPasteTitle") }),
+          el("div", {
+            className: "row-sub",
+            text: t("general.audioAutoPasteDesc", { shortcut: pasteShortcut }),
+          }),
+        ]),
+        el("div", { className: "row-ctrl" }, [audioAutoPasteSwitch]),
+      ]),
+    );
+  } else {
     providerPanel.append(
       el("div", { className: "panel-row" }, [
         el("div", { className: "row-copy" }, [

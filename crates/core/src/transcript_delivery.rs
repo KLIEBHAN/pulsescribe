@@ -4,6 +4,7 @@
 //! behind the `TranscriptClipboardBackend` trait boundary.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde::{Deserialize, Serialize};
 
@@ -13,10 +14,14 @@ pub const PASTED: &str = "Transcript pasted";
 pub const COPIED: &str = "Copied to clipboard";
 /// DONE payload when a recording is copied as an audio file instead of transcribed.
 pub const AUDIO_COPIED: &str = "Audio copied to clipboard";
+/// DONE payload when a recorded audio file is auto-pasted into the focused app.
+pub const AUDIO_PASTED: &str = "Audio pasted";
 /// DONE payload of onboarding test runs (nothing pasted).
 pub const TEST_COMPLETE: &str = "Test complete";
 pub const PASTE_FAILED_MACOS: &str = "Copied — press ⌘V";
 pub const PASTE_FAILED_OTHER: &str = "Copied — press Ctrl+V";
+pub const AUDIO_PASTE_FAILED_MACOS: &str = "Audio copied — press ⌘V";
+pub const AUDIO_PASTE_FAILED_OTHER: &str = "Audio copied — press Ctrl+V";
 #[cfg(target_os = "macos")]
 pub const PASTE_FAILED: &str = PASTE_FAILED_MACOS;
 #[cfg(not(target_os = "macos"))]
@@ -26,6 +31,8 @@ pub const AUDIO_COPY_FAILED: &str = "Could not copy audio file";
 
 pub const PASTE_FAILED_HINT: &str =
     "Paste manually, or choose Copy Last Transcript to copy it again.";
+pub const AUDIO_PASTE_FAILED_HINT: &str =
+    "Paste manually into the target app; the audio stays on the clipboard.";
 pub const COPY_FAILED_HINT: &str = "Choose Copy Last Transcript in the menu to try copying again.";
 pub const AUDIO_COPY_FAILED_HINT: &str = "Try recording again to copy the audio file.";
 
@@ -42,10 +49,21 @@ pub const fn paste_failed_message(is_macos: bool) -> &'static str {
     }
 }
 
+/// Platform-appropriate audio auto-paste fallback message (`⌘V` on macOS, `Ctrl+V` elsewhere).
+pub const fn audio_paste_failed_message(is_macos: bool) -> &'static str {
+    if is_macos {
+        AUDIO_PASTE_FAILED_MACOS
+    } else {
+        AUDIO_PASTE_FAILED_OTHER
+    }
+}
+
 /// Optional recovery hint shown beside a delivery failure status.
 pub fn delivery_hint(feedback: &str) -> Option<&'static str> {
     if feedback == PASTE_FAILED_MACOS || feedback == PASTE_FAILED_OTHER {
         Some(PASTE_FAILED_HINT)
+    } else if feedback == AUDIO_PASTE_FAILED_MACOS || feedback == AUDIO_PASTE_FAILED_OTHER {
+        Some(AUDIO_PASTE_FAILED_HINT)
     } else if feedback == COPY_FAILED {
         Some(COPY_FAILED_HINT)
     } else if feedback == AUDIO_COPY_FAILED {
@@ -60,7 +78,7 @@ pub fn delivery_hint(feedback: &str) -> Option<&'static str> {
 pub fn done_status(feedback: &str, app: Option<&str>, seconds: Option<f64>) -> String {
     let mut text = String::from(feedback);
     if let Some(app_name) = app.filter(|s| !s.is_empty()) {
-        if feedback == PASTED {
+        if feedback == PASTED || feedback == AUDIO_PASTED {
             text.push_str(" into ");
             text.push_str(app_name);
         }
@@ -90,6 +108,22 @@ pub fn transcription_time_enabled(store: &PreferencesStore) -> bool {
     transcription_time_enabled_from_value(raw.as_deref())
 }
 
+/// Result of copying and attempting to auto-paste a filesystem file from the OS clipboard.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FilePasteResult {
+    /// File was copied to the clipboard and the platform paste shortcut was emitted.
+    Pasted { change_token: Option<u64> },
+    /// File was copied to the clipboard, but emitting `Cmd+V` / `Ctrl+V` failed.
+    /// The file remains on the clipboard so the user can paste it manually.
+    CopiedOnly {
+        change_token: Option<u64>,
+        error: String,
+    },
+    /// File was copied to the clipboard, but cancellation arrived before emitting the shortcut.
+    /// Callers still receive `change_token` so the file stays tracked for cleanup.
+    Cancelled { change_token: Option<u64> },
+}
+
 /// OS adapter boundary for pasting and copying transcripts and recorded audio files.
 pub trait TranscriptClipboardBackend {
     fn paste_transcript(&mut self, text: &str) -> bool;
@@ -102,6 +136,26 @@ pub trait TranscriptClipboardBackend {
     /// `Err(reason)` if the write failed.
     fn copy_file(&mut self, _path: &Path) -> Result<Option<u64>, String> {
         Err("File clipboard copy is not supported on this platform".to_owned())
+    }
+
+    /// Copy a filesystem file onto the OS clipboard and emit the platform paste shortcut
+    /// without restoring previous clipboard contents (so target apps can finish reading the file).
+    ///
+    /// When `cancel_flag` becomes `true` after copying, implementations skip emitting the paste
+    /// shortcut and return [`FilePasteResult::Cancelled`].
+    fn paste_file(
+        &mut self,
+        path: &Path,
+        cancel_flag: Option<&AtomicBool>,
+    ) -> Result<FilePasteResult, String> {
+        let change_token = self.copy_file(path)?;
+        if cancel_flag.is_some_and(|flag| flag.load(Ordering::Acquire)) {
+            return Ok(FilePasteResult::Cancelled { change_token });
+        }
+        Ok(FilePasteResult::CopiedOnly {
+            change_token,
+            error: "Auto-paste for files is not supported on this platform".to_owned(),
+        })
     }
 
     /// Query the current OS clipboard change token without reading clipboard contents.
@@ -238,6 +292,10 @@ mod tests {
             "Transcript pasted into Mail · 1.2 s"
         );
         assert_eq!(
+            done_status(AUDIO_PASTED, Some("Safari"), None),
+            "Audio pasted into Safari"
+        );
+        assert_eq!(
             done_status(COPIED, Some("Mail"), Some(1.25)),
             "Copied to clipboard · 1.2 s"
         );
@@ -284,5 +342,17 @@ mod tests {
         assert_eq!(failed.feedback, COPY_FAILED);
         assert_eq!(delivery_hint(&failed.feedback), Some(COPY_FAILED_HINT));
         assert_eq!(delivery.copy_last(&mut backend), COULD_NOT_COPY);
+
+        assert_eq!(audio_paste_failed_message(true), AUDIO_PASTE_FAILED_MACOS);
+        assert_eq!(audio_paste_failed_message(false), AUDIO_PASTE_FAILED_OTHER);
+        assert_eq!(
+            delivery_hint(AUDIO_PASTE_FAILED_MACOS),
+            Some(AUDIO_PASTE_FAILED_HINT)
+        );
+        assert_eq!(
+            delivery_hint(AUDIO_PASTE_FAILED_OTHER),
+            Some(AUDIO_PASTE_FAILED_HINT)
+        );
+        assert!(!AUDIO_PASTE_FAILED_HINT.contains("Copy Last Transcript"));
     }
 }

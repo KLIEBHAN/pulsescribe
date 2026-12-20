@@ -7,9 +7,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use pulsescribe_core::transcript_delivery::{AUDIO_COPIED, AUDIO_COPY_FAILED};
+use pulsescribe_core::transcript_delivery::{
+    audio_paste_failed_message, AUDIO_COPIED, AUDIO_COPY_FAILED, AUDIO_PASTED,
+};
 use pulsescribe_core::{
-    AppState, DaemonStatusError, DeliveryOutcome, HistoryStore, PreferencesStore,
+    AppState, DaemonStatusError, DeliveryOutcome, FilePasteResult, HistoryStore, PreferencesStore,
     TranscriptClipboardBackend, TranscriptDelivery,
 };
 use pulsescribe_platform::{AppDetector, HotkeyEvent, HotkeyRegistration, SoundName};
@@ -141,6 +143,14 @@ impl TranscriptClipboardBackend for DynClipboardRef<'_> {
         self.0.copy_file(path)
     }
 
+    fn paste_file(
+        &mut self,
+        path: &Path,
+        cancel_flag: Option<&AtomicBool>,
+    ) -> Result<FilePasteResult, String> {
+        self.0.paste_file(path, cancel_flag)
+    }
+
     fn clipboard_change_token(&self) -> Option<u64> {
         self.0.clipboard_change_token()
     }
@@ -197,7 +207,9 @@ enum RuntimeCommand {
         run_id: u64,
         path: PathBuf,
         outcome: DeliveryOutcome,
+        file_on_clipboard: bool,
         change_token: Option<u64>,
+        target_app: Option<String>,
         duration_secs: Option<f64>,
     },
     ClipboardAudioSuperseded {
@@ -681,7 +693,9 @@ impl DaemonActor {
                 run_id,
                 path,
                 outcome,
+                file_on_clipboard,
                 change_token,
+                target_app,
                 duration_secs,
             } => {
                 self.prune_finished_delivery_tasks();
@@ -690,7 +704,7 @@ impl DaemonActor {
                     .state_machine
                     .active_run()
                     .is_some_and(|r| r.run_id == run_id && r.delivering);
-                if outcome.ok {
+                if file_on_clipboard {
                     if is_active_run {
                         self.track_clipboard_audio(path, change_token);
                     } else {
@@ -726,6 +740,7 @@ impl DaemonActor {
                 self.state_machine.on_audio_delivery_finished(
                     run_id,
                     outcome,
+                    target_app,
                     duration_secs,
                     self.config.show_rtf,
                 )
@@ -930,58 +945,138 @@ impl DaemonActor {
                 DaemonAction::DeliverAudioFile {
                     run_id,
                     path,
+                    target_app,
                     duration_secs,
                 } => {
                     let cancel_flag = Arc::new(AtomicBool::new(false));
                     self.delivery_cancels
                         .insert(run_id, Arc::clone(&cancel_flag));
                     let clipboard = Arc::clone(&self.platform.clipboard);
+                    let app_detector = Arc::clone(&self.platform.app_detector);
+                    let audio_auto_paste = self.config.audio_auto_paste;
+                    let is_macos = self.platform.platform_kind.is_macos();
                     let cmd_tx = self.cmd_tx.clone();
                     let handle = tokio::task::spawn_blocking(move || {
                         if cancel_flag.load(Ordering::Acquire) {
                             remove_clipboard_audio_file(&path);
                             return;
                         }
-                        let copy_result = {
-                            let mut c = clipboard.lock().unwrap_or_else(|e| e.into_inner());
-                            // Re-check after acquiring the clipboard mutex so a cancellation that
-                            // raced while queued never overwrites the clipboard.
-                            if cancel_flag.load(Ordering::Acquire) {
-                                drop(c);
-                                remove_clipboard_audio_file(&path);
-                                return;
-                            }
-                            c.copy_file(&path)
+                        let display_app = if audio_auto_paste {
+                            target_app.or_else(|| app_detector.frontmost_app_label())
+                        } else {
+                            None
                         };
-                        let (outcome, change_token) = match copy_result {
-                            Ok(token) => (
-                                DeliveryOutcome {
-                                    ok: true,
-                                    feedback: AUDIO_COPIED.to_owned(),
-                                },
-                                token,
-                            ),
-                            Err(err) => {
-                                tracing::warn!(
-                                    path = %path.display(),
-                                    error = %err,
-                                    "failed to copy recorded audio file to clipboard"
-                                );
-                                remove_clipboard_audio_file(&path);
-                                (
+                        let (outcome, file_on_clipboard, change_token) = if audio_auto_paste {
+                            let paste_result = {
+                                let mut c = clipboard.lock().unwrap_or_else(|e| e.into_inner());
+                                // Re-check after acquiring the clipboard mutex so a cancellation that
+                                // raced while queued never overwrites the clipboard.
+                                if cancel_flag.load(Ordering::Acquire) {
+                                    drop(c);
+                                    remove_clipboard_audio_file(&path);
+                                    return;
+                                }
+                                c.paste_file(&path, Some(cancel_flag.as_ref()))
+                            };
+                            match paste_result {
+                                Ok(FilePasteResult::Pasted { change_token }) => (
+                                    DeliveryOutcome {
+                                        ok: true,
+                                        feedback: AUDIO_PASTED.to_owned(),
+                                    },
+                                    true,
+                                    change_token,
+                                ),
+                                Ok(FilePasteResult::CopiedOnly {
+                                    change_token,
+                                    error,
+                                }) => {
+                                    tracing::warn!(
+                                        path = %path.display(),
+                                        error = %error,
+                                        "audio file copied to clipboard, but auto-paste shortcut failed"
+                                    );
+                                    (
+                                        DeliveryOutcome {
+                                            ok: false,
+                                            feedback: audio_paste_failed_message(is_macos)
+                                                .to_owned(),
+                                        },
+                                        true,
+                                        change_token,
+                                    )
+                                }
+                                Ok(FilePasteResult::Cancelled { change_token }) => (
                                     DeliveryOutcome {
                                         ok: false,
-                                        feedback: AUDIO_COPY_FAILED.to_owned(),
+                                        feedback: audio_paste_failed_message(is_macos).to_owned(),
                                     },
-                                    None,
-                                )
+                                    true,
+                                    change_token,
+                                ),
+                                Err(err) => {
+                                    tracing::warn!(
+                                        path = %path.display(),
+                                        error = %err,
+                                        "failed to copy recorded audio file to clipboard"
+                                    );
+                                    remove_clipboard_audio_file(&path);
+                                    (
+                                        DeliveryOutcome {
+                                            ok: false,
+                                            feedback: AUDIO_COPY_FAILED.to_owned(),
+                                        },
+                                        false,
+                                        None,
+                                    )
+                                }
+                            }
+                        } else {
+                            let copy_result = {
+                                let mut c = clipboard.lock().unwrap_or_else(|e| e.into_inner());
+                                // Re-check after acquiring the clipboard mutex so a cancellation that
+                                // raced while queued never overwrites the clipboard.
+                                if cancel_flag.load(Ordering::Acquire) {
+                                    drop(c);
+                                    remove_clipboard_audio_file(&path);
+                                    return;
+                                }
+                                c.copy_file(&path)
+                            };
+                            match copy_result {
+                                Ok(token) => (
+                                    DeliveryOutcome {
+                                        ok: true,
+                                        feedback: AUDIO_COPIED.to_owned(),
+                                    },
+                                    true,
+                                    token,
+                                ),
+                                Err(err) => {
+                                    tracing::warn!(
+                                        path = %path.display(),
+                                        error = %err,
+                                        "failed to copy recorded audio file to clipboard"
+                                    );
+                                    remove_clipboard_audio_file(&path);
+                                    (
+                                        DeliveryOutcome {
+                                            ok: false,
+                                            feedback: AUDIO_COPY_FAILED.to_owned(),
+                                        },
+                                        false,
+                                        None,
+                                    )
+                                }
                             }
                         };
                         let _ = cmd_tx.send(RuntimeCommand::AudioDeliveryFinished {
                             run_id,
                             path,
                             outcome,
+                            file_on_clipboard,
                             change_token,
+                            target_app: display_app,
                             duration_secs,
                         });
                     });

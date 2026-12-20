@@ -95,6 +95,8 @@ const STRINGS = {
     "general.recordingModeTitle": "Recording Mode",
     "general.recordingModeDescTranscribe": "Transcribe speech to text using the provider below.",
     "general.recordingModeDescAudio": "Skips transcription and copies the recording as a WAV file to your clipboard. Paste directly into AI chats with {shortcut}. The temporary file is deleted automatically once replaced in the clipboard.",
+    "general.audioAutoPasteTitle": "Auto-Paste Audio File",
+    "general.audioAutoPasteDesc": "Automatically press {shortcut} after copying so the audio file attaches directly to the focused app or AI chat.",
     "general.providerTitle": "Transcription Provider",
     "general.providerDesc": "Choose cloud streaming or fully offline local models.",
     "general.localModelTitle": "Local Model",
@@ -481,6 +483,8 @@ const STRINGS = {
     "general.recordingModeTitle": "Aufnahmemodus",
     "general.recordingModeDescTranscribe": "Transkribiert Sprache mit dem unten gewählten Anbieter in Text.",
     "general.recordingModeDescAudio": "Überspringt die Transkription komplett und kopiert die Aufnahme als WAV-Datei in die Zwischenablage. Direkt per {shortcut} in KI-Chats einfügen; die temporäre Datei wird automatisch gelöscht, sobald die Zwischenablage geändert wird.",
+    "general.audioAutoPasteTitle": "Audiodatei automatisch einfügen",
+    "general.audioAutoPasteDesc": "Sendet nach dem Kopieren automatisch {shortcut}, sodass die Audiodatei direkt in die aktive App oder den KI-Chat eingefügt wird.",
     "general.providerTitle": "Transkriptionsanbieter",
     "general.providerDesc": "Wähle Cloud-Streaming oder vollständig lokale Offline-Modelle.",
     "general.localModelTitle": "Lokales Modell",
@@ -912,14 +916,18 @@ export function applyStaticTranslations() {
 
 const DE_DELIVERY_OUTCOMES = {
   savingAudio: "Saving audio…",
+  audioPastedPrefix: "Audio pasted",
   audioCopiedPrefix: "Audio copied to clipboard",
   copiedPrefix: "Copied to clipboard",
   testCompletePrefix: "Test complete",
   pasteFailedMacos: "Copied — press ⌘V",
   pasteFailedOther: "Copied — press Ctrl+V",
+  audioPasteFailedMacos: "Audio copied — press ⌘V",
+  audioPasteFailedOther: "Audio copied — press Ctrl+V",
   copyFailed: "Copy failed — use Copy Last Transcript",
   audioCopyFailed: "Could not copy audio file",
   pasteFailedHintDe: "Manuell einfügen oder „Letztes Transkript kopieren“ wählen.",
+  audioPasteFailedHintDe: "Manuell einfügen; die Audiodatei bleibt in der Zwischenablage.",
   copyFailedHintDe: "Im Menü „Letztes Transkript kopieren“ wählen, um es erneut zu versuchen.",
   audioCopyFailedHintDe: "Erneut aufnehmen, um die Audiodatei in die Zwischenablage zu kopieren.",
 };
@@ -930,6 +938,9 @@ function localizeDeDeliveryOutcome(state, detail) {
     return { label: "Speichere Audiodatei", hint: null };
   }
   if (state === "done") {
+    if (detail.startsWith(DE_DELIVERY_OUTCOMES.audioPastedPrefix)) {
+      return { label: "Audiodatei eingefügt", hint: null };
+    }
     if (detail.startsWith(DE_DELIVERY_OUTCOMES.audioCopiedPrefix)) {
       return { label: "Audiodatei in Zwischenablage kopiert", hint: null };
     }
@@ -947,6 +958,18 @@ function localizeDeDeliveryOutcome(state, detail) {
     }
     if (detail === DE_DELIVERY_OUTCOMES.pasteFailedOther) {
       return { label: "Kopiert — Strg+V drücken", hint: DE_DELIVERY_OUTCOMES.pasteFailedHintDe };
+    }
+    if (detail === DE_DELIVERY_OUTCOMES.audioPasteFailedMacos) {
+      return {
+        label: "Audio kopiert — ⌘V drücken",
+        hint: DE_DELIVERY_OUTCOMES.audioPasteFailedHintDe,
+      };
+    }
+    if (detail === DE_DELIVERY_OUTCOMES.audioPasteFailedOther) {
+      return {
+        label: "Audio kopiert — Strg+V drücken",
+        hint: DE_DELIVERY_OUTCOMES.audioPasteFailedHintDe,
+      };
     }
     if (detail === DE_DELIVERY_OUTCOMES.copyFailed) {
       return {
