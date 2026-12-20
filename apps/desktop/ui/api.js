@@ -1,7 +1,7 @@
 // Thin Tauri v2 IPC client with a deterministic in-memory browser preview fallback
 // so the UI works identically inside Tauri WebView and in headless/browser verification.
 
-export const FALLBACK_APP_VERSION = "2.6.0";
+export const FALLBACK_APP_VERSION = "2.6.1";
 
 const hasTauri = () => Boolean(window.__TAURI__?.core?.invoke);
 
@@ -538,10 +538,10 @@ function createPreviewStore() {
         return {
           current_version: FALLBACK_APP_VERSION,
           status: "ready",
-          latest_version: "2.6.0",
-          release_url: "https://github.com/KLIEBHAN/pulsescribe/releases/tag/v2.6.0",
+          latest_version: "2.6.1",
+          release_url: "https://github.com/KLIEBHAN/pulsescribe/releases/tag/v2.6.1",
           release_notes: "Automatic updates preview.",
-          asset_name: "PulseScribe-2.6.0-macOS-arm64-Full.dmg",
+          asset_name: "PulseScribe-2.6.1-macOS-arm64-Full.dmg",
           percent: 100,
           automatic: true,
           can_install_in_app: true,
@@ -554,10 +554,10 @@ function createPreviewStore() {
         return {
           current_version: FALLBACK_APP_VERSION,
           status: "ready",
-          latest_version: "2.6.0",
-          release_url: "https://github.com/KLIEBHAN/pulsescribe/releases/tag/v2.6.0",
+          latest_version: "2.6.1",
+          release_url: "https://github.com/KLIEBHAN/pulsescribe/releases/tag/v2.6.1",
           release_notes: "Automatic updates preview.",
-          asset_name: "PulseScribe-2.6.0-macOS-arm64-Full.dmg",
+          asset_name: "PulseScribe-2.6.1-macOS-arm64-Full.dmg",
           percent: 100,
           automatic: true,
           can_install_in_app: true,
@@ -568,6 +568,19 @@ function createPreviewStore() {
         };
       case "get_changelog":
         return [
+          {
+            version: "2.6.1",
+            date: "2026-12-20",
+            summary: "Optional auto-paste for audio-to-clipboard mode",
+            changes: [
+              {
+                title: "Optional audio file auto-paste",
+                body: "Adds an opt-in Auto-Paste Audio File toggle under Settings -> General (PULSESCRIBE_AUDIO_AUTO_PASTE, off by default) that sends Cmd+V or Ctrl+V automatically after copying the recorded WAV file. The file stays on the clipboard until replaced so target apps can finish reading it.",
+              },
+            ],
+            note: null,
+            release_url: "https://github.com/KLIEBHAN/pulsescribe/releases/tag/v2.6.1",
+          },
           {
             version: "2.6.0",
             date: "2026-12-20",

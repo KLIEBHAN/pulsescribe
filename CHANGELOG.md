@@ -7,12 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.6.1] - 2026-12-20
+
 ### Added
 
 - **Optional auto-paste for audio-to-clipboard mode (`PULSESCRIBE_AUDIO_AUTO_PASTE`)** – Adds an
   opt-in **Auto-Paste Audio File** toggle under Settings → General (default: off) that emits
   `⌘V` / `Ctrl+V` automatically after copying the recorded WAV file to the clipboard, without
-  restoring previous clipboard contents so target apps can finish reading the file.
+  restoring previous clipboard contents so target apps can finish reading the file (#285).
 
 ## [2.6.0] - 2026-12-20
 
