@@ -191,7 +191,7 @@ Wird nur ausgewertet, wenn weder `PULSESCRIBE_TOGGLE_HOTKEY` noch `PULSESCRIBE_H
 | `PULSESCRIBE_DEBUG`                | `true`, `false`    | `false`           | CLI (`pulsescribe`): ausführliches Debug-Logging aktivieren                                           |
 | `PULSESCRIBE_CONFIG_DIR`           | Verzeichnispfad    | `~/.pulsescribe`  | Nur Desktop-App: Basisverzeichnis überschreiben (der Headless-Daemon `pulsescribe-daemon` nutzt `--config-dir`) |
 
-> Die Desktop-App stellt den vorherigen Inhalt der Zwischenablage nach dem automatischen Einfügen selbstständig wieder her. Beim Headless-Daemon (`pulsescribe-daemon`) deaktiviert `--no-clipboard-restore` diese Wiederherstellung.
+> Beim automatischen Einfügen von Transkripten (`PULSESCRIBE_AUTO_PASTE`) stellt die Desktop-App den vorherigen Inhalt der Zwischenablage selbstständig wieder her (beim Headless-Daemon `pulsescribe-daemon` deaktiviert `--no-clipboard-restore` dies). Bei `PULSESCRIBE_AUDIO_AUTO_PASTE` bleibt die WAV-Datei in der Zwischenablage, damit Ziel-Apps sie lesen können; sie wird nach dem nächsten Clipboard-Wechsel automatisch gelöscht.
 
 ---
 

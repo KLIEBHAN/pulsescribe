@@ -12,8 +12,8 @@ use crate::daemon_status_feedback::{
 use crate::overlay_style::{OverlayAction, OverlayBarMode, OverlayTone};
 use crate::state::AppState;
 use crate::transcript_delivery::{
-    AUDIO_COPIED, AUDIO_PASTED, COPIED, COPY_FAILED, PASTED, PASTE_FAILED_MACOS,
-    PASTE_FAILED_OTHER, TEST_COMPLETE,
+    AUDIO_COPIED, AUDIO_PASTED, AUDIO_PASTE_FAILED_MACOS, AUDIO_PASTE_FAILED_OTHER, COPIED,
+    COPY_FAILED, PASTED, PASTE_FAILED_MACOS, PASTE_FAILED_OTHER, TEST_COMPLETE,
 };
 
 /// How long daemons keep `AppState::Error` before returning to `Idle`.
@@ -304,7 +304,11 @@ pub fn describe_overlay_content(
             ..Default::default()
         },
         AppState::Error => {
-            if detail == PASTE_FAILED_MACOS || detail == PASTE_FAILED_OTHER || detail == COPY_FAILED
+            if detail == PASTE_FAILED_MACOS
+                || detail == PASTE_FAILED_OTHER
+                || detail == AUDIO_PASTE_FAILED_MACOS
+                || detail == AUDIO_PASTE_FAILED_OTHER
+                || detail == COPY_FAILED
             {
                 return OverlayContent {
                     text: detail,
@@ -405,6 +409,26 @@ mod tests {
         assert_eq!(paste_fail.tone, Some(OverlayTone::Warn));
         assert!(paste_fail.dismissible);
         assert_eq!(paste_fail.action, None);
+
+        let audio_paste_fail =
+            describe_overlay_content(AppState::Error, Some(AUDIO_PASTE_FAILED_MACOS), 72);
+        assert_eq!(audio_paste_fail.badge, "Not pasted");
+        assert_eq!(audio_paste_fail.text, AUDIO_PASTE_FAILED_MACOS);
+        assert_eq!(audio_paste_fail.tone, Some(OverlayTone::Warn));
+        assert!(audio_paste_fail.dismissible);
+        assert_eq!(audio_paste_fail.action, None);
+
+        let audio_copy_fail = describe_overlay_content(
+            AppState::Error,
+            Some(crate::transcript_delivery::AUDIO_COPY_FAILED),
+            72,
+        );
+        assert_eq!(audio_copy_fail.badge, "Error");
+        assert_eq!(
+            audio_copy_fail.text,
+            crate::transcript_delivery::AUDIO_COPY_FAILED
+        );
+        assert_eq!(audio_copy_fail.action, None);
 
         let prefixed = describe_overlay_content(AppState::Error, Some("Error: custom failure"), 72);
         assert_eq!(prefixed.text, "custom failure");

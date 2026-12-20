@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use pulsescribe_core::transcript_delivery::{
-    paste_failed_message, AUDIO_COPIED, AUDIO_COPY_FAILED, AUDIO_PASTED,
+    audio_paste_failed_message, AUDIO_COPIED, AUDIO_COPY_FAILED, AUDIO_PASTED,
 };
 use pulsescribe_core::{
     AppState, DaemonStatusError, DeliveryOutcome, FilePasteResult, HistoryStore, PreferencesStore,
@@ -143,8 +143,12 @@ impl TranscriptClipboardBackend for DynClipboardRef<'_> {
         self.0.copy_file(path)
     }
 
-    fn paste_file(&mut self, path: &Path) -> Result<FilePasteResult, String> {
-        self.0.paste_file(path)
+    fn paste_file(
+        &mut self,
+        path: &Path,
+        cancel_flag: Option<&AtomicBool>,
+    ) -> Result<FilePasteResult, String> {
+        self.0.paste_file(path, cancel_flag)
     }
 
     fn clipboard_change_token(&self) -> Option<u64> {
@@ -972,7 +976,7 @@ impl DaemonActor {
                                     remove_clipboard_audio_file(&path);
                                     return;
                                 }
-                                c.paste_file(&path)
+                                c.paste_file(&path, Some(cancel_flag.as_ref()))
                             };
                             match paste_result {
                                 Ok(FilePasteResult::Pasted { change_token }) => (
@@ -995,12 +999,21 @@ impl DaemonActor {
                                     (
                                         DeliveryOutcome {
                                             ok: false,
-                                            feedback: paste_failed_message(is_macos).to_owned(),
+                                            feedback: audio_paste_failed_message(is_macos)
+                                                .to_owned(),
                                         },
                                         true,
                                         change_token,
                                     )
                                 }
+                                Ok(FilePasteResult::Cancelled { change_token }) => (
+                                    DeliveryOutcome {
+                                        ok: false,
+                                        feedback: audio_paste_failed_message(is_macos).to_owned(),
+                                    },
+                                    true,
+                                    change_token,
+                                ),
                                 Err(err) => {
                                     tracing::warn!(
                                         path = %path.display(),

@@ -2429,8 +2429,15 @@ impl TranscriptClipboardBackend for FileTrackingClipboard {
         Ok(Some(next))
     }
 
-    fn paste_file(&mut self, path: &Path) -> Result<FilePasteResult, String> {
+    fn paste_file(
+        &mut self,
+        path: &Path,
+        cancel_flag: Option<&std::sync::atomic::AtomicBool>,
+    ) -> Result<FilePasteResult, String> {
         let change_token = self.copy_file(path)?;
+        if cancel_flag.is_some_and(|flag| flag.load(Ordering::Acquire)) {
+            return Ok(FilePasteResult::Cancelled { change_token });
+        }
         if self.fail_paste_shortcut {
             return Ok(FilePasteResult::CopiedOnly {
                 change_token,
@@ -3078,7 +3085,13 @@ async fn audio_clipboard_auto_paste_shortcut_failure_keeps_file_tracked_for_manu
         DaemonEvent::StateChanged { detail, .. } => {
             assert_eq!(
                 detail.as_deref(),
-                Some(pulsescribe_core::transcript_delivery::PASTE_FAILED_MACOS)
+                Some(pulsescribe_core::transcript_delivery::AUDIO_PASTE_FAILED_MACOS)
+            );
+            assert_eq!(
+                detail
+                    .as_deref()
+                    .and_then(pulsescribe_core::transcript_delivery::delivery_hint),
+                Some(pulsescribe_core::transcript_delivery::AUDIO_PASTE_FAILED_HINT)
             );
         }
         other => panic!("unexpected event: {other:?}"),

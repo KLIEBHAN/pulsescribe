@@ -8,8 +8,9 @@ use pulsescribe_core::daemon_status_feedback::{
 };
 use pulsescribe_core::overlay_feedback::SAVING_AUDIO;
 use pulsescribe_core::transcript_delivery::{
-    AUDIO_COPIED, AUDIO_COPY_FAILED, AUDIO_PASTED, COPIED, COPY_FAILED, PASTE_FAILED_MACOS,
-    PASTE_FAILED_OTHER, TEST_COMPLETE,
+    AUDIO_COPIED, AUDIO_COPY_FAILED, AUDIO_PASTED, AUDIO_PASTE_FAILED_MACOS,
+    AUDIO_PASTE_FAILED_OTHER, COPIED, COPY_FAILED, PASTE_FAILED_MACOS, PASTE_FAILED_OTHER,
+    TEST_COMPLETE,
 };
 use pulsescribe_core::{AppState, DaemonErrorCode, DaemonStatusError, PreferencesStore};
 use serde_json::Value;
@@ -531,6 +532,10 @@ fn de_delivery_status_label(state: AppState, detail: Option<&str>) -> Option<&'s
                 Some("Kopiert — ⌘V drücken")
             } else if raw == PASTE_FAILED_OTHER {
                 Some("Kopiert — Strg+V drücken")
+            } else if raw == AUDIO_PASTE_FAILED_MACOS {
+                Some("Audio kopiert — ⌘V drücken")
+            } else if raw == AUDIO_PASTE_FAILED_OTHER {
+                Some("Audio kopiert — Strg+V drücken")
             } else if raw == COPY_FAILED {
                 Some("Kopieren fehlgeschlagen — Letztes Transkript kopieren")
             } else if raw == AUDIO_COPY_FAILED {
@@ -550,6 +555,8 @@ fn de_delivery_status_hint(state: AppState, detail: Option<&str>) -> Option<&'st
     let raw = detail?;
     if raw == PASTE_FAILED_MACOS || raw == PASTE_FAILED_OTHER {
         Some("Manuell einfügen oder „Letztes Transkript kopieren“ wählen.")
+    } else if raw == AUDIO_PASTE_FAILED_MACOS || raw == AUDIO_PASTE_FAILED_OTHER {
+        Some("Manuell einfügen; die Audiodatei bleibt in der Zwischenablage.")
     } else if raw == COPY_FAILED {
         Some("Im Menü „Letztes Transkript kopieren“ wählen, um es erneut zu versuchen.")
     } else if raw == AUDIO_COPY_FAILED {
@@ -848,6 +855,37 @@ mod tests {
         assert_eq!(
             localized_status_hint(AppState::Error, None, Some(&wrapped_err), UiLanguage::De),
             "Manuell einfügen oder „Letztes Transkript kopieren“ wählen."
+        );
+        let audio_paste_err = DaemonStatusError::new(
+            DaemonErrorCode::Unknown,
+            Some(AUDIO_PASTE_FAILED_MACOS.to_owned()),
+        );
+        assert_eq!(
+            localized_status_label(
+                AppState::Error,
+                None,
+                Some(&audio_paste_err),
+                UiLanguage::De
+            ),
+            "Audio kopiert — ⌘V drücken"
+        );
+        assert_eq!(
+            localized_status_hint(
+                AppState::Error,
+                None,
+                Some(&audio_paste_err),
+                UiLanguage::De
+            ),
+            "Manuell einfügen; die Audiodatei bleibt in der Zwischenablage."
+        );
+        assert_eq!(
+            localized_status_label(
+                AppState::Error,
+                None,
+                Some(&audio_paste_err),
+                UiLanguage::En
+            ),
+            AUDIO_PASTE_FAILED_MACOS
         );
     }
 

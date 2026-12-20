@@ -191,7 +191,7 @@ Only evaluated when neither `PULSESCRIBE_TOGGLE_HOTKEY` nor `PULSESCRIBE_HOLD_HO
 | `PULSESCRIBE_DEBUG`                | `true`, `false`    | `false`           | CLI (`pulsescribe`): enable verbose debug logging                                                     |
 | `PULSESCRIBE_CONFIG_DIR`           | Directory path     | `~/.pulsescribe`  | Desktop app only: override config base directory (headless `pulsescribe-daemon` accepts `--config-dir`) |
 
-> The desktop app automatically restores the previous clipboard contents after auto-paste. When running the headless daemon (`pulsescribe-daemon`), pass `--no-clipboard-restore` to disable clipboard restoration.
+> For transcript auto-paste (`PULSESCRIBE_AUTO_PASTE`), the desktop app automatically restores the previous clipboard contents (pass `--no-clipboard-restore` to `pulsescribe-daemon` to disable). Audio auto-paste (`PULSESCRIBE_AUDIO_AUTO_PASTE`) does not restore the clipboard so target apps can read the WAV file; the temporary file is deleted automatically once the clipboard changes.
 
 ---
 

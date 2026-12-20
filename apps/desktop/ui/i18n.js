@@ -922,9 +922,12 @@ const DE_DELIVERY_OUTCOMES = {
   testCompletePrefix: "Test complete",
   pasteFailedMacos: "Copied — press ⌘V",
   pasteFailedOther: "Copied — press Ctrl+V",
+  audioPasteFailedMacos: "Audio copied — press ⌘V",
+  audioPasteFailedOther: "Audio copied — press Ctrl+V",
   copyFailed: "Copy failed — use Copy Last Transcript",
   audioCopyFailed: "Could not copy audio file",
   pasteFailedHintDe: "Manuell einfügen oder „Letztes Transkript kopieren“ wählen.",
+  audioPasteFailedHintDe: "Manuell einfügen; die Audiodatei bleibt in der Zwischenablage.",
   copyFailedHintDe: "Im Menü „Letztes Transkript kopieren“ wählen, um es erneut zu versuchen.",
   audioCopyFailedHintDe: "Erneut aufnehmen, um die Audiodatei in die Zwischenablage zu kopieren.",
 };
@@ -955,6 +958,18 @@ function localizeDeDeliveryOutcome(state, detail) {
     }
     if (detail === DE_DELIVERY_OUTCOMES.pasteFailedOther) {
       return { label: "Kopiert — Strg+V drücken", hint: DE_DELIVERY_OUTCOMES.pasteFailedHintDe };
+    }
+    if (detail === DE_DELIVERY_OUTCOMES.audioPasteFailedMacos) {
+      return {
+        label: "Audio kopiert — ⌘V drücken",
+        hint: DE_DELIVERY_OUTCOMES.audioPasteFailedHintDe,
+      };
+    }
+    if (detail === DE_DELIVERY_OUTCOMES.audioPasteFailedOther) {
+      return {
+        label: "Audio kopiert — Strg+V drücken",
+        hint: DE_DELIVERY_OUTCOMES.audioPasteFailedHintDe,
+      };
     }
     if (detail === DE_DELIVERY_OUTCOMES.copyFailed) {
       return {

@@ -4,6 +4,7 @@
 //! bridging directly into [`pulsescribe_core::TranscriptClipboardBackend`].
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -421,8 +422,15 @@ impl<C: ClipboardBackend + 'static, P: PasteKeySender> TranscriptClipboardBacken
         }
     }
 
-    fn paste_file(&mut self, path: &Path) -> Result<FilePasteResult, String> {
+    fn paste_file(
+        &mut self,
+        path: &Path,
+        cancel_flag: Option<&AtomicBool>,
+    ) -> Result<FilePasteResult, String> {
         let change_token = self.copy_file(path)?;
+        if cancel_flag.is_some_and(|flag| flag.load(Ordering::Acquire)) {
+            return Ok(FilePasteResult::Cancelled { change_token });
+        }
         // Never restore previous clipboard contents after pasting a file: target apps read
         // pasted files asynchronously from disk, and the clipboard watcher cleans up the temp WAV
         // automatically once the user copies something else.
@@ -665,7 +673,7 @@ mod tests {
         );
         let audio_path = Path::new("/tmp/pulsescribe-auto-paste.wav");
         let res = ok_adapter
-            .paste_file(audio_path)
+            .paste_file(audio_path, None)
             .expect("paste_file succeeds");
         assert_eq!(
             res,
@@ -686,7 +694,7 @@ mod tests {
             ClipboardPastePolicy::default(),
         );
         let fallback = fail_adapter
-            .paste_file(audio_path)
+            .paste_file(audio_path, None)
             .expect("clipboard write still succeeded");
         assert!(matches!(
             fallback,
@@ -698,6 +706,19 @@ mod tests {
         assert_eq!(
             lock_unpoisoned(&clipboard.file).as_deref(),
             Some(audio_path)
+        );
+
+        // When cancelled right before shortcut emission, skip emitting the paste shortcut
+        // and still return the clipboard token so callers can track the file for cleanup.
+        let cancelled = AtomicBool::new(true);
+        let cancelled_res = fail_adapter
+            .paste_file(audio_path, Some(&cancelled))
+            .expect("clipboard write succeeded before cancel check");
+        assert_eq!(
+            cancelled_res,
+            FilePasteResult::Cancelled {
+                change_token: fail_adapter.clipboard_change_token()
+            }
         );
     }
 

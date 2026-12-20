@@ -319,7 +319,13 @@ pub fn infer_daemon_status_error<'a>(
             if detail.is_empty() {
                 return None;
             }
-            let code = infer_daemon_error_code(&detail.to_lowercase());
+            // Known delivery-failure payloads (e.g. `AUDIO_COPY_FAILED`, `AUDIO_PASTE_FAILED_*`)
+            // stay verbatim instead of matching substring heuristics like `"audio"`.
+            let code = if delivery_hint(&detail).is_some() {
+                DaemonErrorCode::Unknown
+            } else {
+                infer_daemon_error_code(&detail.to_lowercase())
+            };
             Some(DaemonStatusError::new(code, Some(detail)))
         }
     }
@@ -532,10 +538,8 @@ fn build_no_speech_hint(detail_lower: &str) -> &'static str {
 }
 
 fn build_error_hint(input: StatusDetail<'_>) -> &'static str {
-    if let StatusDetail::Text(text) = input {
-        if let Some(hint) = delivery_hint(text) {
-            return hint;
-        }
+    if let Some(hint) = delivery_hint(input.raw_text().trim()) {
+        return hint;
     }
     if let Some(hint) = pro_error_hint(input.raw_text().trim()) {
         return hint;
@@ -636,6 +640,33 @@ mod tests {
             build_daemon_status_label(AppState::Done, "Audio pasted into Chrome", false, 80),
             AUDIO_PASTED
         );
+    }
+
+    #[test]
+    fn audio_delivery_failures_keep_verbatim_labels_and_audio_hints() {
+        use crate::transcript_delivery::{
+            AUDIO_COPY_FAILED, AUDIO_COPY_FAILED_HINT, AUDIO_PASTE_FAILED_HINT,
+            AUDIO_PASTE_FAILED_MACOS, AUDIO_PASTE_FAILED_OTHER,
+        };
+
+        for (detail, expected_hint) in [
+            (AUDIO_PASTE_FAILED_MACOS, AUDIO_PASTE_FAILED_HINT),
+            (AUDIO_PASTE_FAILED_OTHER, AUDIO_PASTE_FAILED_HINT),
+            (AUDIO_COPY_FAILED, AUDIO_COPY_FAILED_HINT),
+        ] {
+            assert_eq!(
+                build_daemon_status_label(AppState::Error, detail, false, 80),
+                detail
+            );
+            assert_eq!(
+                build_daemon_status_hint(AppState::Error, detail, 140),
+                expected_hint
+            );
+            assert_eq!(
+                infer_daemon_status_error(detail).map(|e| e.code),
+                Some(DaemonErrorCode::Unknown)
+            );
+        }
     }
 
     #[test]
