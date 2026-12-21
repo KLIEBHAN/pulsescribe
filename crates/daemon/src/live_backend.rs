@@ -2001,12 +2001,18 @@ async fn run_session(
                             watchdog_timeout: Some(timeout + AUDIO_REFINE_WATCHDOG_MARGIN),
                         },
                     );
+                    // Bound encoding and request together: the watchdog discards the recording, so
+                    // it must never fire before this falls back to copying the file.
+                    let refine = tokio::time::timeout(
+                        timeout,
+                        refine_audio(&state, &config, &path, timeout, app_detector),
+                    );
                     let refined = tokio::select! {
                         biased;
                         _ = wait_cancelled(&mut cancelled_rx) => None,
-                        res = refine_audio(&state, &config, &path, timeout, app_detector) => {
-                            Some(res)
-                        }
+                        res = refine => Some(res.unwrap_or_else(|_| {
+                            Err(std::io::Error::from(std::io::ErrorKind::TimedOut).into())
+                        })),
                     };
                     match refined {
                         Some(Err(err)) => {
@@ -3745,8 +3751,7 @@ async fn refine_audio(
     timeout: Duration,
     app_detector: Arc<dyn AppDetector>,
 ) -> Result<String, ProviderError> {
-    let task_failed =
-        |err: tokio::task::JoinError| ProviderError::InvalidInput(format!("task failed: {err}"));
+    let task_failed = |err: tokio::task::JoinError| ProviderError::Io(std::io::Error::other(err));
     let provider = build_refine_provider(state, config)?.with_timeout(timeout);
 
     let wav_path = path.to_owned();
@@ -3760,7 +3765,7 @@ async fn refine_audio(
         .await
         .map_err(task_failed)?;
     let (ogg, keywords) = load_audio.await.map_err(task_failed)?;
-    let ogg = ogg.map_err(|err| ProviderError::InvalidInput(err.to_string()))?;
+    let ogg = ogg.map_err(|err| std::io::Error::other(err.to_string()))?;
 
     if let Some(terms) = format_vocabulary_prompt(&keywords) {
         prompt.push_str("\n\nMögliche Eigennamen und Fachbegriffe in der Aufnahme: ");
