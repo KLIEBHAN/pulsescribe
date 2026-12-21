@@ -628,16 +628,21 @@ async function validateSingleHotkey(slot, value, otherProposedList) {
   // Empty disables that slot (e.g. macOS defaults to toggle="" and hold="fn", and secondary
   // hotkeys are opt-in and empty by default).
   if (!trimmed) return EMPTY_HOTKEY_OK;
+  const normalized = trimmed.toLowerCase();
   const kind = slot === "hold" || slot === "secondary_hold" ? "hold" : "toggle";
-  const savedCurrent = state.settings?.[`${slot}_hotkey`] ?? "";
+  // Recognize any persisted shortcut already owned by PulseScribe in either primary or secondary
+  // slot of the same kind so moving an active Carbon toggle between slots skips a self-blocked
+  // probe while `otherHotkeys` still rejects duplicates across proposed slots.
+  const ownedPeers = kind === "toggle"
+    ? [state.settings?.toggle_hotkey ?? "", state.settings?.secondary_toggle_hotkey ?? ""]
+    : [state.settings?.hold_hotkey ?? "", state.settings?.secondary_hold_hotkey ?? ""];
+  const ownedCurrent = ownedPeers.find((p) => p.trim().toLowerCase() === normalized)
+    ?? (state.settings?.[`${slot}_hotkey`] ?? "");
   return invoke("validate_hotkey", {
     kind,
     value: trimmed,
-    // Pass the persisted hotkey for the slot being validated so the backend only
-    // skips Carbon probing for our own already-registered shortcut, and pass all
-    // other proposed slots via `otherHotkeys` so any pairwise conflict is caught.
-    toggleCurrent: kind === "toggle" ? savedCurrent : "",
-    holdCurrent: kind === "hold" ? savedCurrent : "",
+    toggleCurrent: kind === "toggle" ? ownedCurrent : "",
+    holdCurrent: kind === "hold" ? ownedCurrent : "",
     replaceOther: true,
     otherHotkeys: otherProposedList,
   });
@@ -2584,8 +2589,16 @@ function renderOnboardingView() {
             } else if (step === "hotkey") {
               const toggleVal = state.onboardingHotkeys.toggle;
               const holdVal = state.onboardingHotkeys.hold;
-              const validation = await validateHotkeyPair(toggleVal, holdVal);
-              state.onboardingHotkeyValidation = validation;
+              const validation = await validateAllHotkeys({
+                toggle_hotkey: toggleVal,
+                hold_hotkey: holdVal,
+                secondary_toggle_hotkey: state.settings?.secondary_toggle_hotkey ?? "",
+                secondary_hold_hotkey: state.settings?.secondary_hold_hotkey ?? "",
+              });
+              state.onboardingHotkeyValidation = {
+                toggle: validation.toggle,
+                hold: validation.hold,
+              };
               const invalid = validation.toggle?.level === "error"
                 ? validation.toggle
                 : validation.hold?.level === "error"

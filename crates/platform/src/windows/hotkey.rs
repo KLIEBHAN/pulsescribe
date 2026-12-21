@@ -328,6 +328,19 @@ impl WindowsHotkeyMatcher {
         for (raw, is_hold, is_secondary) in slots {
             rules.push(HotkeyRule::parse(raw, is_hold, is_secondary)?);
         }
+        // Catch pairs whose normalized strings differ (e.g. `ctrl+;` vs `ctrl+:`) but resolve
+        // to identical or subset virtual-key sets on the active keyboard layout.
+        for i in 0..rules.len() {
+            for j in (i + 1)..rules.len() {
+                if rules[i].keys.is_subset(&rules[j].keys)
+                    || rules[j].keys.is_subset(&rules[i].keys)
+                {
+                    return Err(PlatformError::Hotkey(
+                        "hotkeys resolve to overlapping keys".into(),
+                    ));
+                }
+            }
+        }
         Ok(Self {
             rules,
             pressed_vks: HashSet::new(),
@@ -857,6 +870,19 @@ mod tests {
             None,
         );
         assert!(WindowsHotkeyMatcher::from_binding(&sec_conflict).is_err());
+
+        // Different punctuation tokens that map to the same VK (e.g. `;` and `:` -> VK_OEM_1)
+        // must also be rejected after parsing.
+        let same_vk =
+            HotkeyBinding::with_secondary(Some("ctrl+;".into()), None, Some("ctrl+:".into()), None);
+        if let (Ok(a), Ok(b)) = (
+            HotkeyRule::parse("ctrl+;", false, false),
+            HotkeyRule::parse("ctrl+:", false, true),
+        ) {
+            if a.keys == b.keys {
+                assert!(WindowsHotkeyMatcher::from_binding(&same_vk).is_err());
+            }
+        }
     }
 
     #[test]

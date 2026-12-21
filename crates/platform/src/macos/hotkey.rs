@@ -720,12 +720,26 @@ impl HotkeyBackend for MacOsHotkeyBackend {
                     } else {
                         HotkeyEvent::Toggle
                     };
-                    carbon.push(CarbonRegistration::register(
+                    match CarbonRegistration::register(
                         parsed.virtual_key,
                         parsed.modifier_mask,
                         on_event.clone(),
                         event,
-                    )?);
+                    ) {
+                        Ok(reg) => carbon.push(reg),
+                        Err(err) => {
+                            // Validation allows Carbon-blocked toggles when Input Monitoring is
+                            // enabled, promising an EventTap fallback instead of breaking all
+                            // registered hotkeys on reload.
+                            tracing::warn!(
+                                hotkey = raw,
+                                is_secondary,
+                                error = %err,
+                                "Carbon toggle registration rejected; falling back to CGEventTap"
+                            );
+                            tap_rules.push(EventTapRule::from_hotkey(raw, false, is_secondary)?);
+                        }
+                    }
                 }
             }
         }

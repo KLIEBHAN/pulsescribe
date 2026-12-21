@@ -160,6 +160,26 @@ impl DaemonStateMachine {
         )
     }
 
+    /// Audio-clipboard capture does not depend on ASR models, so it stays usable even while a
+    /// local transcription model is downloading or warming up in `AppState::Loading`.
+    const fn can_start_run(&self, recording_mode: RecordingMode, is_test: bool) -> bool {
+        self.is_idle_like()
+            || (matches!(self.state, AppState::Loading)
+                && self.active_run.is_none()
+                && recording_mode.is_audio_clipboard()
+                && !is_test)
+    }
+
+    const fn resolved_recording_mode(&self, is_test: bool, secondary: bool) -> RecordingMode {
+        if is_test {
+            RecordingMode::Transcribe
+        } else if secondary {
+            self.primary_recording_mode.alternate()
+        } else {
+            self.primary_recording_mode
+        }
+    }
+
     /// Whether a config reload can be applied immediately (no active dictation run; allowed during
     /// `AppState::Loading` so switching models/modes interrupts an in-flight model download).
     pub const fn can_reload_config(&self) -> bool {
@@ -253,12 +273,14 @@ impl DaemonStateMachine {
         if !self.hold_state.should_start(source_id) {
             return Vec::new();
         }
-        if !self.is_idle_like() {
+        let is_test = self.test_hotkey_mode;
+        let recording_mode = self.resolved_recording_mode(is_test, secondary);
+        if !self.can_start_run(recording_mode, is_test) {
             // Release tracking for this press since we cannot start right now.
             let _ = self.hold_state.should_stop(source_id);
             return self.busy_actions();
         }
-        let kind = if self.test_hotkey_mode {
+        let kind = if is_test {
             RunKind::Test { ipc_cmd_id: None }
         } else {
             RunKind::Normal
@@ -288,7 +310,7 @@ impl DaemonStateMachine {
 
     /// Explicitly start a normal dictation run (e.g., from tray menu).
     pub fn on_start_recording(&mut self, target_app: Option<String>) -> Vec<DaemonAction> {
-        if !self.is_idle_like() {
+        if !self.can_start_run(self.primary_recording_mode, false) {
             return self.busy_actions();
         }
         self.start_run(RunKind::Normal, target_app, false, false)
@@ -818,10 +840,12 @@ impl DaemonStateMachine {
         if self.is_capturing() {
             return self.stop_active_capture();
         }
-        if !self.is_idle_like() {
+        let is_test = self.test_hotkey_mode;
+        let recording_mode = self.resolved_recording_mode(is_test, secondary);
+        if !self.can_start_run(recording_mode, is_test) {
             return self.busy_actions();
         }
-        let kind = if self.test_hotkey_mode {
+        let kind = if is_test {
             RunKind::Test { ipc_cmd_id: None }
         } else {
             RunKind::Normal
@@ -839,13 +863,7 @@ impl DaemonStateMachine {
         let run_id = self.next_run_id;
         self.next_run_id = self.next_run_id.saturating_add(1);
         let is_test = matches!(kind, RunKind::Test { .. });
-        let recording_mode = if is_test {
-            RecordingMode::Transcribe
-        } else if started_by_secondary {
-            self.primary_recording_mode.alternate()
-        } else {
-            self.primary_recording_mode
-        };
+        let recording_mode = self.resolved_recording_mode(is_test, started_by_secondary);
 
         if started_by_hold {
             self.hold_state.mark_started();
@@ -1436,5 +1454,26 @@ mod tests {
                 ..
             })
         )));
+        let _ = sm.on_cancel();
+
+        // While a local transcription model is downloading/loading, AudioClipboard capture stays
+        // available, whereas Transcription triggers still return busy feedback.
+        let _ = sm.on_loading_started(Some("Downloading large-v3-turbo…".into()));
+        assert_eq!(sm.state(), AppState::Loading);
+
+        // Secondary transcribe hotkey is blocked during Loading.
+        let blocked = sm.on_hotkey(HotkeyEvent::SecondaryToggle, None);
+        assert_eq!(blocked, vec![DaemonAction::PlaySound(SoundName::Error)]);
+        assert_eq!(sm.state(), AppState::Loading);
+
+        // Primary AudioClipboard hotkey starts immediately even during Loading.
+        let allowed = sm.on_hotkey(HotkeyEvent::Toggle, None);
+        let clip_run_id = sm.active_run().unwrap().run_id;
+        assert_eq!(sm.state(), AppState::Listening);
+        assert!(allowed.contains(&DaemonAction::StartCapture {
+            run_id: clip_run_id,
+            is_test: false,
+            recording_mode: RecordingMode::AudioClipboard,
+        }));
     }
 }
