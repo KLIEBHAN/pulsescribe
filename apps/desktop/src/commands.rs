@@ -41,7 +41,9 @@ use pulsescribe_platform::{
     ClipboardBackend, PermissionKind, PermissionSnapshot, PlatformKind,
 };
 use pulsescribe_providers::openai_compatible::API_KEY_ENV_VAR as OPENAI_COMPATIBLE_API_KEY_ENV_VAR;
-use pulsescribe_providers::{list_server_models, DEFAULT_LIST_MODELS_TIMEOUT};
+use pulsescribe_providers::{
+    list_server_models, DEFAULT_LIST_MODELS_TIMEOUT, REFINE_BASE_URL_ENV_VAR,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tauri::{AppHandle, Manager, State};
@@ -68,6 +70,7 @@ const API_KEY_NAMES: &[&str] = &[
     "OPENROUTER_API_KEY",
     "GEMINI_API_KEY",
     "OPENAI_COMPATIBLE_API_KEY",
+    "PULSESCRIBE_REFINE_API_KEY",
 ];
 
 /// Top-level app status payload returned on window load.
@@ -112,6 +115,8 @@ pub struct SettingsPayload {
     pub refine: bool,
     pub refine_provider: String,
     pub refine_model: String,
+    pub refine_base_url: String,
+    pub audio_refine: bool,
     pub context: String,
     pub voice_commands: bool,
     pub streaming: bool,
@@ -147,6 +152,8 @@ pub struct SaveSettingsInput {
     pub refine: Option<bool>,
     pub refine_provider: Option<String>,
     pub refine_model: Option<String>,
+    pub refine_base_url: Option<String>,
+    pub audio_refine: Option<bool>,
     pub context: Option<String>,
     pub voice_commands: Option<bool>,
     pub streaming: Option<bool>,
@@ -383,6 +390,12 @@ pub fn build_settings_payload(store: &PreferencesStore, cfg: &DaemonConfig) -> S
         refine: cfg.refine,
         refine_provider: cfg.refine_provider.clone().unwrap_or_default(),
         refine_model: cfg.refine_model.clone().unwrap_or_default(),
+        refine_base_url: cfg
+            .provider_env
+            .get(REFINE_BASE_URL_ENV_VAR)
+            .unwrap_or_default()
+            .to_owned(),
+        audio_refine: cfg.audio_refine,
         context: cfg.context.clone().unwrap_or_default(),
         voice_commands,
         streaming: cfg.streaming,
@@ -473,6 +486,12 @@ pub fn build_env_updates(
     }
     if let Some(ref val) = patch.refine_model {
         push_opt(&mut updates, "PULSESCRIBE_REFINE_MODEL", val);
+    }
+    if let Some(ref val) = patch.refine_base_url {
+        push_opt(&mut updates, REFINE_BASE_URL_ENV_VAR, val);
+    }
+    if let Some(val) = patch.audio_refine {
+        push_bool(&mut updates, "PULSESCRIBE_AUDIO_REFINE", val);
     }
     if let Some(ref val) = patch.context {
         push_opt(&mut updates, "PULSESCRIBE_CONTEXT", val);
@@ -1481,6 +1500,7 @@ pub async fn export_diagnostics(
     let mut settings = build_settings_payload(&state.preferences, &cfg);
     settings.openai_compatible_base_url =
         redact_url_for_diagnostics(&settings.openai_compatible_base_url);
+    settings.refine_base_url = redact_url_for_diagnostics(&settings.refine_base_url);
     let perms = state.permissions.snapshot();
     let cache = state.local_asr.cache().clone();
     let log_path = state.paths.log_file();
@@ -2082,6 +2102,8 @@ mod tests {
         let audio_clip_patch = SaveSettingsInput {
             recording_mode: Some("audio_clipboard".to_owned()),
             audio_auto_paste: Some(true),
+            audio_refine: Some(true),
+            refine_base_url: Some(" http://localhost:8317/v1 ".to_owned()),
             secondary_toggle_hotkey: Some(" F18 ".to_owned()),
             secondary_hold_hotkey: Some("".to_owned()),
             ..SaveSettingsInput::default()
@@ -2092,6 +2114,14 @@ mod tests {
                 (
                     "PULSESCRIBE_RECORDING_MODE".to_owned(),
                     Some("audio_clipboard".to_owned())
+                ),
+                (
+                    "PULSESCRIBE_REFINE_BASE_URL".to_owned(),
+                    Some("http://localhost:8317/v1".to_owned())
+                ),
+                (
+                    "PULSESCRIBE_AUDIO_REFINE".to_owned(),
+                    Some("true".to_owned())
                 ),
                 (
                     "PULSESCRIBE_AUDIO_AUTO_PASTE".to_owned(),

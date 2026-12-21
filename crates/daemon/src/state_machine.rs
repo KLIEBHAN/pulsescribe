@@ -9,7 +9,9 @@ use std::time::Duration;
 
 use pulsescribe_core::daemon_status_feedback::build_daemon_status_label;
 use pulsescribe_core::overlay_feedback::SAVING_AUDIO;
-use pulsescribe_core::transcript_delivery::{done_status, TEST_COMPLETE};
+use pulsescribe_core::transcript_delivery::{
+    done_status, AUDIO_INTERRUPTED, AUDIO_REFINE_FAILED, TEST_COMPLETE,
+};
 use pulsescribe_core::{
     AppState, DaemonErrorCode, DaemonStatusError, DeliveryOutcome, HoldHotkeyState,
 };
@@ -53,6 +55,26 @@ impl ActiveRun {
     }
 }
 
+/// Why a recording is copied as a file although something went wrong.
+///
+/// Such files are never pasted automatically and are reported as an error with `feedback()`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AudioFallback {
+    /// Capture ended without a user stop (device lost, length cap).
+    Interrupted,
+    /// The refine model could not process the recording.
+    RefineFailed,
+}
+
+impl AudioFallback {
+    pub const fn feedback(self) -> &'static str {
+        match self {
+            Self::Interrupted => AUDIO_INTERRUPTED,
+            Self::RefineFailed => AUDIO_REFINE_FAILED,
+        }
+    }
+}
+
 /// Side-effect commands returned by [`DaemonStateMachine`] transitions for the runtime to execute.
 #[derive(Debug, Clone, PartialEq)]
 pub enum DaemonAction {
@@ -80,7 +102,7 @@ pub enum DaemonAction {
         path: PathBuf,
         target_app: Option<String>,
         duration_secs: Option<f64>,
-        interrupted: bool,
+        fallback: Option<AudioFallback>,
     },
     SaveHistory {
         text: String,
@@ -505,14 +527,31 @@ impl DaemonStateMachine {
     }
 
     /// Transition `Transcribing` -> `Refining` before calling the LLM refinement provider.
-    pub fn on_refining_started(&mut self, run_id: u64) -> Vec<DaemonAction> {
-        let Some(run) = self.active_run.as_ref() else {
+    ///
+    /// `watchdog_timeout` replaces the running stall watchdog when the request may legitimately
+    /// take longer than the configured timeout (long audio recordings).
+    pub fn on_refining_started(
+        &mut self,
+        run_id: u64,
+        watchdog_timeout: Option<Duration>,
+    ) -> Vec<DaemonAction> {
+        let Some(run) = self.active_run.as_mut() else {
             return Vec::new();
         };
         if run.run_id != run_id || self.state != AppState::Transcribing || run.delivering {
             return Vec::new();
         }
         let mut actions = Vec::new();
+        if let Some(timeout) = watchdog_timeout {
+            let token = self.next_watchdog_token;
+            self.next_watchdog_token = self.next_watchdog_token.wrapping_add(1).max(1);
+            run.watchdog_token = token;
+            actions.push(DaemonAction::ScheduleWatchdog {
+                run_id,
+                token,
+                timeout: timeout.max(self.timings.transcribing_timeout),
+            });
+        }
         self.transition_to(AppState::Refining, None, None, &mut actions);
         actions
     }
@@ -618,16 +657,17 @@ impl DaemonStateMachine {
 
     /// Handle a finished audio-clipboard capture for `run_id` (`path == None` means no speech).
     ///
-    /// `interrupted` captures end without a user stop, so they are also accepted while the run is
-    /// still listening/recording.
+    /// `AudioFallback::Interrupted` captures end without a user stop, so they are also accepted
+    /// while the run is still listening/recording.
     pub fn on_audio_file_ready(
         &mut self,
         run_id: u64,
         path: Option<PathBuf>,
         duration_secs: Option<f64>,
-        interrupted: bool,
+        fallback: Option<AudioFallback>,
     ) -> Vec<DaemonAction> {
-        let ended_while_capturing = interrupted && self.is_capturing();
+        let ended_while_capturing =
+            fallback == Some(AudioFallback::Interrupted) && self.is_capturing();
         if !self.is_processing() && !ended_while_capturing {
             return Vec::new();
         }
@@ -663,7 +703,7 @@ impl DaemonStateMachine {
             path: audio_path,
             target_app,
             duration_secs,
-            interrupted,
+            fallback,
         });
         actions
     }
@@ -1030,7 +1070,7 @@ mod tests {
         assert_eq!(sm.state(), AppState::Transcribing);
         assert_eq!(busy, vec![DaemonAction::PlaySound(SoundName::Error)]);
 
-        let _ = sm.on_refining_started(run_id);
+        let _ = sm.on_refining_started(run_id, None);
         assert_eq!(sm.state(), AppState::Refining);
 
         let transcript = sm.on_transcript_ready(run_id, "  Hallo Welt  ".into(), Some(0.8));
@@ -1074,6 +1114,31 @@ mod tests {
         assert_eq!(sm.state(), AppState::Done);
         let _ = sm.on_reset_timer(done_gen);
         assert_eq!(sm.state(), AppState::Idle);
+    }
+
+    #[test]
+    fn audio_refinement_replaces_the_watchdog_with_a_longer_one() {
+        let mut sm = DaemonStateMachine::new(DaemonTimings::default());
+        sm.set_recording_mode(RecordingMode::AudioClipboard);
+        let _ = sm.on_hotkey(HotkeyEvent::Toggle, None);
+        let run_id = sm.active_run().unwrap().run_id;
+        let _ = sm.on_capture_started(run_id);
+        let _ = sm.on_hotkey(HotkeyEvent::Toggle, None);
+        let old_token = sm.active_run().unwrap().watchdog_token;
+
+        let timeout = Duration::from_secs(200);
+        let actions = sm.on_refining_started(run_id, Some(timeout));
+        let token = sm.active_run().unwrap().watchdog_token;
+        assert!(actions.contains(&DaemonAction::ScheduleWatchdog {
+            run_id,
+            token,
+            timeout,
+        }));
+
+        assert!(sm.on_watchdog_timeout(run_id, old_token).is_empty());
+        assert_eq!(sm.state(), AppState::Refining);
+        let _ = sm.on_watchdog_timeout(run_id, token);
+        assert_eq!(sm.state(), AppState::Error);
     }
 
     #[test]

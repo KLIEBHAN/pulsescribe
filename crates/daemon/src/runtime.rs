@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use pulsescribe_core::transcript_delivery::{
-    audio_paste_failed_message, AUDIO_COPIED, AUDIO_COPY_FAILED, AUDIO_INTERRUPTED, AUDIO_PASTED,
+    audio_paste_failed_message, AUDIO_COPIED, AUDIO_COPY_FAILED, AUDIO_PASTED,
 };
 use pulsescribe_core::{
     AppState, DaemonStatusError, DeliveryOutcome, FilePasteResult, HistoryStore, PreferencesStore,
@@ -21,11 +21,11 @@ use tokio::task::JoinHandle;
 use crate::clipboard_audio::{
     clipboard_audio_dir_for_config, is_clipboard_audio_file_in_dir, remove_clipboard_audio_file,
 };
-use crate::config::{DaemonConfig, ReloadTracker};
+use crate::config::{DaemonConfig, RecordingMode, ReloadTracker};
 use crate::events::{DaemonEvent, DaemonEventBus};
 use crate::ipc::{IpcCommandKind, IpcPaths, IpcServer, IpcStatus, IPC_POLL_INTERVAL};
 use crate::platform_bundle::DaemonPlatform;
-use crate::state_machine::{DaemonAction, DaemonStateMachine};
+use crate::state_machine::{AudioFallback, DaemonAction, DaemonStateMachine};
 
 /// Default interval for polling `~/.pulsescribe/.env` and `.reload` signal changes.
 pub const DEFAULT_RELOAD_POLL_INTERVAL: Duration = Duration::from_secs(1);
@@ -53,17 +53,20 @@ pub enum PipelineEvent {
         detail: Option<String>,
         update_detail: bool,
     },
-    RefiningStarted,
+    /// `watchdog_timeout` extends the stall watchdog for requests that may take longer.
+    RefiningStarted {
+        watchdog_timeout: Option<Duration>,
+    },
     TranscriptReady {
         text: String,
         duration_secs: Option<f64>,
     },
     /// Recorded temporary WAV file ready to be copied onto the OS clipboard (`None` = no speech).
-    /// `interrupted` marks captures that ended without a user stop (device lost, length cap).
+    /// `fallback` marks files copied because the capture or its refinement failed.
     AudioFileReady {
         path: Option<PathBuf>,
         duration_secs: Option<f64>,
-        interrupted: bool,
+        fallback: Option<AudioFallback>,
     },
     Failed(DaemonStatusError),
 }
@@ -832,7 +835,9 @@ impl DaemonActor {
             } => self
                 .state_machine
                 .on_model_download_progress(run_id, detail, update_detail),
-            PipelineEvent::RefiningStarted => self.state_machine.on_refining_started(run_id),
+            PipelineEvent::RefiningStarted { watchdog_timeout } => self
+                .state_machine
+                .on_refining_started(run_id, watchdog_timeout),
             PipelineEvent::TranscriptReady {
                 text,
                 duration_secs,
@@ -844,14 +849,14 @@ impl DaemonActor {
             PipelineEvent::AudioFileReady {
                 path,
                 duration_secs,
-                interrupted,
+                fallback,
             } => {
                 self.sessions.remove(&run_id);
                 let actions = self.state_machine.on_audio_file_ready(
                     run_id,
                     path.clone(),
                     duration_secs,
-                    interrupted,
+                    fallback,
                 );
                 // If the run was already cancelled/timed out before `AudioFileReady` arrived,
                 // delete the orphaned temp WAV immediately instead of leaking it on disk.
@@ -972,15 +977,16 @@ impl DaemonActor {
                     path,
                     target_app,
                     duration_secs,
-                    interrupted,
+                    fallback,
                 } => {
                     let cancel_flag = Arc::new(AtomicBool::new(false));
                     self.delivery_cancels
                         .insert(run_id, Arc::clone(&cancel_flag));
                     let clipboard = Arc::clone(&self.platform.clipboard);
                     let app_detector = Arc::clone(&self.platform.app_detector);
-                    // Never paste unprompted: an interrupted recording ends without user action.
-                    let audio_auto_paste = self.config.audio_auto_paste && !interrupted;
+                    // Never paste a fallback file: an interrupted recording ends without user action,
+                    // and after a failed refinement the user expects text.
+                    let audio_auto_paste = self.config.audio_auto_paste && fallback.is_none();
                     let is_macos = self.platform.platform_kind.is_macos();
                     let cmd_tx = self.cmd_tx.clone();
                     let handle = tokio::task::spawn_blocking(move || {
@@ -1073,13 +1079,10 @@ impl DaemonActor {
                             match copy_result {
                                 Ok(token) => (
                                     DeliveryOutcome {
-                                        ok: !interrupted,
-                                        feedback: if interrupted {
-                                            AUDIO_INTERRUPTED
-                                        } else {
-                                            AUDIO_COPIED
-                                        }
-                                        .to_owned(),
+                                        ok: fallback.is_none(),
+                                        feedback: fallback
+                                            .map_or(AUDIO_COPIED, AudioFallback::feedback)
+                                            .to_owned(),
                                     },
                                     true,
                                     token,
@@ -1116,11 +1119,21 @@ impl DaemonActor {
                 }
                 DaemonAction::SaveHistory { text, target_app } => {
                     if let Some(tx) = &self.history_tx {
+                        // Text from an audio-clipboard run comes straight from the refine model.
+                        let audio_mode = self
+                            .state_machine
+                            .active_run()
+                            .map(|run| run.recording_mode)
+                            .filter(|mode| mode.is_audio_clipboard());
                         let _ = tx.send(PendingHistoryEntry {
                             text,
-                            mode: Some(self.config.mode.as_str().to_owned()),
+                            mode: Some(
+                                audio_mode
+                                    .map_or(self.config.mode.as_str(), RecordingMode::as_str)
+                                    .to_owned(),
+                            ),
                             language: self.config.language.clone(),
-                            refined: self.config.refine,
+                            refined: self.config.refine || audio_mode.is_some(),
                             target_app,
                         });
                     }

@@ -3421,3 +3421,178 @@ async fn audio_clipboard_keeps_recording_when_microphone_disconnects() {
     backend.shutdown().await;
     assert!(!path.exists());
 }
+
+/// Clipboard contents, files, and history after one audio-clipboard run with `audio_refine`.
+struct AudioRefineRun {
+    final_state: AppState,
+    detail: Option<String>,
+    pasted: Vec<String>,
+    copied_files: Vec<PathBuf>,
+    pasted_files: Vec<PathBuf>,
+    temp_files: usize,
+    history: Vec<pulsescribe_core::TranscriptEntry>,
+}
+
+async fn run_audio_refine(tag: &str, refine_url: &str) -> AudioRefineRun {
+    let dir = TempDir::new(tag);
+    let clip_dir = TempDir::new(&format!("{tag}-files"));
+    let pasted = Arc::new(Mutex::new(Vec::new()));
+    let copied_files = Arc::new(Mutex::new(Vec::new()));
+    let pasted_files = Arc::new(Mutex::new(Vec::new()));
+    let clipboard: SharedClipboard = Arc::new(Mutex::new(FileTrackingClipboard {
+        pasted: Arc::clone(&pasted),
+        copied_files: Arc::clone(&copied_files),
+        pasted_files: Arc::clone(&pasted_files),
+        change_token: Arc::new(AtomicU64::new(1)),
+        fail_copy_file: false,
+        fail_paste_shortcut: false,
+    }));
+    let permissions: Arc<dyn PermissionsChecker> = Arc::new(StaticPermissions {
+        mic: MicrophonePermissionStatus::Authorized,
+    });
+    let platform = DaemonPlatform {
+        app_detector: Arc::new(StaticAppDetector {
+            app_id: Some("Mail".to_owned()),
+            app_label: Some("Apple Mail".to_owned()),
+        }),
+        sound: Arc::new(NoopSoundPlayer),
+        hotkeys: Arc::new(NoopHotkeyBackend),
+        permissions: Arc::clone(&permissions),
+        clipboard,
+        platform_kind: PlatformKind::MacOs,
+    };
+    let backend = LiveDictationBackend::with_components(
+        dir.path(),
+        permissions,
+        Arc::new(SyntheticAudioFactory::new(16_000, 1600, 2)),
+        None,
+        ProviderEndpoints::default(),
+    )
+    .unwrap();
+    backend.set_clipboard_audio_dir(clip_dir.path());
+
+    let config = DaemonConfig {
+        recording_mode: RecordingMode::AudioClipboard,
+        audio_auto_paste: true,
+        audio_refine: true,
+        refine_provider: Some("openai_compatible".to_owned()),
+        refine_model: Some("audio-model".to_owned()),
+        ..DaemonConfig::default()
+    }
+    .with_provider_env("PULSESCRIBE_REFINE_BASE_URL", refine_url);
+    let runtime = DaemonRuntime::spawn(
+        Arc::new(PreferencesStore::new(dir.path())),
+        config,
+        platform,
+        Arc::new(backend.clone()),
+        DaemonRuntimeOptions {
+            enable_ipc: false,
+            enable_reload_watcher: false,
+            ..DaemonRuntimeOptions::default()
+        },
+    )
+    .await;
+    let handle = runtime.handle();
+    let mut events = handle.subscribe();
+
+    handle.start_recording();
+    next_matching_event(&mut events, |e| {
+        matches!(
+            e,
+            DaemonEvent::StateChanged {
+                state: AppState::Recording,
+                ..
+            }
+        )
+    })
+    .await;
+    handle.stop_recording();
+    next_matching_event(&mut events, |e| {
+        matches!(
+            e,
+            DaemonEvent::StateChanged {
+                state: AppState::Refining,
+                ..
+            }
+        )
+    })
+    .await;
+    let finished = next_matching_event(&mut events, |e| {
+        matches!(
+            e,
+            DaemonEvent::StateChanged {
+                state: AppState::Done | AppState::Error | AppState::NoSpeech,
+                ..
+            }
+        )
+    })
+    .await;
+    let DaemonEvent::StateChanged {
+        state: final_state,
+        detail,
+        ..
+    } = finished
+    else {
+        unreachable!("filtered above");
+    };
+    let temp_files = fs::read_dir(clip_dir.path()).unwrap().count();
+    runtime.shutdown().await;
+    backend.shutdown().await;
+
+    let run = AudioRefineRun {
+        final_state,
+        detail,
+        pasted: pasted.lock().unwrap().clone(),
+        copied_files: copied_files.lock().unwrap().clone(),
+        pasted_files: pasted_files.lock().unwrap().clone(),
+        temp_files,
+        history: HistoryStore::new(dir.path()).get_recent_transcripts(5),
+    };
+    run
+}
+
+#[tokio::test]
+async fn audio_refine_sends_recording_with_app_prompt_and_pastes_text() {
+    let (url, req_rx) = spawn_http_mock(
+        r#"{"choices":[{"finish_reason":"stop","message":{"content":"Hallo Welt."}}]}"#,
+    )
+    .await;
+    let run = run_audio_refine("audio-refine-ok", &url).await;
+
+    assert_eq!(run.final_state, AppState::Done);
+    assert_eq!(run.pasted, ["Hallo Welt."]);
+    assert!(run.copied_files.is_empty());
+    assert_eq!(run.temp_files, 0, "the recording is deleted after success");
+    assert_eq!(run.history.len(), 1);
+    assert_eq!(run.history[0].text, "Hallo Welt.");
+    assert_eq!(run.history[0].mode.as_deref(), Some("audio_clipboard"));
+    assert!(run.history[0].refined);
+
+    let request = req_rx.await.unwrap();
+    assert!(request.starts_with("POST /v1/chat/completions HTTP/1.1"));
+    assert!(
+        request.contains("E-Mail"),
+        "frontmost Mail selects the email prompt"
+    );
+    // "OggS" + version byte, base64-encoded.
+    assert!(request.contains(r#""format":"ogg""#) && request.contains("T2dnUw"));
+}
+
+#[tokio::test]
+async fn audio_refine_copies_recording_when_the_model_rejects_it() {
+    let (url, _req_rx) = spawn_http_mock(r#"{"error":{"message":"audio not supported"}}"#).await;
+    let run = run_audio_refine("audio-refine-err", &url).await;
+
+    assert_eq!(run.final_state, AppState::Error);
+    assert_eq!(
+        run.detail.as_deref(),
+        Some(pulsescribe_core::transcript_delivery::AUDIO_REFINE_FAILED)
+    );
+    assert_eq!(run.copied_files.len(), 1);
+    assert_eq!(run.temp_files, 1, "the recording stays available");
+    assert!(run.pasted.is_empty() && run.history.is_empty());
+    assert!(
+        run.pasted_files.is_empty(),
+        "the fallback file must never be pasted automatically"
+    );
+}

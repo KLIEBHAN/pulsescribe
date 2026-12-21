@@ -232,7 +232,7 @@ See [Configuration Reference](docs/CONFIGURATION.md) for all refine options.
 | Area | Limitation |
 |------|------------|
 | **Platforms** | Desktop installers target macOS (Apple Silicon) and Windows (x64); Linux desktop is not yet supported |
-| **LLM Refine** | Requires a cloud LLM provider (Groq, OpenAI, OpenRouter, or Gemini — no local LLM) |
+| **LLM Refine** | Requires an LLM provider (Groq, OpenAI, OpenRouter, Gemini, or your own OpenAI-compatible server) |
 | **Windows Local ASR** | Runs on CPU only (no CUDA/GPU acceleration compiled into Windows builds) |
 | **Unsigned Source Builds** | macOS: Re-authorize Accessibility after each local ad-hoc rebuild |
 

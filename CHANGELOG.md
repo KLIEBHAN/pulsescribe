@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **AI refinement for audio recordings (`PULSESCRIBE_AUDIO_REFINE`)** – In audio-to-clipboard mode,
+  the recording can go straight to an audio-capable model together with the refinement prompt for
+  the active app, without prior transcription. The resulting text is pasted and saved to the
+  history. If the request fails, the audio file is copied instead. Off by default (#291).
+- **Own server for refinement** – The new refinement provider `openai_compatible`
+  (`PULSESCRIBE_REFINE_BASE_URL`, `PULSESCRIBE_REFINE_API_KEY`) works with any OpenAI-compatible
+  chat API, for transcripts as well as recordings (#291).
+
+### Changed
+
+- **Incomplete refinements are discarded** – If a Groq, OpenRouter, or own-server model stops at its
+  output limit, is blocked by a content filter, or refuses, the original transcript is pasted
+  instead of the incomplete answer (#291).
+
 ## [2.6.3] - 2026-12-21
 
 ### Fixed

@@ -57,6 +57,8 @@ const PROVIDER_ENV_KEYS: &[&str] = &[
     "OPENROUTER_PROVIDER_ORDER",
     "OPENROUTER_ALLOW_FALLBACKS",
     "GEMINI_API_KEY",
+    "PULSESCRIBE_REFINE_BASE_URL",
+    "PULSESCRIBE_REFINE_API_KEY",
     "PULSESCRIBE_APP_CONTEXTS",
     "PULSESCRIBE_VOICE_COMMANDS",
     "PULSESCRIBE_DEEPGRAM_CLOSE_TIMEOUT",
@@ -270,6 +272,9 @@ pub struct DaemonConfig {
     pub sound_enabled: bool,
     pub auto_paste: bool,
     pub audio_auto_paste: bool,
+    /// In `AudioClipboard` mode, send the recording to the refine model and paste its text answer
+    /// instead of copying the WAV file.
+    pub audio_refine: bool,
     pub show_rtf: bool,
     pub input_device: Option<String>,
     pub hotkeys: HotkeyBinding,
@@ -296,6 +301,7 @@ impl Default for DaemonConfig {
             sound_enabled: true,
             auto_paste: true,
             audio_auto_paste: false,
+            audio_refine: false,
             show_rtf: false,
             input_device: None,
             hotkeys: HotkeyBinding::default(),
@@ -354,6 +360,7 @@ impl DaemonConfig {
         let sound_enabled = get_bool(env, "PULSESCRIBE_SOUND", true);
         let auto_paste = get_bool(env, "PULSESCRIBE_AUTO_PASTE", true);
         let audio_auto_paste = get_bool(env, "PULSESCRIBE_AUDIO_AUTO_PASTE", false);
+        let audio_refine = get_bool(env, "PULSESCRIBE_AUDIO_REFINE", false);
         let show_rtf = transcription_time_enabled_from_value(
             get_trimmed(env, "PULSESCRIBE_SHOW_RTF").as_deref(),
         );
@@ -389,6 +396,7 @@ impl DaemonConfig {
             sound_enabled,
             auto_paste,
             audio_auto_paste,
+            audio_refine,
             show_rtf,
             input_device,
             hotkeys,

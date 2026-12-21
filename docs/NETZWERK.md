@@ -64,7 +64,7 @@ github.com
 *.githubusercontent.com
 ```
 
-> **Hinweis:** Nach dem Herunterladen eines lokalen Modells benötigt Offline-Diktat (`PULSESCRIBE_MODE=local`, `PULSESCRIBE_REFINE=false`) keine Internetverbindung. Update-Prüfungen im Hintergrund bleiben offline still und blockieren kein Diktat.
+> **Hinweis:** Nach dem Herunterladen eines lokalen Modells benötigt Offline-Diktat (`PULSESCRIBE_MODE=local`, `PULSESCRIBE_REFINE=false`, `PULSESCRIBE_AUDIO_REFINE=false`) keine Internetverbindung. Update-Prüfungen im Hintergrund bleiben offline still und blockieren kein Diktat.
 
 ## Proxy-Konfiguration
 
@@ -96,6 +96,7 @@ Mit einem **Full**-Installer (oder Quellcode-Build mit `--features all-local`) u
 PULSESCRIBE_MODE=local
 PULSESCRIBE_LOCAL_MODEL=parakeet-ultra   # oder large-v3-turbo
 PULSESCRIBE_REFINE=false
+PULSESCRIBE_AUDIO_REFINE=false
 ```
 
 ### Modell-Cache-Speicherorte

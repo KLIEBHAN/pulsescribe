@@ -13,7 +13,7 @@ This document describes how PulseScribe handles your audio, transcripts, credent
 | **Permanent storage** | Audio is **never permanently stored** by PulseScribe |
 | **In-memory vs. temp files** | Deepgram streaming and local ASR keep captured audio in memory; cloud REST uploads (`openai`, `groq`, `deepgram` REST, `openai_compatible`) and CLI `--record` / transcoding write a short-lived temporary WAV (desktop/daemon dictations for `openai`, `groq`, and PulseScribe Pro: Ogg Opus, or WAV if encoding fails) with owner-only Unix permissions (`0600` file in desktop/daemon; `0700` temp directory in CLI) and delete it immediately after use |
 | **Transmission** | Sent directly to your configured provider (`deepgram`, `openai`, `groq`, or `openai_compatible`) |
-| **Offline mode** | With `PULSESCRIBE_MODE=local` and `PULSESCRIBE_REFINE=false`, both audio and transcripts stay strictly on your device |
+| **Offline mode** | With `PULSESCRIBE_MODE=local`, `PULSESCRIBE_REFINE=false`, and `PULSESCRIBE_AUDIO_REFINE=false`, both audio and transcripts stay strictly on your device |
 | **Retention** | Check your chosen cloud provider's API data retention policy |
 
 ### Transcripts
@@ -50,6 +50,7 @@ GROQ_API_KEY=...
 OPENROUTER_API_KEY=...
 GEMINI_API_KEY=...
 OPENAI_COMPATIBLE_API_KEY=...   # optional; OPENAI_API_KEY is never sent to own servers
+PULSESCRIBE_REFINE_API_KEY=...  # optional; server for `openai_compatible` refinement
 ```
 
 ### Unix File Permissions & Recommendations
@@ -107,8 +108,8 @@ See [NETWORK.md](NETWORK.md) for required endpoints, firewall rules, proxy behav
 | **Groq** | Transcription / Refine | Check Groq API data retention settings | [groq.com/privacy-policy](https://groq.com/privacy-policy) |
 | **OpenRouter** | Refine | Routes transcript to selected upstream LLM providers | [openrouter.ai/privacy](https://openrouter.ai/privacy) |
 | **Google Gemini** | Refine | Check Gemini API data usage terms | [ai.google.dev/gemini-api/terms](https://ai.google.dev/gemini-api/terms) |
-| **Own server** (`openai_compatible`) | Transcription | Stays on your own server; use HTTPS outside a trusted LAN | Self-hosted |
-| **Local** (`PULSESCRIBE_MODE=local`, `PULSESCRIBE_REFINE=false`) | Transcription | All processing stays on-device | No external transmission |
+| **Own server** (`openai_compatible`) | Transcription / Refine | Audio or transcript goes only to the URL you configured (a gateway may forward it to its upstream provider); use HTTPS outside a trusted LAN. With `PULSESCRIBE_AUDIO_REFINE=true`, audio-mode recordings go to `PULSESCRIBE_REFINE_BASE_URL` | Self-hosted |
+| **Local** (`PULSESCRIBE_MODE=local`, `PULSESCRIBE_REFINE=false`, `PULSESCRIBE_AUDIO_REFINE=false`) | Transcription | All processing stays on-device | No external transmission |
 
 ## Diagnostics Export
 
@@ -133,6 +134,7 @@ See [NETWORK.md](NETWORK.md) for required endpoints, firewall rules, proxy behav
    # In ~/.pulsescribe/.env
    PULSESCRIBE_MODE=local
    PULSESCRIBE_REFINE=false
+   PULSESCRIBE_AUDIO_REFINE=false
    ```
 2. **Disable auto-paste in sensitive workflows:** Turn off **Auto-Paste Transcript** in **Settings → General** (or set `PULSESCRIBE_AUTO_PASTE=false`) so text is only copied to the clipboard.
 3. **Manage local transcript history:** Delete sensitive entries or clear `~/.pulsescribe/history.jsonl` under **Settings → History → Clear All**.

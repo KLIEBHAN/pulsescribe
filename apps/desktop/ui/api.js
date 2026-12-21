@@ -36,6 +36,8 @@ function createPreviewStore() {
     refine: true,
     refine_provider: "openrouter",
     refine_model: "openai/gpt-4.1-nano",
+    refine_base_url: "",
+    audio_refine: false,
     context: "",
     voice_commands: true,
     streaming: true,
@@ -63,6 +65,7 @@ function createPreviewStore() {
       OPENROUTER_API_KEY: true,
       GEMINI_API_KEY: false,
       OPENAI_COMPATIBLE_API_KEY: false,
+      PULSESCRIBE_REFINE_API_KEY: false,
     },
     api_keys_masked: {
       DEEPGRAM_API_KEY: "dg_…7f2a",
