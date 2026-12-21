@@ -110,7 +110,7 @@ Removes filler words, fixes grammar and punctuation, and formats paragraphs (30 
 
 ### Refining Recordings Without Transcription
 
-With `PULSESCRIBE_RECORDING_MODE=audio_clipboard` (or its secondary hotkey) and `PULSESCRIBE_AUDIO_REFINE=true`, the model receives the recording together with the prompt for the active app. Its text is pasted and saved to the history like a transcript. No transcription provider is involved.
+With `PULSESCRIBE_RECORDING_MODE=audio_clipboard` (or its secondary hotkey) and `PULSESCRIBE_AUDIO_REFINE=true`, the model receives the recording together with the prompt for the active app. Its text is pasted and saved to the history like a transcript. A transcription provider is only used as a fallback.
 
 ```bash
 PULSESCRIBE_RECORDING_MODE=audio_clipboard
@@ -122,7 +122,8 @@ PULSESCRIBE_REFINE_MODEL=gpt-6.3-astra
 
 - Requires `openai_compatible` and a model that accepts audio input. The recording is sent as Ogg Opus in an `input_audio` part of `/chat/completions`.
 - The request timeout is 30 s plus half the recording length, at most 5 minutes.
-- If the request fails, the WAV file is copied to the clipboard as usual but not pasted automatically.
+- If the server cannot be reached within 3 s or the request fails, the provider set in `PULSESCRIBE_MODE` transcribes the recording and its text is pasted without refinement. With a cloud provider, the recording is then sent there. The overlay and menu bar name the reason.
+- If that provider is not set up either (for example a missing key or a local model that is not downloaded), the WAV file is copied to the clipboard but not pasted automatically.
 - With `PULSESCRIBE_AUDIO_REFINE=false`, the audio mode only copies the file and contacts no server.
 
 ### Refine Models by Provider

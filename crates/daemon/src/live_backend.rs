@@ -21,6 +21,7 @@ use pulsescribe_audio::{
 };
 use pulsescribe_core::daemon_status_feedback::{PRO_LICENSE_INVALID, PRO_QUOTA_EXHAUSTED};
 use pulsescribe_core::env::parse_bool;
+use pulsescribe_core::transcript_delivery::RefineFailure;
 use pulsescribe_core::{
     apply_vocabulary_corrections, DaemonErrorCode, DaemonStatusError, PromptsStore, VocabularyStore,
 };
@@ -34,14 +35,15 @@ use pulsescribe_platform::{
     is_permission_related_message, AppDetector, MicrophonePermissionStatus, PermissionsChecker,
 };
 use pulsescribe_providers::{
-    build_http_client, detect_context_with, format_vocabulary_prompt, parse_app_contexts_json,
-    resolve_refine_prompt, CloudProvider, DeepgramRestProvider, DeepgramStreamClient,
-    DeepgramStreamConfig, DeepgramStreamEvent, DeepgramStreamTimeouts,
-    DeepgramWarmConnectionManager, GroqProvider, LlmRefineProvider, OpenAiCompatibleProvider,
-    OpenAiProvider, OpenRouterRouting, ProviderError, RefineProviderKind, TranscriptionRequest,
-    DEEPGRAM_API_BASE_URL, DEEPGRAM_WS_URL, DEFAULT_DEEPGRAM_MODEL, DEFAULT_GROQ_MODEL,
-    DEFAULT_OPENAI_COMPATIBLE_MODEL, DEFAULT_OPENAI_MODEL, DEFAULT_REFINE_PROVIDER,
-    DEFAULT_REFINE_TIMEOUT, GROQ_API_BASE_URL, OPENAI_API_BASE_URL, REFINE_BASE_URL_ENV_VAR,
+    build_http_client, build_http_client_with_connect_timeout, detect_context_with,
+    format_vocabulary_prompt, parse_app_contexts_json, resolve_refine_prompt, CloudProvider,
+    DeepgramRestProvider, DeepgramStreamClient, DeepgramStreamConfig, DeepgramStreamEvent,
+    DeepgramStreamTimeouts, DeepgramWarmConnectionManager, GroqProvider, LlmRefineProvider,
+    OpenAiCompatibleProvider, OpenAiProvider, OpenRouterRouting, ProviderError, RefineProviderKind,
+    TranscriptionRequest, DEEPGRAM_API_BASE_URL, DEEPGRAM_WS_URL, DEFAULT_DEEPGRAM_MODEL,
+    DEFAULT_GROQ_MODEL, DEFAULT_OPENAI_COMPATIBLE_MODEL, DEFAULT_OPENAI_MODEL,
+    DEFAULT_REFINE_PROVIDER, DEFAULT_REFINE_TIMEOUT, GROQ_API_BASE_URL, OPENAI_API_BASE_URL,
+    REFINE_BASE_URL_ENV_VAR,
 };
 use reqwest::Client;
 use serde::Serialize;
@@ -81,6 +83,9 @@ pub const MAX_AUDIO_CLIPBOARD_SAMPLES: usize = (TARGET_SAMPLE_RATE as usize) * 6
 const MAX_AUDIO_REFINE_TIMEOUT: Duration = Duration::from_secs(300);
 /// Extra time before the stall watchdog fires, so a request timeout still copies the recording.
 const AUDIO_REFINE_WATCHDOG_MARGIN: Duration = Duration::from_secs(30);
+/// Connect limit for the user's own refine server, which is often a LAN host that is out of reach
+/// on the road. Short, because the fallback only starts afterwards.
+const REFINE_SERVER_CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 
 const STREAM_AUDIO_CHANNEL_CAPACITY: usize = 64;
 const STREAM_EVENT_CHANNEL_CAPACITY: usize = 32;
@@ -644,6 +649,7 @@ struct SessionRegistry {
 
 struct LiveBackendState {
     http_client: Client,
+    refine_server_client: Client,
     permissions: Arc<dyn PermissionsChecker>,
     audio_factory: Arc<dyn AudioSourceFactory>,
     local_transcriber: Option<Arc<dyn LocalTranscriber>>,
@@ -743,10 +749,13 @@ impl LiveDictationBackend {
     ) -> Result<Self, ProviderError> {
         let dir = config_dir.into();
         let http_client = build_http_client()?;
+        let refine_server_client =
+            build_http_client_with_connect_timeout(REFINE_SERVER_CONNECT_TIMEOUT)?;
         let (shutdown_tx, _) = watch::channel(false);
         Ok(Self {
             inner: Arc::new(LiveBackendState {
                 http_client,
+                refine_server_client,
                 permissions,
                 audio_factory,
                 local_transcriber,
@@ -1992,43 +2001,26 @@ async fn run_session(
                 }
                 let mut fallback = interrupted.then_some(AudioFallback::Interrupted);
                 if config.audio_refine && !interrupted {
-                    let timeout = audio_refine_timeout(duration);
-                    emit_if_active(
-                        &event_tx,
-                        &cancelled_rx,
+                    let text = recording_to_text(
+                        &state,
                         run_id,
-                        PipelineEvent::RefiningStarted {
-                            watchdog_timeout: Some(timeout + AUDIO_REFINE_WATCHDOG_MARGIN),
-                        },
-                    );
-                    // Bound encoding and request together: the watchdog discards the recording, so
-                    // it must never fire before this falls back to copying the file.
-                    let refine = tokio::time::timeout(
-                        timeout,
-                        refine_audio(&state, &config, &path, timeout, app_detector),
-                    );
-                    let refined = tokio::select! {
-                        biased;
-                        _ = wait_cancelled(&mut cancelled_rx) => None,
-                        res = refine => Some(res.unwrap_or_else(|_| {
-                            Err(std::io::Error::from(std::io::ErrorKind::TimedOut).into())
-                        })),
-                    };
-                    match refined {
-                        Some(Err(err)) => {
-                            tracing::warn!(
-                                reason = %safe_provider_error_summary(&err),
-                                "audio refinement failed; copying the recording instead"
-                            );
-                            fallback = Some(AudioFallback::RefineFailed);
-                        }
+                        &config,
+                        &path,
+                        duration,
+                        app_detector,
+                        &mut cancelled_rx,
+                        &event_tx,
+                    )
+                    .await;
+                    match text {
+                        Err(failure) => fallback = Some(AudioFallback::RefineFailed(failure)),
                         // Cancelled, or the text replaces the recording.
-                        done => {
+                        Ok(done) => {
                             let _ = tokio::task::spawn_blocking(move || {
                                 remove_clipboard_audio_file(&path);
                             })
                             .await;
-                            if let Some(Ok(text)) = done {
+                            if let Some(text) = done {
                                 let duration_secs = Some(stopped_at.elapsed().as_secs_f64());
                                 let _ = event_tx.send((
                                     run_id,
@@ -3741,6 +3733,175 @@ fn audio_refine_timeout(duration: Duration) -> Duration {
     (DEFAULT_REFINE_TIMEOUT + duration / 2).min(MAX_AUDIO_REFINE_TIMEOUT)
 }
 
+/// Turn the recording at `path` into text: with the refine model or, if that fails, with the
+/// configured transcription provider.
+///
+/// Returns `Ok(None)` when cancelled, and an error when both fail and the file should be kept.
+#[allow(clippy::too_many_arguments)]
+async fn recording_to_text(
+    state: &Arc<LiveBackendState>,
+    run_id: u64,
+    config: &DaemonConfig,
+    path: &Path,
+    duration: Duration,
+    app_detector: Arc<dyn AppDetector>,
+    cancelled_rx: &mut watch::Receiver<bool>,
+    event_tx: &mpsc::UnboundedSender<(u64, PipelineEvent)>,
+) -> Result<Option<String>, RefineFailure> {
+    let timeout = audio_refine_timeout(duration);
+    // The watchdog discards the recording, so it must never fire before the steps below end.
+    let watchdog_timeout = timeout + AUDIO_REFINE_WATCHDOG_MARGIN;
+    emit_if_active(
+        event_tx,
+        cancelled_rx,
+        run_id,
+        PipelineEvent::RefiningStarted {
+            watchdog_timeout: Some(watchdog_timeout),
+        },
+    );
+    let started = Instant::now();
+    // Bound encoding and request together.
+    let refine = tokio::time::timeout(
+        timeout,
+        refine_audio(state, config, path, timeout, app_detector),
+    );
+    let refined = tokio::select! {
+        biased;
+        _ = wait_cancelled(cancelled_rx) => return Ok(None),
+        res = refine => res.unwrap_or_else(|_| {
+            Err(std::io::Error::from(std::io::ErrorKind::TimedOut).into())
+        }),
+    };
+    let err = match refined {
+        Ok(text) => {
+            tracing::info!(
+                audio_secs = duration.as_secs_f64(),
+                elapsed_secs = started.elapsed().as_secs_f64(),
+                chars = text.chars().count(),
+                "audio refinement finished"
+            );
+            return Ok(Some(text));
+        }
+        Err(err) => err,
+    };
+
+    let failure = classify_refine_failure(&err);
+    tracing::warn!(
+        reason = %safe_provider_error_summary(&err),
+        failure = failure.reason(),
+        audio_secs = duration.as_secs_f64(),
+        elapsed_secs = started.elapsed().as_secs_f64(),
+        "audio refinement failed; transcribing the recording instead"
+    );
+    emit_if_active(
+        event_tx,
+        cancelled_rx,
+        run_id,
+        PipelineEvent::RefineFallbackStarted {
+            failure,
+            watchdog_timeout,
+        },
+    );
+    let started = Instant::now();
+    let transcribed = transcribe_unrefined(state, config, path, timeout, cancelled_rx).await;
+    if is_cancelled(cancelled_rx) {
+        return Ok(None);
+    }
+    match transcribed {
+        Ok(text) => {
+            tracing::info!(
+                provider = config.mode.as_str(),
+                elapsed_secs = started.elapsed().as_secs_f64(),
+                chars = text.chars().count(),
+                "recording transcribed without the refine model"
+            );
+            Ok(Some(text))
+        }
+        Err(reason) => {
+            tracing::warn!(%reason, "fallback transcription failed; copying the recording instead");
+            Err(failure)
+        }
+    }
+}
+
+/// Transcribe the recording at `path` with the configured provider, without text refinement.
+///
+/// Never downloads a missing local model: that could take minutes, and the network may be down.
+async fn transcribe_unrefined(
+    state: &Arc<LiveBackendState>,
+    config: &DaemonConfig,
+    path: &Path,
+    timeout: Duration,
+    cancelled_rx: &mut watch::Receiver<bool>,
+) -> Result<String, String> {
+    if config.mode == DaemonMode::Local {
+        if let Some(local) = state.local_transcriber.clone() {
+            let model = config.model.clone();
+            let missing =
+                tokio::task::spawn_blocking(move || local.missing_download_spec(model.as_deref()))
+                    .await
+                    .map_err(|err| err.to_string())?
+                    .map_err(|err| err.to_string())?;
+            if let Some(spec) = missing {
+                return Err(format!("local model {} is not downloaded", spec.id));
+            }
+        }
+    }
+
+    let config = DaemonConfig {
+        refine: false,
+        ..config.clone()
+    };
+    let backend = LiveDictationBackend {
+        inner: Arc::clone(state),
+    };
+    let (stop_tx, stop_rx) = watch::channel(false);
+    let transcribe = backend.transcribe_audio_file(path, &config, stop_rx, |_| {});
+    tokio::pin!(transcribe);
+    let result = tokio::select! {
+        biased;
+        _ = wait_cancelled(cancelled_rx) => None,
+        _ = tokio::time::sleep(timeout) => None,
+        res = &mut transcribe => Some(res),
+    };
+    let Some(result) = result else {
+        // Let the worker release the file before the caller deletes or copies it.
+        stop_tx.send_replace(true);
+        let _ = transcribe.await;
+        return Err("timed out or cancelled".to_owned());
+    };
+    match result {
+        Ok(done) if done.text.trim().is_empty() => Err("no speech recognized".to_owned()),
+        Ok(done) => Ok(done.text),
+        Err(err) => Err(err.to_string()),
+    }
+}
+
+fn classify_refine_failure(err: &ProviderError) -> RefineFailure {
+    match err {
+        ProviderError::MissingConfig(_) | ProviderError::InvalidInput(_) => {
+            RefineFailure::NotConfigured
+        }
+        ProviderError::ApiStatus { status, .. } => match status {
+            401 | 403 => RefineFailure::KeyRejected,
+            402 | 429 => RefineFailure::LimitReached,
+            408 | 504 => RefineFailure::TimedOut,
+            400 | 404 | 413 | 415 | 422 => RefineFailure::RecordingRejected,
+            _ => RefineFailure::Unexpected,
+        },
+        // A connect timeout counts as unreachable, so check it before `is_timeout`.
+        ProviderError::Http(err) if err.is_connect() => RefineFailure::Unreachable,
+        ProviderError::Http(err) if err.is_timeout() => RefineFailure::TimedOut,
+        ProviderError::Io(err) if err.kind() == std::io::ErrorKind::TimedOut => {
+            RefineFailure::TimedOut
+        }
+        ProviderError::InvalidResponse { .. } => RefineFailure::NoAnswer,
+        ProviderError::Http(_) | ProviderError::Io(_) | ProviderError::WebSocket { .. } => {
+            RefineFailure::Unexpected
+        }
+    }
+}
+
 /// Send the recording at `path` with the resolved refine prompt to the refine model.
 ///
 /// Returns the finished text, or an empty string when the model heard no speech.
@@ -3791,17 +3952,14 @@ fn build_refine_provider(
         .provider_env
         .get(kind.api_key_env_var())
         .unwrap_or_default();
-    let base_url = if kind == RefineProviderKind::OpenAiCompatible {
-        config
-            .provider_env
-            .get(REFINE_BASE_URL_ENV_VAR)
-            .unwrap_or_default()
+    let (client, base_url) = if kind == RefineProviderKind::OpenAiCompatible {
+        let base_url = config.provider_env.get(REFINE_BASE_URL_ENV_VAR);
+        (&state.refine_server_client, base_url.unwrap_or_default())
     } else {
-        state.endpoints.refine_url(kind)
+        (&state.http_client, state.endpoints.refine_url(kind))
     };
 
-    let mut provider =
-        LlmRefineProvider::with_base_url(state.http_client.clone(), kind, base_url, api_key)?;
+    let mut provider = LlmRefineProvider::with_base_url(client.clone(), kind, base_url, api_key)?;
 
     if let Some(model) = config.refine_model.as_deref() {
         provider = provider.with_default_model(model)?;
@@ -4434,6 +4592,38 @@ mod tests {
             *self.seen_samples.lock().unwrap() = request.samples_16k.len();
             Ok(self.response.clone())
         }
+    }
+
+    #[test]
+    fn refine_failures_name_the_server_key_limit_or_model() {
+        let status = |status| {
+            classify_refine_failure(&ProviderError::ApiStatus {
+                provider: "test",
+                status,
+                body: String::new(),
+            })
+        };
+        assert_eq!(status(400), RefineFailure::RecordingRejected);
+        assert_eq!(status(401), RefineFailure::KeyRejected);
+        assert_eq!(status(429), RefineFailure::LimitReached);
+        assert_eq!(status(500), RefineFailure::Unexpected);
+        assert_eq!(status(504), RefineFailure::TimedOut);
+        assert_eq!(
+            classify_refine_failure(&ProviderError::MissingConfig(String::new())),
+            RefineFailure::NotConfigured
+        );
+    }
+
+    #[tokio::test]
+    async fn connecting_to_a_silent_host_counts_as_unreachable() {
+        // TEST-NET-1 (RFC 5737) is never routed, so this ends in a connect timeout or an
+        // immediate "no route" error.
+        let client = build_http_client_with_connect_timeout(Duration::from_millis(200)).unwrap();
+        let err = client.get("http://192.0.2.1:9/").send().await.unwrap_err();
+        assert_eq!(
+            classify_refine_failure(&ProviderError::Http(err)),
+            RefineFailure::Unreachable
+        );
     }
 
     #[tokio::test]

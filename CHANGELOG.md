@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **Text even when the AI model fails** – If the server for audio refinement does not respond within
+  3 seconds or the request fails, the configured transcription provider transcribes the recording
+  and its text is pasted. With a cloud provider, the recording is then sent there. The audio file is
+  only copied when that fails too.
+- **Failures name their reason** – The overlay and menu bar now say why audio refinement failed, for
+  example "server unreachable" or "API key rejected".
+- **Refinement results in the log** – Outcome, recording length, and duration are logged, never the
+  dictated text.
+
 ## [2.7.0] - 2026-12-21
 
 ### Added

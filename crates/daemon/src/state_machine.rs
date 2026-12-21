@@ -10,7 +10,7 @@ use std::time::Duration;
 use pulsescribe_core::daemon_status_feedback::build_daemon_status_label;
 use pulsescribe_core::overlay_feedback::SAVING_AUDIO;
 use pulsescribe_core::transcript_delivery::{
-    done_status, AUDIO_INTERRUPTED, AUDIO_REFINE_FAILED, TEST_COMPLETE,
+    done_status, RefineFailure, AUDIO_INTERRUPTED, TEST_COMPLETE,
 };
 use pulsescribe_core::{
     AppState, DaemonErrorCode, DaemonStatusError, DeliveryOutcome, HoldHotkeyState,
@@ -40,6 +40,8 @@ pub struct ActiveRun {
     pub started_by_hold: bool,
     pub started_by_secondary: bool,
     pub watchdog_token: u64,
+    /// Set when the configured provider transcribes a recording the refine model could not process.
+    pub refine_failure: Option<RefineFailure>,
 }
 
 impl ActiveRun {
@@ -62,15 +64,15 @@ impl ActiveRun {
 pub enum AudioFallback {
     /// Capture ended without a user stop (device lost, length cap).
     Interrupted,
-    /// The refine model could not process the recording.
-    RefineFailed,
+    /// Neither the refine model nor the transcription provider returned text.
+    RefineFailed(RefineFailure),
 }
 
 impl AudioFallback {
-    pub const fn feedback(self) -> &'static str {
+    pub fn feedback(self) -> String {
         match self {
-            Self::Interrupted => AUDIO_INTERRUPTED,
-            Self::RefineFailed => AUDIO_REFINE_FAILED,
+            Self::Interrupted => AUDIO_INTERRUPTED.to_owned(),
+            Self::RefineFailed(failure) => failure.audio_copied_status(),
         }
     }
 }
@@ -535,7 +537,7 @@ impl DaemonStateMachine {
         run_id: u64,
         watchdog_timeout: Option<Duration>,
     ) -> Vec<DaemonAction> {
-        let Some(run) = self.active_run.as_mut() else {
+        let Some(run) = self.active_run.as_ref() else {
             return Vec::new();
         };
         if run.run_id != run_id || self.state != AppState::Transcribing || run.delivering {
@@ -543,17 +545,46 @@ impl DaemonStateMachine {
         }
         let mut actions = Vec::new();
         if let Some(timeout) = watchdog_timeout {
-            let token = self.next_watchdog_token;
-            self.next_watchdog_token = self.next_watchdog_token.wrapping_add(1).max(1);
-            run.watchdog_token = token;
-            actions.push(DaemonAction::ScheduleWatchdog {
-                run_id,
-                token,
-                timeout: timeout.max(self.timings.transcribing_timeout),
-            });
+            self.replace_watchdog(timeout, &mut actions);
         }
         self.transition_to(AppState::Refining, None, None, &mut actions);
         actions
+    }
+
+    /// Transition `Refining` -> `Transcribing` when the configured provider transcribes a
+    /// recording because the refine model failed with `failure`.
+    pub fn on_refine_fallback_started(
+        &mut self,
+        run_id: u64,
+        failure: RefineFailure,
+        watchdog_timeout: Duration,
+    ) -> Vec<DaemonAction> {
+        let Some(run) = self.active_run.as_mut() else {
+            return Vec::new();
+        };
+        if run.run_id != run_id || self.state != AppState::Refining || run.delivering {
+            return Vec::new();
+        }
+        run.refine_failure = Some(failure);
+        let mut actions = Vec::new();
+        self.replace_watchdog(watchdog_timeout, &mut actions);
+        self.transition_to(AppState::Transcribing, None, None, &mut actions);
+        actions
+    }
+
+    /// Restart the active run's stall watchdog with at least the configured timeout.
+    fn replace_watchdog(&mut self, timeout: Duration, actions: &mut Vec<DaemonAction>) {
+        let Some(run) = self.active_run.as_mut() else {
+            return;
+        };
+        let token = self.next_watchdog_token;
+        self.next_watchdog_token = self.next_watchdog_token.wrapping_add(1).max(1);
+        run.watchdog_token = token;
+        actions.push(DaemonAction::ScheduleWatchdog {
+            run_id: run.run_id,
+            token,
+            timeout: timeout.max(self.timings.transcribing_timeout),
+        });
     }
 
     /// Handle a finished transcription (and optional refinement) result for `run_id`.
@@ -764,6 +795,7 @@ impl DaemonStateMachine {
         if run.run_id != run_id || !run.delivering {
             return Vec::new();
         }
+        let refine_failure = run.refine_failure;
         self.active_run = None;
         self.hold_state.reset();
 
@@ -779,13 +811,22 @@ impl DaemonStateMachine {
         ));
 
         if outcome.ok {
-            let display_secs = show_rtf.then_some(duration_secs).flatten();
-            let status_text = done_status(&outcome.feedback, target_app.as_deref(), display_secs);
+            let (status_text, delay) = match refine_failure {
+                // Stays as long as an error so the reason can be read.
+                Some(failure) => (failure.transcribed_status(), self.timings.error_reset_delay),
+                None => {
+                    let secs = show_rtf.then_some(duration_secs).flatten();
+                    (
+                        done_status(&outcome.feedback, target_app.as_deref(), secs),
+                        self.timings.done_display_hold,
+                    )
+                }
+            };
             actions.push(DaemonAction::PlaySound(SoundName::Done));
             let gen = self.transition_to(AppState::Done, Some(status_text), None, &mut actions);
             actions.push(DaemonAction::ScheduleIdleReset {
                 generation: gen,
-                delay: self.timings.done_display_hold,
+                delay,
             });
         } else {
             // Preserve the exact failure feedback string (without RTF duration suffix) so
@@ -933,6 +974,7 @@ impl DaemonStateMachine {
             started_by_hold,
             started_by_secondary,
             watchdog_token: 0,
+            refine_failure: None,
         });
 
         let mut actions = Vec::new();
@@ -1139,6 +1181,40 @@ mod tests {
         assert_eq!(sm.state(), AppState::Refining);
         let _ = sm.on_watchdog_timeout(run_id, token);
         assert_eq!(sm.state(), AppState::Error);
+    }
+
+    #[test]
+    fn refine_fallback_restarts_the_watchdog_and_reports_the_reason_when_done() {
+        let mut sm = DaemonStateMachine::new(DaemonTimings::default());
+        sm.set_recording_mode(RecordingMode::AudioClipboard);
+        let _ = sm.on_hotkey(HotkeyEvent::Toggle, None);
+        let run_id = sm.active_run().unwrap().run_id;
+        let _ = sm.on_capture_started(run_id);
+        let _ = sm.on_hotkey(HotkeyEvent::Toggle, None);
+        let _ = sm.on_refining_started(run_id, Some(Duration::from_secs(200)));
+        let refine_token = sm.active_run().unwrap().watchdog_token;
+
+        let _ = sm.on_refine_fallback_started(
+            run_id,
+            RefineFailure::Unreachable,
+            Duration::from_secs(200),
+        );
+        assert_eq!(sm.state(), AppState::Transcribing);
+        assert!(sm.on_watchdog_timeout(run_id, refine_token).is_empty());
+
+        let _ = sm.on_transcript_ready(run_id, "Hallo".to_owned(), None);
+        let outcome = DeliveryOutcome {
+            ok: true,
+            feedback: "Transcript pasted".to_owned(),
+        };
+        let actions =
+            sm.on_delivery_finished(run_id, "Hallo".to_owned(), outcome, None, Some(1.0), true);
+        assert_eq!(sm.state(), AppState::Done);
+        assert!(actions.iter().any(|a| matches!(
+            a,
+            DaemonAction::PublishEvent(DaemonEvent::StateChanged { detail: Some(d), .. })
+                if *d == RefineFailure::Unreachable.transcribed_status()
+        )));
     }
 
     #[test]

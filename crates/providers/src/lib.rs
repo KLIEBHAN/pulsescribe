@@ -165,8 +165,15 @@ pub fn normalize_auto_language(language: Option<&str>) -> Option<String> {
 
 /// Build the shared pooled HTTP client used across cloud providers.
 pub fn build_http_client() -> Result<Client, ProviderError> {
+    build_http_client_with_connect_timeout(DEFAULT_CONNECT_TIMEOUT)
+}
+
+/// Like [`build_http_client`], but gives up connecting after `connect_timeout`.
+pub fn build_http_client_with_connect_timeout(
+    connect_timeout: Duration,
+) -> Result<Client, ProviderError> {
     Ok(Client::builder()
-        .connect_timeout(DEFAULT_CONNECT_TIMEOUT)
+        .connect_timeout(connect_timeout)
         .timeout(DEFAULT_REQUEST_TIMEOUT)
         .user_agent(concat!("pulsescribe/", env!("CARGO_PKG_VERSION")))
         .build()?)

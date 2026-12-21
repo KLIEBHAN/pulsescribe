@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use pulsescribe_core::transcript_delivery::{
-    audio_paste_failed_message, AUDIO_COPIED, AUDIO_COPY_FAILED, AUDIO_PASTED,
+    audio_paste_failed_message, RefineFailure, AUDIO_COPIED, AUDIO_COPY_FAILED, AUDIO_PASTED,
 };
 use pulsescribe_core::{
     AppState, DaemonStatusError, DeliveryOutcome, FilePasteResult, HistoryStore, PreferencesStore,
@@ -56,6 +56,11 @@ pub enum PipelineEvent {
     /// `watchdog_timeout` extends the stall watchdog for requests that may take longer.
     RefiningStarted {
         watchdog_timeout: Option<Duration>,
+    },
+    /// The refine model failed; the configured provider now transcribes the recording.
+    RefineFallbackStarted {
+        failure: RefineFailure,
+        watchdog_timeout: Duration,
     },
     TranscriptReady {
         text: String,
@@ -838,6 +843,12 @@ impl DaemonActor {
             PipelineEvent::RefiningStarted { watchdog_timeout } => self
                 .state_machine
                 .on_refining_started(run_id, watchdog_timeout),
+            PipelineEvent::RefineFallbackStarted {
+                failure,
+                watchdog_timeout,
+            } => self
+                .state_machine
+                .on_refine_fallback_started(run_id, failure, watchdog_timeout),
             PipelineEvent::TranscriptReady {
                 text,
                 duration_secs,
@@ -1080,9 +1091,10 @@ impl DaemonActor {
                                 Ok(token) => (
                                     DeliveryOutcome {
                                         ok: fallback.is_none(),
-                                        feedback: fallback
-                                            .map_or(AUDIO_COPIED, AudioFallback::feedback)
-                                            .to_owned(),
+                                        feedback: fallback.map_or_else(
+                                            || AUDIO_COPIED.to_owned(),
+                                            AudioFallback::feedback,
+                                        ),
                                     },
                                     true,
                                     token,
@@ -1119,12 +1131,13 @@ impl DaemonActor {
                 }
                 DaemonAction::SaveHistory { text, target_app } => {
                     if let Some(tx) = &self.history_tx {
-                        // Text from an audio-clipboard run comes straight from the refine model.
-                        let audio_mode = self
-                            .state_machine
-                            .active_run()
+                        // Text from an audio-clipboard run comes straight from the refine model,
+                        // unless that failed and the configured provider transcribed instead.
+                        let run = self.state_machine.active_run();
+                        let refine_failed = run.is_some_and(|run| run.refine_failure.is_some());
+                        let audio_mode = run
                             .map(|run| run.recording_mode)
-                            .filter(|mode| mode.is_audio_clipboard());
+                            .filter(|mode| mode.is_audio_clipboard() && !refine_failed);
                         let _ = tx.send(PendingHistoryEntry {
                             text,
                             mode: Some(
@@ -1133,7 +1146,7 @@ impl DaemonActor {
                                     .to_owned(),
                             ),
                             language: self.config.language.clone(),
-                            refined: self.config.refine || audio_mode.is_some(),
+                            refined: !refine_failed && (self.config.refine || audio_mode.is_some()),
                             target_app,
                         });
                     }

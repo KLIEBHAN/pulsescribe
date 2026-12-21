@@ -7,7 +7,7 @@ use crate::overlay_feedback::SAVING_AUDIO;
 use crate::overlay_text::normalized_text_prefix;
 use crate::state::{AppState, DaemonErrorCode, DaemonStatusError};
 use crate::transcript_delivery::{
-    delivery_hint, AUDIO_COPIED, AUDIO_PASTED, COPIED, TEST_COMPLETE,
+    delivery_hint, RefineFailure, AUDIO_COPIED, AUDIO_PASTED, COPIED, TEST_COMPLETE,
 };
 
 /// Borrowed detail payload passed to daemon status helpers (plain text or structured error).
@@ -465,6 +465,8 @@ pub fn build_daemon_status_label<'a>(
                 COPIED
             } else if raw.starts_with(TEST_COMPLETE) {
                 TEST_COMPLETE
+            } else if RefineFailure::from_transcribed_status(raw).is_some() {
+                raw
             } else {
                 default_daemon_status_label(AppState::Done)
             };
@@ -569,6 +571,8 @@ pub fn build_daemon_status_hint<'a>(
             let lower = normalize_daemon_status_text(Some(detail_input.raw_text())).to_lowercase();
             build_no_speech_hint(&lower)
         }
+        AppState::Done => RefineFailure::from_transcribed_status(detail_input.raw_text())
+            .map_or(default_daemon_hint(AppState::Done), RefineFailure::hint),
         AppState::Error => build_error_hint(detail_input),
         other => default_daemon_hint(other),
     };
@@ -647,7 +651,6 @@ mod tests {
         use crate::transcript_delivery::{
             AUDIO_COPY_FAILED, AUDIO_COPY_FAILED_HINT, AUDIO_INTERRUPTED, AUDIO_INTERRUPTED_HINT,
             AUDIO_PASTE_FAILED_HINT, AUDIO_PASTE_FAILED_MACOS, AUDIO_PASTE_FAILED_OTHER,
-            AUDIO_REFINE_FAILED, AUDIO_REFINE_FAILED_HINT,
         };
 
         for (detail, expected_hint) in [
@@ -655,7 +658,6 @@ mod tests {
             (AUDIO_PASTE_FAILED_OTHER, AUDIO_PASTE_FAILED_HINT),
             (AUDIO_COPY_FAILED, AUDIO_COPY_FAILED_HINT),
             (AUDIO_INTERRUPTED, AUDIO_INTERRUPTED_HINT),
-            (AUDIO_REFINE_FAILED, AUDIO_REFINE_FAILED_HINT),
         ] {
             assert_eq!(
                 build_daemon_status_label(AppState::Error, detail, false, 80),
@@ -667,6 +669,30 @@ mod tests {
             );
             assert_eq!(
                 infer_daemon_status_error(detail).map(|e| e.code),
+                Some(DaemonErrorCode::Unknown)
+            );
+        }
+    }
+
+    #[test]
+    fn refine_failures_keep_their_reason_and_hint_untruncated() {
+        for failure in RefineFailure::ALL {
+            let copied = failure.audio_copied_status();
+            let transcribed = failure.transcribed_status();
+            // Tray limits: 64 characters for labels, 76 for hints.
+            for (state, detail) in [(AppState::Error, &copied), (AppState::Done, &transcribed)] {
+                assert_eq!(
+                    build_daemon_status_label(state, detail.as_str(), false, 64),
+                    *detail
+                );
+                assert_eq!(
+                    build_daemon_status_hint(state, detail.as_str(), 76),
+                    failure.hint()
+                );
+            }
+            // "API key rejected" must not turn into the generic "Missing API key" error.
+            assert_eq!(
+                infer_daemon_status_error(copied.as_str()).map(|e| e.code),
                 Some(DaemonErrorCode::Unknown)
             );
         }

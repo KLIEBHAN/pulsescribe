@@ -186,7 +186,7 @@ const STRINGS = {
     "general.refineBaseUrlTitle": "Refinement Server URL",
     "general.refineBaseUrlDesc": "Base URL of an OpenAI-compatible chat API, including /v1. This provider needs a model name; the API key is optional.",
     "general.audioRefineTitle": "Send Audio Straight to the AI Model",
-    "general.audioRefineDesc": "In audio mode, the model receives the recording and your prompt without prior transcription, and its text is pasted. If it fails, the audio file is copied as usual.",
+    "general.audioRefineDesc": "In audio mode, the model receives the recording and your prompt without prior transcription, and its text is pasted. If it fails, your transcription provider takes over; if that fails too, the audio file is copied.",
     "general.audioRefineProviderHint": "Choose “{provider}” as the refinement provider and a model that accepts audio.",
     "general.voiceCommandsTitle": "Spoken Voice Commands",
     "general.voiceCommandsDesc": "Interpret spoken punctuation and paragraph commands.",
@@ -587,7 +587,7 @@ const STRINGS = {
     "general.refineBaseUrlTitle": "Server-URL für Nachbearbeitung",
     "general.refineBaseUrlDesc": "Basis-URL einer OpenAI-kompatiblen Chat-API inklusive /v1. Bei diesem Anbieter ist der Modellname Pflicht, der API-Schlüssel optional.",
     "general.audioRefineTitle": "Audio direkt an das KI-Modell senden",
-    "general.audioRefineDesc": "Im Audio-Modus erhält das Modell die Aufnahme und deinen Prompt ohne vorherige Transkription, eingefügt wird sein Text. Bei Fehlern wird wie gewohnt die Audiodatei kopiert.",
+    "general.audioRefineDesc": "Im Audio-Modus erhält das Modell die Aufnahme und deinen Prompt ohne vorherige Transkription, eingefügt wird sein Text. Bei Fehlern springt dein Transkriptionsanbieter ein. Gelingt auch das nicht, wird die Audiodatei kopiert.",
     "general.audioRefineProviderHint": "Wähle „{provider}“ als Anbieter für die Nachbearbeitung und ein Modell, das Audio annimmt.",
     "general.voiceCommandsTitle": "Gesprochene Sprachbefehle",
     "general.voiceCommandsDesc": "Interpretiert gesprochene Satzzeichen und Absatzbefehle.",
@@ -953,19 +953,63 @@ const DE_DELIVERY_OUTCOMES = {
   copyFailed: "Copy failed — use Copy Last Transcript",
   audioCopyFailed: "Could not copy audio file",
   audioInterrupted: "Recording interrupted — audio copied",
-  audioRefineFailed: "Refinement failed — audio copied",
   pasteFailedHintDe: "Manuell einfügen oder „Letztes Transkript kopieren“ wählen.",
   audioPasteFailedHintDe: "Manuell einfügen; die Audiodatei bleibt in der Zwischenablage.",
   copyFailedHintDe: "Im Menü „Letztes Transkript kopieren“ wählen, um es erneut zu versuchen.",
   audioCopyFailedHintDe: "Erneut aufnehmen, um die Audiodatei in die Zwischenablage zu kopieren.",
-  audioRefineFailedHintDe:
-    "Aufnahme liegt in der Zwischenablage. Anbieter, Server-URL und Modell prüfen.",
   audioInterruptedHintDe:
     "Alles bis zur Unterbrechung liegt in der Zwischenablage; manuell einfügen.",
 };
 
+// Mirrors `RefineFailure` in transcript_delivery.rs and `de_refine_failure` in tray.rs.
+const DE_REFINE_FAILURES = new Map([
+  ["server unreachable", {
+    reason: "Server nicht erreichbar",
+    hint: "Netzwerkverbindung zum Nachbearbeitungs-Server prüfen.",
+  }],
+  ["server too slow", {
+    reason: "Server zu langsam",
+    hint: "Der Nachbearbeitungs-Server hat zu lange gebraucht. Später erneut versuchen.",
+  }],
+  ["API key rejected", {
+    reason: "API-Schlüssel abgelehnt",
+    hint: "Schlüssel des Nachbearbeitungs-Servers in den Einstellungen prüfen.",
+  }],
+  ["usage limit reached", {
+    reason: "Nutzungslimit erreicht",
+    hint: "Das Limit des KI-Modells ist erreicht. Später erneut versuchen.",
+  }],
+  ["model rejected the recording", {
+    reason: "Modell lehnt Aufnahme ab",
+    hint: "Server-URL prüfen und ein Modell wählen, das Audio annimmt.",
+  }],
+  ["no usable answer", {
+    reason: "keine brauchbare Antwort",
+    hint: "Das Modell hat abgelehnt oder abgebrochen. Erneut aufnehmen.",
+  }],
+  ["setup incomplete", {
+    reason: "Einrichtung unvollständig",
+    hint: "Anbieter, Server-URL und Modell in den Einstellungen festlegen.",
+  }],
+  ["unexpected error", {
+    reason: "unerwarteter Fehler",
+    hint: "Erneut versuchen. Details stehen im Log.",
+  }],
+]);
+
+function localizeDeRefineFailure(state, detail) {
+  const [prefix, outcome] = state === "done"
+    ? ["Transcribed without AI: ", "Ohne KI transkribiert"]
+    : ["Audio copied: ", "Audio kopiert"];
+  if ((state !== "done" && state !== "error") || !detail.startsWith(prefix)) return null;
+  const failure = DE_REFINE_FAILURES.get(detail.slice(prefix.length));
+  return failure ? { label: `${outcome}: ${failure.reason}`, hint: failure.hint } : null;
+}
+
 function localizeDeDeliveryOutcome(state, detail) {
   if (!detail) return null;
+  const refineFailure = localizeDeRefineFailure(state, detail);
+  if (refineFailure) return refineFailure;
   if (state === "transcribing" && detail === DE_DELIVERY_OUTCOMES.savingAudio) {
     return { label: "Speichere Audiodatei", hint: null };
   }
@@ -1013,12 +1057,6 @@ function localizeDeDeliveryOutcome(state, detail) {
       return {
         label: "Audiodatei konnte nicht kopiert werden",
         hint: DE_DELIVERY_OUTCOMES.audioCopyFailedHintDe,
-      };
-    }
-    if (detail === DE_DELIVERY_OUTCOMES.audioRefineFailed) {
-      return {
-        label: "Nachbearbeitung fehlgeschlagen — Audio kopiert",
-        hint: DE_DELIVERY_OUTCOMES.audioRefineFailedHintDe,
       };
     }
     if (detail === DE_DELIVERY_OUTCOMES.audioInterrupted) {
