@@ -232,7 +232,7 @@ Siehe [Konfigurations-Referenz](docs/KONFIGURATION.md) für alle Refine-Optionen
 | Bereich | Einschränkung |
 |---------|---------------|
 | **Plattformen** | Desktop-Installer gibt es für macOS (Apple Silicon) und Windows (x64); Linux-Desktop noch nicht unterstützt |
-| **LLM-Refine** | Erfordert einen Cloud-LLM-Anbieter (Groq, OpenAI, OpenRouter oder Gemini – kein lokales LLM) |
+| **LLM-Refine** | Erfordert einen LLM-Anbieter (Groq, OpenAI, OpenRouter, Gemini oder einen eigenen OpenAI-kompatiblen Server) |
 | **Windows lokale ASR** | Läuft ausschließlich auf der CPU (keine CUDA-/GPU-Beschleunigung einkompiliert) |
 | **Unsignierte Quellcode-Builds** | macOS: Bedienungshilfen nach jedem lokalen Ad-hoc-Rebuild neu autorisieren |
 

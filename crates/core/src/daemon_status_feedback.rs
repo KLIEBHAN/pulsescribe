@@ -647,6 +647,7 @@ mod tests {
         use crate::transcript_delivery::{
             AUDIO_COPY_FAILED, AUDIO_COPY_FAILED_HINT, AUDIO_INTERRUPTED, AUDIO_INTERRUPTED_HINT,
             AUDIO_PASTE_FAILED_HINT, AUDIO_PASTE_FAILED_MACOS, AUDIO_PASTE_FAILED_OTHER,
+            AUDIO_REFINE_FAILED, AUDIO_REFINE_FAILED_HINT,
         };
 
         for (detail, expected_hint) in [
@@ -654,6 +655,7 @@ mod tests {
             (AUDIO_PASTE_FAILED_OTHER, AUDIO_PASTE_FAILED_HINT),
             (AUDIO_COPY_FAILED, AUDIO_COPY_FAILED_HINT),
             (AUDIO_INTERRUPTED, AUDIO_INTERRUPTED_HINT),
+            (AUDIO_REFINE_FAILED, AUDIO_REFINE_FAILED_HINT),
         ] {
             assert_eq!(
                 build_daemon_status_label(AppState::Error, detail, false, 80),

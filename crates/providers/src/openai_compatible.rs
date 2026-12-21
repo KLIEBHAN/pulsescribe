@@ -74,14 +74,15 @@ pub fn is_unencrypted_remote_key(base_url: &str, api_key: Option<&str>) -> bool 
     url.scheme() == "http" && !is_loopback_url(&url)
 }
 
-fn warn_if_unencrypted_remote_key(base_url: &str, api_key: Option<&str>) {
+/// Warn when `api_key` (configured through `env_var`) would leave this machine unencrypted.
+pub(crate) fn warn_if_unencrypted_remote_key(env_var: &str, base_url: &str, api_key: Option<&str>) {
     if is_unencrypted_remote_key(base_url, api_key) {
         let host = Url::parse(base_url.trim())
             .ok()
             .and_then(|u| u.host_str().map(ToOwned::to_owned))
             .unwrap_or_else(|| "?".to_string());
         tracing::warn!(
-            env_var = API_KEY_ENV_VAR,
+            env_var,
             host = %host,
             "API key is sent unencrypted over plain HTTP; use HTTPS outside a trusted LAN"
         );
@@ -117,7 +118,7 @@ pub async fn list_server_models(
     let url = join_base_url(base_url, &["models"])?;
     let auth_key = effective_api_key(api_key);
     validate_header_secret(API_KEY_ENV_VAR, auth_key)?;
-    warn_if_unencrypted_remote_key(base_url, api_key);
+    warn_if_unencrypted_remote_key(API_KEY_ENV_VAR, base_url, api_key);
 
     let response = client
         .get(url)
@@ -195,7 +196,7 @@ impl OpenAiCompatibleProvider {
             .filter(|m| !m.is_empty())
             .unwrap_or_else(|| DEFAULT_OPENAI_COMPATIBLE_MODEL.to_string());
 
-        warn_if_unencrypted_remote_key(&base_url, api_key.as_deref());
+        warn_if_unencrypted_remote_key(API_KEY_ENV_VAR, &base_url, api_key.as_deref());
 
         Ok(Self {
             client,

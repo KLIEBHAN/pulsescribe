@@ -34,13 +34,14 @@ use pulsescribe_platform::{
     is_permission_related_message, AppDetector, MicrophonePermissionStatus, PermissionsChecker,
 };
 use pulsescribe_providers::{
-    build_http_client, detect_context_with, parse_app_contexts_json, resolve_refine_prompt,
-    CloudProvider, DeepgramRestProvider, DeepgramStreamClient, DeepgramStreamConfig,
-    DeepgramStreamEvent, DeepgramStreamTimeouts, DeepgramWarmConnectionManager, GroqProvider,
-    LlmRefineProvider, OpenAiCompatibleProvider, OpenAiProvider, OpenRouterRouting, ProviderError,
-    RefineProviderKind, TranscriptionRequest, DEEPGRAM_API_BASE_URL, DEEPGRAM_WS_URL,
-    DEFAULT_DEEPGRAM_MODEL, DEFAULT_GROQ_MODEL, DEFAULT_OPENAI_COMPATIBLE_MODEL,
-    DEFAULT_OPENAI_MODEL, DEFAULT_REFINE_PROVIDER, GROQ_API_BASE_URL, OPENAI_API_BASE_URL,
+    build_http_client, detect_context_with, format_vocabulary_prompt, parse_app_contexts_json,
+    resolve_refine_prompt, CloudProvider, DeepgramRestProvider, DeepgramStreamClient,
+    DeepgramStreamConfig, DeepgramStreamEvent, DeepgramStreamTimeouts,
+    DeepgramWarmConnectionManager, GroqProvider, LlmRefineProvider, OpenAiCompatibleProvider,
+    OpenAiProvider, OpenRouterRouting, ProviderError, RefineProviderKind, TranscriptionRequest,
+    DEEPGRAM_API_BASE_URL, DEEPGRAM_WS_URL, DEFAULT_DEEPGRAM_MODEL, DEFAULT_GROQ_MODEL,
+    DEFAULT_OPENAI_COMPATIBLE_MODEL, DEFAULT_OPENAI_MODEL, DEFAULT_REFINE_PROVIDER,
+    DEFAULT_REFINE_TIMEOUT, GROQ_API_BASE_URL, OPENAI_API_BASE_URL, REFINE_BASE_URL_ENV_VAR,
 };
 use reqwest::Client;
 use serde::Serialize;
@@ -56,6 +57,7 @@ use crate::local_preview::{
     run_active_model_preview_worker, ActiveModelPreviewParams, PreviewCadence, SettledPreviewStore,
 };
 use crate::runtime::{ActiveSession, DaemonHandle, DictationBackend, PipelineEvent};
+use crate::state_machine::AudioFallback;
 
 /// Normalized RMS threshold triggering `Listening -> Recording` VAD transition.
 ///
@@ -74,6 +76,11 @@ pub const MAX_BATCH_CAPTURE_SAMPLES: usize = (TARGET_SAMPLE_RATE as usize) * 60 
 /// Safety cap on streamed 16 kHz mono samples in Audio-to-Clipboard mode (~2 hours, ~230 MiB WAV).
 /// Exceeding this fails explicitly instead of silently truncating recorded audio.
 pub const MAX_AUDIO_CLIPBOARD_SAMPLES: usize = (TARGET_SAMPLE_RATE as usize) * 60 * 120;
+
+/// Upper bound for one audio refinement request, whatever the recording length.
+const MAX_AUDIO_REFINE_TIMEOUT: Duration = Duration::from_secs(300);
+/// Extra time before the stall watchdog fires, so a request timeout still copies the recording.
+const AUDIO_REFINE_WATCHDOG_MARGIN: Duration = Duration::from_secs(30);
 
 const STREAM_AUDIO_CHANNEL_CAPACITY: usize = 64;
 const STREAM_EVENT_CHANNEL_CAPACITY: usize = 32;
@@ -1973,6 +1980,7 @@ async fn run_session(
             Ok(Some(ClipboardCapture {
                 path,
                 stopped_at,
+                duration,
                 interrupted,
             })) => {
                 if is_cancelled(&cancelled_rx) {
@@ -1982,13 +1990,59 @@ async fn run_session(
                     .await;
                     return;
                 }
+                let mut fallback = interrupted.then_some(AudioFallback::Interrupted);
+                if config.audio_refine && !interrupted {
+                    let timeout = audio_refine_timeout(duration);
+                    emit_if_active(
+                        &event_tx,
+                        &cancelled_rx,
+                        run_id,
+                        PipelineEvent::RefiningStarted {
+                            watchdog_timeout: Some(timeout + AUDIO_REFINE_WATCHDOG_MARGIN),
+                        },
+                    );
+                    let refined = tokio::select! {
+                        biased;
+                        _ = wait_cancelled(&mut cancelled_rx) => None,
+                        res = refine_audio(&state, &config, &path, timeout, app_detector) => {
+                            Some(res)
+                        }
+                    };
+                    match refined {
+                        Some(Err(err)) => {
+                            tracing::warn!(
+                                reason = %safe_provider_error_summary(&err),
+                                "audio refinement failed; copying the recording instead"
+                            );
+                            fallback = Some(AudioFallback::RefineFailed);
+                        }
+                        // Cancelled, or the text replaces the recording.
+                        done => {
+                            let _ = tokio::task::spawn_blocking(move || {
+                                remove_clipboard_audio_file(&path);
+                            })
+                            .await;
+                            if let Some(Ok(text)) = done {
+                                let duration_secs = Some(stopped_at.elapsed().as_secs_f64());
+                                let _ = event_tx.send((
+                                    run_id,
+                                    PipelineEvent::TranscriptReady {
+                                        text,
+                                        duration_secs,
+                                    },
+                                ));
+                            }
+                            return;
+                        }
+                    }
+                }
                 let duration_secs = Some(stopped_at.elapsed().as_secs_f64());
                 let _ = event_tx.send((
                     run_id,
                     PipelineEvent::AudioFileReady {
                         path: Some(path),
                         duration_secs,
-                        interrupted,
+                        fallback,
                     },
                 ));
             }
@@ -1999,7 +2053,7 @@ async fn run_session(
                         PipelineEvent::AudioFileReady {
                             path: None,
                             duration_secs: None,
-                            interrupted: false,
+                            fallback: None,
                         },
                     ));
                 }
@@ -2070,7 +2124,9 @@ async fn run_session(
             &event_tx,
             &cancelled_rx,
             run_id,
-            PipelineEvent::RefiningStarted,
+            PipelineEvent::RefiningStarted {
+                watchdog_timeout: None,
+            },
         );
         match refine_transcript(
             &state,
@@ -2818,6 +2874,8 @@ fn run_local_preview_worker(
 struct ClipboardCapture {
     path: PathBuf,
     stopped_at: Instant,
+    /// Length of the recorded audio.
+    duration: Duration,
     /// Capture ended on its own (device lost, 2-hour cap) instead of by a user stop.
     interrupted: bool,
 }
@@ -2961,6 +3019,8 @@ fn capture_audio_clipboard_loop(
         return interruption.map_or(Ok(None), Err);
     }
 
+    let duration =
+        Duration::from_secs_f64(writer.samples_written() as f64 / f64::from(TARGET_SAMPLE_RATE));
     if let Err(err) = writer.finalize() {
         remove_clipboard_audio_file(&path);
         return Err(interruption.unwrap_or(err));
@@ -2972,6 +3032,7 @@ fn capture_audio_clipboard_loop(
     Ok(Some(ClipboardCapture {
         path,
         stopped_at,
+        duration,
         interrupted: interruption.is_some(),
     }))
 }
@@ -3588,44 +3649,17 @@ async fn refine_transcript(
         }
     };
 
-    let prompts_store = Arc::clone(&state.prompts_store);
-    let context_load = tokio::task::spawn_blocking(move || {
-        let frontmost = app_detector.and_then(|d| d.frontmost_app());
-        let prompts = prompts_store.load();
-        (frontmost, prompts)
-    });
-
-    let (frontmost_app, prompts) = tokio::select! {
+    let instruction = tokio::select! {
         biased;
         _ = wait_cancelled(cancelled_rx) => return None,
-        res = context_load => match res {
-            Ok(pair) => pair,
+        res = load_refine_instruction(state, config, app_detector) => match res {
+            Ok(instruction) => instruction,
             Err(err) => {
                 tracing::warn!(error = %err, "failed to load refinement context; keeping original");
                 return Some((transcript.to_owned(), false));
             }
         }
     };
-
-    let env_app_contexts = config
-        .provider_env
-        .get("PULSESCRIBE_APP_CONTEXTS")
-        .map(parse_app_contexts_json)
-        .unwrap_or_default();
-    let voice_commands = config
-        .provider_env
-        .get("PULSESCRIBE_VOICE_COMMANDS")
-        .and_then(|v| parse_bool(Some(v)))
-        .unwrap_or(true);
-
-    let detected = detect_context_with(
-        None,
-        config.context.as_deref(),
-        frontmost_app.as_deref(),
-        &env_app_contexts,
-        &prompts,
-    );
-    let instruction = resolve_refine_prompt(None, &detected, &prompts, voice_commands);
 
     let refine_res = tokio::select! {
         biased;
@@ -3654,6 +3688,88 @@ async fn refine_transcript(
     }
 }
 
+/// Resolve the refine prompt for the frontmost app from `prompts.toml` and context settings.
+async fn load_refine_instruction(
+    state: &LiveBackendState,
+    config: &DaemonConfig,
+    app_detector: Option<Arc<dyn AppDetector>>,
+) -> Result<String, tokio::task::JoinError> {
+    let prompts_store = Arc::clone(&state.prompts_store);
+    let (frontmost_app, prompts) = tokio::task::spawn_blocking(move || {
+        let frontmost = app_detector.and_then(|d| d.frontmost_app());
+        (frontmost, prompts_store.load())
+    })
+    .await?;
+
+    let env_app_contexts = config
+        .provider_env
+        .get("PULSESCRIBE_APP_CONTEXTS")
+        .map(parse_app_contexts_json)
+        .unwrap_or_default();
+    let voice_commands = config
+        .provider_env
+        .get("PULSESCRIBE_VOICE_COMMANDS")
+        .and_then(|v| parse_bool(Some(v)))
+        .unwrap_or(true);
+
+    let detected = detect_context_with(
+        None,
+        config.context.as_deref(),
+        frontmost_app.as_deref(),
+        &env_app_contexts,
+        &prompts,
+    );
+    Ok(resolve_refine_prompt(
+        None,
+        &detected,
+        &prompts,
+        voice_commands,
+    ))
+}
+
+/// Request timeout for refining a recording of `duration`.
+///
+/// Audio models answer in roughly 0.15x real time (7 minutes took about a minute), so half the
+/// duration on top of the text timeout leaves ample headroom.
+fn audio_refine_timeout(duration: Duration) -> Duration {
+    (DEFAULT_REFINE_TIMEOUT + duration / 2).min(MAX_AUDIO_REFINE_TIMEOUT)
+}
+
+/// Send the recording at `path` with the resolved refine prompt to the refine model.
+///
+/// Returns the finished text, or an empty string when the model heard no speech.
+async fn refine_audio(
+    state: &LiveBackendState,
+    config: &DaemonConfig,
+    path: &Path,
+    timeout: Duration,
+    app_detector: Arc<dyn AppDetector>,
+) -> Result<String, ProviderError> {
+    let task_failed =
+        |err: tokio::task::JoinError| ProviderError::InvalidInput(format!("task failed: {err}"));
+    let provider = build_refine_provider(state, config)?.with_timeout(timeout);
+
+    let wav_path = path.to_owned();
+    let vocab_store = Arc::clone(&state.vocabulary_store);
+    let load_audio = tokio::task::spawn_blocking(move || {
+        let ogg = pulsescribe_audio::read_wav(&wav_path)
+            .and_then(|wav| encode_ogg_opus_16k_mono(wav.samples()));
+        (ogg, vocab_store.load_keywords())
+    });
+    let mut prompt = load_refine_instruction(state, config, Some(app_detector))
+        .await
+        .map_err(task_failed)?;
+    let (ogg, keywords) = load_audio.await.map_err(task_failed)?;
+    let ogg = ogg.map_err(|err| ProviderError::InvalidInput(err.to_string()))?;
+
+    if let Some(terms) = format_vocabulary_prompt(&keywords) {
+        prompt.push_str("\n\nMögliche Eigennamen und Fachbegriffe in der Aufnahme: ");
+        prompt.push_str(&terms);
+    }
+    let text = provider.refine_audio(&ogg, &prompt).await?;
+    Ok(apply_vocabulary_corrections(&text, &keywords))
+}
+
 fn build_refine_provider(
     state: &LiveBackendState,
     config: &DaemonConfig,
@@ -3665,19 +3781,22 @@ fn build_refine_provider(
         .filter(|s| !s.is_empty())
         .unwrap_or(DEFAULT_REFINE_PROVIDER.as_str());
     let kind: RefineProviderKind = raw_provider.parse()?;
+    // `with_base_url` reports a missing key or server URL.
     let api_key = config
         .provider_env
         .get(kind.api_key_env_var())
-        .ok_or_else(|| {
-            ProviderError::MissingConfig(format!("{} nicht gesetzt", kind.api_key_env_var()))
-        })?;
+        .unwrap_or_default();
+    let base_url = if kind == RefineProviderKind::OpenAiCompatible {
+        config
+            .provider_env
+            .get(REFINE_BASE_URL_ENV_VAR)
+            .unwrap_or_default()
+    } else {
+        state.endpoints.refine_url(kind)
+    };
 
-    let mut provider = LlmRefineProvider::with_base_url(
-        state.http_client.clone(),
-        kind,
-        state.endpoints.refine_url(kind),
-        api_key,
-    )?;
+    let mut provider =
+        LlmRefineProvider::with_base_url(state.http_client.clone(), kind, base_url, api_key)?;
 
     if let Some(model) = config.refine_model.as_deref() {
         provider = provider.with_default_model(model)?;

@@ -306,6 +306,7 @@ pub use refine::{
     DetectedContext, LlmRefineProvider, OpenRouterRouting, RefineProviderKind, RefineRequest,
     DEFAULT_GEMINI_REFINE_MODEL, DEFAULT_OPENAI_REFINE_MODEL, DEFAULT_REFINE_MODEL,
     DEFAULT_REFINE_PROVIDER, DEFAULT_REFINE_TIMEOUT, GEMINI_API_BASE_URL, OPENROUTER_API_BASE_URL,
+    REFINE_BASE_URL_ENV_VAR,
 };
 
 #[cfg(test)]

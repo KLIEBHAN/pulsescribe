@@ -35,7 +35,7 @@ pulsescribe --record --copy
 | `--debug` | | `PULSESCRIBE_DEBUG` | Enable verbose debug logging on `stderr` (overridable via `RUST_LOG`) |
 | `--refine` | | `PULSESCRIBE_REFINE` | Enable LLM post-processing |
 | `--no-refine` | | | Disable LLM post-processing (overrides `--refine` and `PULSESCRIBE_REFINE`) |
-| `--refine-provider <P>` | | `PULSESCRIBE_REFINE_PROVIDER` | LLM provider: `groq` *(default)*, `openai`, `openrouter`, `gemini` |
+| `--refine-provider <P>` | | `PULSESCRIBE_REFINE_PROVIDER` | LLM provider: `groq` *(default)*, `openai`, `openrouter`, `gemini`, `openai_compatible` |
 | `--refine-model <M>` | | `PULSESCRIBE_REFINE_MODEL` | LLM model override for post-processing |
 | `--context <CTX>` | | `PULSESCRIBE_CONTEXT` | Refinement context: `default`, `email`, `chat`, `code` |
 | `--help` | `-h` | | Print usage help |

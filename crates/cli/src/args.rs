@@ -101,6 +101,8 @@ pub enum CliRefineProvider {
     Openrouter,
     Groq,
     Gemini,
+    #[value(name = "openai_compatible")]
+    OpenaiCompatible,
 }
 
 impl CliRefineProvider {
@@ -110,6 +112,7 @@ impl CliRefineProvider {
             Self::Openrouter => "openrouter",
             Self::Groq => "groq",
             Self::Gemini => "gemini",
+            Self::OpenaiCompatible => "openai_compatible",
         }
     }
 }
@@ -123,6 +126,7 @@ impl FromStr for CliRefineProvider {
             "openrouter" => Ok(Self::Openrouter),
             "groq" => Ok(Self::Groq),
             "gemini" => Ok(Self::Gemini),
+            "openai_compatible" => Ok(Self::OpenaiCompatible),
             _ => Err(()),
         }
     }
@@ -259,7 +263,7 @@ pub fn resolve_cli_options(
         None => match non_empty_env(env_map, REFINE_PROVIDER_ENV_VAR) {
             Some(raw) => Some(raw.parse::<CliRefineProvider>().map_err(|_| {
                 CliError::InvalidArguments(format!(
-                    "Ungültiger Wert in {REFINE_PROVIDER_ENV_VAR}: '{raw}'. Unterstützt: openai, openrouter, groq, gemini"
+                    "Ungültiger Wert in {REFINE_PROVIDER_ENV_VAR}: '{raw}'. Unterstützt: openai, openrouter, groq, gemini, openai_compatible"
                 ))
             })?),
             None => None,

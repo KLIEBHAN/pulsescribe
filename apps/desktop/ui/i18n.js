@@ -183,6 +183,11 @@ const STRINGS = {
     "general.refineModelTitle": "Refinement Model",
     "general.refineModelDesc": "Optional override (e.g. openai/gpt-4.1-nano or llama-3.3-70b-versatile).",
     "general.refineModelPlaceholder": "provider default",
+    "general.refineBaseUrlTitle": "Refinement Server URL",
+    "general.refineBaseUrlDesc": "Base URL of an OpenAI-compatible chat API, including /v1. This provider needs a model name; the API key is optional.",
+    "general.audioRefineTitle": "Send Audio Straight to the AI Model",
+    "general.audioRefineDesc": "In audio mode, the model receives the recording and your prompt without prior transcription, and its text is pasted. If it fails, the audio file is copied as usual.",
+    "general.audioRefineProviderHint": "Choose “{provider}” as the refinement provider and a model that accepts audio.",
     "general.voiceCommandsTitle": "Spoken Voice Commands",
     "general.voiceCommandsDesc": "Interpret spoken punctuation and paragraph commands.",
 
@@ -194,6 +199,7 @@ const STRINGS = {
     "apiKey.OPENROUTER_API_KEY": "OpenRouter API Key",
     "apiKey.GEMINI_API_KEY": "Gemini API Key",
     "apiKey.OPENAI_COMPATIBLE_API_KEY": "OpenAI-Compatible API Key",
+    "apiKey.PULSESCRIBE_REFINE_API_KEY": "Refinement Server API Key",
     "apiKey.pendingRemoval": "Pending removal",
     "apiKey.pendingUpdate": "Pending update",
     "apiKey.saved": "Saved ({masked})",
@@ -578,6 +584,11 @@ const STRINGS = {
     "general.refineModelTitle": "Modell für Nachbearbeitung",
     "general.refineModelDesc": "Optionale Vorgabe (z. B. openai/gpt-4.1-nano oder llama-3.3-70b-versatile).",
     "general.refineModelPlaceholder": "Anbieter-Standard",
+    "general.refineBaseUrlTitle": "Server-URL für Nachbearbeitung",
+    "general.refineBaseUrlDesc": "Basis-URL einer OpenAI-kompatiblen Chat-API inklusive /v1. Bei diesem Anbieter ist der Modellname Pflicht, der API-Schlüssel optional.",
+    "general.audioRefineTitle": "Audio direkt an das KI-Modell senden",
+    "general.audioRefineDesc": "Im Audio-Modus erhält das Modell die Aufnahme und deinen Prompt ohne vorherige Transkription, eingefügt wird sein Text. Bei Fehlern wird wie gewohnt die Audiodatei kopiert.",
+    "general.audioRefineProviderHint": "Wähle „{provider}“ als Anbieter für die Nachbearbeitung und ein Modell, das Audio annimmt.",
     "general.voiceCommandsTitle": "Gesprochene Sprachbefehle",
     "general.voiceCommandsDesc": "Interpretiert gesprochene Satzzeichen und Absatzbefehle.",
 
@@ -589,6 +600,7 @@ const STRINGS = {
     "apiKey.OPENROUTER_API_KEY": "OpenRouter-API-Schlüssel",
     "apiKey.GEMINI_API_KEY": "Gemini-API-Schlüssel",
     "apiKey.OPENAI_COMPATIBLE_API_KEY": "OpenAI-kompatibler API-Schlüssel",
+    "apiKey.PULSESCRIBE_REFINE_API_KEY": "API-Schlüssel des Nachbearbeitungs-Servers",
     "apiKey.pendingRemoval": "Wird entfernt",
     "apiKey.pendingUpdate": "Wird aktualisiert",
     "apiKey.saved": "Gespeichert ({masked})",
@@ -941,10 +953,13 @@ const DE_DELIVERY_OUTCOMES = {
   copyFailed: "Copy failed — use Copy Last Transcript",
   audioCopyFailed: "Could not copy audio file",
   audioInterrupted: "Recording interrupted — audio copied",
+  audioRefineFailed: "Refinement failed — audio copied",
   pasteFailedHintDe: "Manuell einfügen oder „Letztes Transkript kopieren“ wählen.",
   audioPasteFailedHintDe: "Manuell einfügen; die Audiodatei bleibt in der Zwischenablage.",
   copyFailedHintDe: "Im Menü „Letztes Transkript kopieren“ wählen, um es erneut zu versuchen.",
   audioCopyFailedHintDe: "Erneut aufnehmen, um die Audiodatei in die Zwischenablage zu kopieren.",
+  audioRefineFailedHintDe:
+    "Aufnahme liegt in der Zwischenablage. Anbieter, Server-URL und Modell prüfen.",
   audioInterruptedHintDe:
     "Alles bis zur Unterbrechung liegt in der Zwischenablage; manuell einfügen.",
 };
@@ -998,6 +1013,12 @@ function localizeDeDeliveryOutcome(state, detail) {
       return {
         label: "Audiodatei konnte nicht kopiert werden",
         hint: DE_DELIVERY_OUTCOMES.audioCopyFailedHintDe,
+      };
+    }
+    if (detail === DE_DELIVERY_OUTCOMES.audioRefineFailed) {
+      return {
+        label: "Nachbearbeitung fehlgeschlagen — Audio kopiert",
+        hint: DE_DELIVERY_OUTCOMES.audioRefineFailedHintDe,
       };
     }
     if (detail === DE_DELIVERY_OUTCOMES.audioInterrupted) {

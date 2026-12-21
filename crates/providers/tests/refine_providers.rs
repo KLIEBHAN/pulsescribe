@@ -320,3 +320,78 @@ async fn maybe_refine_returns_original_on_error_empty_response_or_blank_transcri
         "Originaltext"
     );
 }
+
+#[tokio::test]
+async fn openai_compatible_refines_audio_and_text_on_own_server() {
+    let (base_url, rx) = spawn_json_mock(
+        200,
+        r#"{"choices":[{"finish_reason":"stop","message":{"content":" Hallo Welt. "}}]}"#,
+    )
+    .await;
+    let provider = LlmRefineProvider::with_base_url(
+        build_http_client().unwrap(),
+        RefineProviderKind::OpenAiCompatible,
+        base_url,
+        "",
+    )
+    .unwrap()
+    .with_default_model("audio-model")
+    .unwrap();
+
+    let text = provider.refine_audio(b"OggS", "Bitte glätten").await;
+    assert_eq!(text.unwrap(), "Hallo Welt.");
+
+    let captured = rx.await.unwrap();
+    assert_eq!(captured.target, "/v1/chat/completions");
+    assert_eq!(
+        captured.headers.get("authorization").map(String::as_str),
+        Some("Bearer not-needed")
+    );
+    let body: Value = serde_json::from_str(&captured.body).unwrap();
+    assert_eq!(body["model"], "audio-model");
+    let content = &body["messages"][0]["content"];
+    assert!(content[0]["text"]
+        .as_str()
+        .unwrap()
+        .starts_with("Bitte glätten\n\n"));
+    assert_eq!(content[1]["type"], "input_audio");
+    assert_eq!(content[1]["input_audio"]["data"], "T2dnUw==");
+    assert_eq!(content[1]["input_audio"]["format"], "ogg");
+}
+
+#[tokio::test]
+async fn audio_refine_rejects_truncated_answers_and_unusable_configuration() {
+    let (base_url, _rx) = spawn_json_mock(
+        200,
+        r#"{"choices":[{"finish_reason":"length","message":{"content":"Hallo"}}]}"#,
+    )
+    .await;
+    let client = build_http_client().unwrap();
+    let own_server = |url: &str| {
+        LlmRefineProvider::with_base_url(
+            client.clone(),
+            RefineProviderKind::OpenAiCompatible,
+            url,
+            "",
+        )
+    };
+
+    let provider = own_server(&base_url).unwrap();
+    let missing_model = provider.refine_audio(b"OggS", "Prompt").await.unwrap_err();
+    assert!(missing_model
+        .to_string()
+        .contains("PULSESCRIBE_REFINE_MODEL"));
+
+    let provider = provider.with_default_model("audio-model").unwrap();
+    let truncated = provider.refine_audio(b"OggS", "Prompt").await.unwrap_err();
+    assert!(truncated.to_string().contains("truncated"));
+
+    let missing_url = own_server("").unwrap_err();
+    assert!(missing_url
+        .to_string()
+        .contains("PULSESCRIBE_REFINE_BASE_URL"));
+
+    let groq = LlmRefineProvider::new(client, RefineProviderKind::Groq, "gsk-test").unwrap();
+    let unsupported = groq.refine_audio(b"OggS", "Prompt").await.unwrap_err();
+    assert!(unsupported.to_string().contains("groq"));
+}

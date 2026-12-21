@@ -31,6 +31,7 @@ const API_KEY_ENV_KEYS = [
   "OPENROUTER_API_KEY",
   "GEMINI_API_KEY",
   "OPENAI_COMPATIBLE_API_KEY",
+  "PULSESCRIBE_REFINE_API_KEY",
 ];
 
 const ONBOARDING_STEP_IDS = [
@@ -603,13 +604,34 @@ function draftUsesAudioClipboard(draft) {
   return draft.recording_mode === "audio_clipboard" || draftHasSecondaryHotkeys(draft);
 }
 
+// Refinement details apply to transcripts, to recordings sent straight to the model, or to both.
+function syncRefineVisibility() {
+  const d = state.draft;
+  const details = document.getElementById("refine-details");
+  if (!d || !details) return;
+  details.hidden = !draftUsesRefine(d);
+  document.getElementById("row-refine-base-url").hidden = d.refine_provider !== "openai_compatible";
+  document.getElementById("audio-refine-provider-hint").hidden =
+    !d.audio_refine || d.refine_provider === "openai_compatible";
+}
+
+function draftUsesRefine(draft) {
+  return Boolean(
+    (draft.refine && draftUsesTranscription(draft)) ||
+    (draft.audio_refine && draftUsesAudioClipboard(draft)),
+  );
+}
+
 function syncRecordingModeVisibility() {
   const d = state.draft;
   if (!d) return;
   const usesAudio = draftUsesAudioClipboard(d);
   const usesTranscribe = draftUsesTranscription(d);
-  const audioRow = document.getElementById("row-audio-auto-paste");
-  if (audioRow) audioRow.hidden = !usesAudio;
+  for (const id of ["row-audio-auto-paste", "row-audio-refine"]) {
+    const audioRow = document.getElementById(id);
+    if (audioRow) audioRow.hidden = !usesAudio;
+  }
+  syncRefineVisibility();
   let becameTranscribeVisible = false;
   for (const node of document.querySelectorAll("[data-requires-transcribe='1']")) {
     if (node.hidden && usesTranscribe) becameTranscribeVisible = true;
@@ -710,6 +732,8 @@ async function saveSettingsAction() {
     refine: submittedDraft.refine,
     refine_provider: submittedDraft.refine_provider,
     refine_model: submittedDraft.refine_model,
+    refine_base_url: submittedDraft.refine_base_url ?? "",
+    audio_refine: Boolean(submittedDraft.audio_refine),
     context: submittedDraft.context,
     voice_commands: submittedDraft.voice_commands,
     streaming: submittedDraft.streaming,
@@ -1601,7 +1625,7 @@ function renderGeneralView() {
   );
 
   // 4. LLM Refinement (toggles dependent block in place without destroying switch focus)
-  const refineDetails = el("div", { id: "refine-details", hidden: !d.refine }, [
+  const refineDetails = el("div", { id: "refine-details", hidden: !draftUsesRefine(d) }, [
     el("div", { className: "panel-row" }, [
       el("div", { className: "row-copy" }, [
         el("div", { className: "row-title", text: t("general.refineProviderTitle") }),
@@ -1610,14 +1634,40 @@ function renderGeneralView() {
         el("select", {
           className: "select",
           "aria-label": t("general.refineProviderTitle"),
-          onChange: (e) => setDraftField("refine_provider", e.target.value),
+          id: "setting-refine-provider",
+          onChange: (e) => {
+            setDraftField("refine_provider", e.target.value);
+            syncRefineVisibility();
+          },
         }, [
           ["", t("general.refineProviderDefault")],
           ["groq", "Groq"],
           ["openrouter", "OpenRouter"],
           ["openai", "OpenAI"],
           ["gemini", "Google Gemini"],
+          ["openai_compatible", t("provider.openai_compatible")],
         ].map(([v, l]) => el("option", { value: v, text: l, selected: d.refine_provider === v }))),
+      ]),
+    ]),
+    el("div", {
+      className: "panel-row",
+      id: "row-refine-base-url",
+      hidden: d.refine_provider !== "openai_compatible",
+    }, [
+      el("div", { className: "row-copy" }, [
+        el("div", { className: "row-title", text: t("general.refineBaseUrlTitle") }),
+        el("div", { className: "row-sub", text: t("general.refineBaseUrlDesc") }),
+      ]),
+      el("div", { className: "row-ctrl" }, [
+        el("input", {
+          className: "input",
+          type: "url",
+          id: "setting-refine-base-url",
+          "aria-label": t("general.refineBaseUrlTitle"),
+          value: d.refine_base_url || "",
+          placeholder: "http://localhost:8317/v1",
+          onInput: (e) => setDraftField("refine_base_url", e.target.value),
+        }),
       ]),
     ]),
     el("div", { className: "panel-row" }, [
@@ -1647,30 +1697,53 @@ function renderGeneralView() {
     ]),
   ]);
 
+  const audioRefineSwitch = makeSwitch(
+    Boolean(d.audio_refine),
+    t("general.audioRefineTitle"),
+    (v) => {
+      setDraftField("audio_refine", v);
+      syncRefineVisibility();
+    },
+  );
+  audioRefineSwitch.id = "switch-audio-refine";
+
   const refinePanel = el("div", { className: "panel" }, [
-    el("div", { className: "panel-row" }, [
-      el("div", { className: "row-copy" }, [
-        el("div", { className: "row-title", text: t("general.refineToggleTitle") }),
-        el("div", { className: "row-sub", text: t("general.refineToggleDesc") }),
+    markTranscribeOnly(
+      el("div", { className: "panel-row" }, [
+        el("div", { className: "row-copy" }, [
+          el("div", { className: "row-title", text: t("general.refineToggleTitle") }),
+          el("div", { className: "row-sub", text: t("general.refineToggleDesc") }),
+        ]),
+        el("div", { className: "row-ctrl" }, [
+          makeSwitch(d.refine, t("general.refineToggleTitle"), (v) => {
+            setDraftField("refine", v);
+            syncRefineVisibility();
+          }),
+        ]),
       ]),
-      el("div", { className: "row-ctrl" }, [
-        makeSwitch(d.refine, t("general.refineToggleTitle"), (v) => {
-          setDraftField("refine", v);
-          refineDetails.hidden = !v;
+    ),
+    el("div", { className: "panel-row", id: "row-audio-refine", hidden: !usesAudioClipboard }, [
+      el("div", { className: "row-copy" }, [
+        el("div", { className: "row-title", text: t("general.audioRefineTitle") }),
+        el("div", { className: "row-sub", text: t("general.audioRefineDesc") }),
+        el("div", {
+          className: "row-sub row-sub-error",
+          id: "audio-refine-provider-hint",
+          hidden: !d.audio_refine || d.refine_provider === "openai_compatible",
+          text: t("general.audioRefineProviderHint", { provider: t("provider.openai_compatible") }),
         }),
       ]),
+      el("div", { className: "row-ctrl" }, [audioRefineSwitch]),
     ]),
     refineDetails,
   ]);
 
   stack.append(
-    markTranscribeOnly(
-      el("section", { className: "section" }, [
-        el("h2", { className: "section-title", text: t("general.refineSectionTitle") }),
-        el("p", { className: "section-desc", text: t("general.refineSectionDesc") }),
-        refinePanel,
-      ]),
-    ),
+    el("section", { className: "section" }, [
+      el("h2", { className: "section-title", text: t("general.refineSectionTitle") }),
+      el("p", { className: "section-desc", text: t("general.refineSectionDesc") }),
+      refinePanel,
+    ]),
   );
 
   // 5. API Keys (typing & clearing back to empty never deletes an existing key — only explicit Clear does!)

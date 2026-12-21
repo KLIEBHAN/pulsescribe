@@ -30,6 +30,8 @@ pub const COPY_FAILED: &str = "Copy failed — use Copy Last Transcript";
 pub const AUDIO_COPY_FAILED: &str = "Could not copy audio file";
 /// ERROR payload when capture ended unexpectedly but the audio so far was copied.
 pub const AUDIO_INTERRUPTED: &str = "Recording interrupted — audio copied";
+/// ERROR payload when the refine model could not process a recording, which was copied instead.
+pub const AUDIO_REFINE_FAILED: &str = "Refinement failed — audio copied";
 
 pub const PASTE_FAILED_HINT: &str =
     "Paste manually, or choose Copy Last Transcript to copy it again.";
@@ -39,6 +41,8 @@ pub const COPY_FAILED_HINT: &str = "Choose Copy Last Transcript in the menu to t
 pub const AUDIO_COPY_FAILED_HINT: &str = "Try recording again to copy the audio file.";
 pub const AUDIO_INTERRUPTED_HINT: &str =
     "Everything recorded before the interruption is on the clipboard; paste it manually.";
+pub const AUDIO_REFINE_FAILED_HINT: &str =
+    "The recording is on the clipboard. Check the refinement provider, server URL, and model.";
 
 pub const NO_TRANSCRIPT_TO_COPY: &str = "No transcript to copy yet.";
 pub const LAST_TRANSCRIPT_COPIED: &str = "Last transcript copied.";
@@ -74,6 +78,8 @@ pub fn delivery_hint(feedback: &str) -> Option<&'static str> {
         Some(AUDIO_COPY_FAILED_HINT)
     } else if feedback == AUDIO_INTERRUPTED {
         Some(AUDIO_INTERRUPTED_HINT)
+    } else if feedback == AUDIO_REFINE_FAILED {
+        Some(AUDIO_REFINE_FAILED_HINT)
     } else {
         None
     }

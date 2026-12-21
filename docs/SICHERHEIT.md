@@ -13,7 +13,7 @@ Dieses Dokument beschreibt, wie PulseScribe mit Audio, Transkripten, Zugangsdate
 | **Dauerhafte Speicherung** | Audio wird von PulseScribe **niemals dauerhaft gespeichert** |
 | **Arbeitsspeicher vs. Temp-Dateien** | Deepgram-Streaming und lokale ASR halten erfasstes Audio im Arbeitsspeicher; Cloud-REST-Uploads (`openai`, `groq`, `deepgram` REST, `openai_compatible`) sowie CLI-`--record`/Transcodierung schreiben kurzlebige temporäre WAV-Dateien (Diktate in Desktop/Daemon für `openai`, `groq` und PulseScribe Pro: Ogg Opus, bei einem Kodierfehler WAV) mit eingeschränkten Unix-Rechten (`0600`-Datei in Desktop/Daemon; `0700`-Temp-Verzeichnis in der CLI) und löschen sie unmittelbar nach der Verarbeitung |
 | **Übertragung** | Direkt an den konfigurierten Anbieter (`deepgram`, `openai`, `groq` oder `openai_compatible`) |
-| **Offline-Modus** | Mit `PULSESCRIBE_MODE=local` und `PULSESCRIBE_REFINE=false` bleiben sowohl Audio als auch Transkripte ausschließlich auf deinem Gerät |
+| **Offline-Modus** | Mit `PULSESCRIBE_MODE=local`, `PULSESCRIBE_REFINE=false` und `PULSESCRIBE_AUDIO_REFINE=false` bleiben sowohl Audio als auch Transkripte ausschließlich auf deinem Gerät |
 | **Aufbewahrung** | Prüfe die API-Datenschutz- und Aufbewahrungsrichtlinie deines gewählten Cloud-Anbieters |
 
 ### Transkripte
@@ -50,6 +50,7 @@ GROQ_API_KEY=...
 OPENROUTER_API_KEY=...
 GEMINI_API_KEY=...
 OPENAI_COMPATIBLE_API_KEY=...   # optional; OPENAI_API_KEY wird nie an eigene Server gesendet
+PULSESCRIBE_REFINE_API_KEY=...  # optional; Server für `openai_compatible`-Refine
 ```
 
 ### Unix-Dateiberechtigungen & Empfehlungen
@@ -107,7 +108,7 @@ Siehe [NETZWERK.md](NETZWERK.md) für erforderliche Endpunkte, Firewall-Regeln, 
 | **Groq** | Transkription / Refine | Groq-API-Aufbewahrungseinstellungen prüfen | [groq.com/privacy-policy](https://groq.com/privacy-policy) |
 | **OpenRouter** | Refine | Leitet das Transkript an gewählte Upstream-LLM-Anbieter weiter | [openrouter.ai/privacy](https://openrouter.ai/privacy) |
 | **Google Gemini** | Refine | Gemini-API-Nutzungsbedingungen prüfen | [ai.google.dev/gemini-api/terms](https://ai.google.dev/gemini-api/terms) |
-| **Eigener Server** (`openai_compatible`) | Transkription | Bleibt auf deinem eigenen Server; außerhalb eines vertrauenswürdigen LANs HTTPS nutzen | Selbst gehostet |
+| **Eigener Server** (`openai_compatible`) | Transkription / Refine | Audio oder Transkript geht nur an die von dir gesetzte URL (ein Gateway kann es an seinen Anbieter weiterleiten); außerhalb eines vertrauenswürdigen LANs HTTPS nutzen. Mit `PULSESCRIBE_AUDIO_REFINE=true` gehen Aufnahmen aus dem Audio-Modus an `PULSESCRIBE_REFINE_BASE_URL` | Selbst gehostet |
 | **Lokal** (`PULSESCRIBE_MODE=local`, `PULSESCRIBE_REFINE=false`) | Transkription | Gesamte Verarbeitung bleibt auf dem Gerät | Keine externe Übertragung |
 
 ## Diagnose-Export

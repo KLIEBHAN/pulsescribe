@@ -101,9 +101,29 @@ Removes filler words, fixes grammar and punctuation, and formats paragraphs (30 
 | Variable                      | Values                                   | Default           | Description                                                                   |
 | ----------------------------- | ---------------------------------------- | ----------------- | ----------------------------------------------------------------------------- |
 | `PULSESCRIBE_REFINE`          | `true`, `false`                          | `false`           | Enable LLM post-processing                                                    |
-| `PULSESCRIBE_REFINE_PROVIDER` | `groq`, `openai`, `openrouter`, `gemini` | `groq`            | LLM provider                                                                  |
+| `PULSESCRIBE_REFINE_PROVIDER` | `groq`, `openai`, `openrouter`, `gemini`, `openai_compatible` | `groq`            | LLM provider                                                                  |
 | `PULSESCRIBE_REFINE_MODEL`    | Provider-specific                        | Provider default  | Override provider's default refine model                                      |
+| `PULSESCRIBE_REFINE_BASE_URL` | URL including `/v1` | unset | Server for `openai_compatible`: any OpenAI-compatible chat API, e.g. `http://localhost:8317/v1`. This provider requires `PULSESCRIBE_REFINE_MODEL` |
+| `PULSESCRIBE_REFINE_API_KEY` | – | unset | Optional key for that server. Kept separate from `OPENAI_COMPATIBLE_API_KEY`, which belongs to the transcription server |
+| `PULSESCRIBE_AUDIO_REFINE` | `true`, `false` | `false` | In `audio_clipboard` mode: send the recording straight to the refine model, see [below](#refining-recordings-without-transcription) |
 | `PULSESCRIBE_VOICE_COMMANDS`  | `true`, `false`                          | `true`            | Desktop/daemon: prepend spoken punctuation and paragraph command instructions |
+
+### Refining Recordings Without Transcription
+
+With `PULSESCRIBE_RECORDING_MODE=audio_clipboard` (or its secondary hotkey) and `PULSESCRIBE_AUDIO_REFINE=true`, the model receives the recording together with the prompt for the active app. Its text is pasted and saved to the history like a transcript. No transcription provider is involved.
+
+```bash
+PULSESCRIBE_RECORDING_MODE=audio_clipboard
+PULSESCRIBE_AUDIO_REFINE=true
+PULSESCRIBE_REFINE_PROVIDER=openai_compatible
+PULSESCRIBE_REFINE_BASE_URL=http://localhost:8317/v1
+PULSESCRIBE_REFINE_MODEL=gpt-6.3-astra
+```
+
+- Requires `openai_compatible` and a model that accepts audio input. The recording is sent as Ogg Opus in an `input_audio` part of `/chat/completions`.
+- The request timeout is 30 s plus half the recording length, at most 5 minutes.
+- If the request fails, the WAV file is copied to the clipboard as usual but not pasted automatically.
+- With `PULSESCRIBE_AUDIO_REFINE=false`, the audio mode only copies the file and contacts no server.
 
 ### Refine Models by Provider
 
@@ -113,6 +133,7 @@ Removes filler words, fixes grammar and punctuation, and formats paragraphs (30 
 | **OpenAI**     | `gpt-4o-mini`            | `gpt-4o` (uses OpenAI Responses API)                   |
 | **OpenRouter** | `openai/gpt-oss-120b`    | `openai/gpt-4o`, `anthropic/claude-3.5-sonnet`         |
 | **Gemini**     | `gemini-3-flash-preview` | `gemini-3-pro-preview`, `gemini-2.5-flash`             |
+| **OpenAI-compatible** | none, must be set | Any chat model of your server, e.g. `gpt-6.3-astra` |
 
 ### Gemini Thinking Optimization
 

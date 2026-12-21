@@ -45,4 +45,4 @@ pub use runtime::{
     PipelineEvent, DEFAULT_CLIPBOARD_AUDIO_DELETE_DELAY, DEFAULT_CLIPBOARD_WATCH_INTERVAL,
     DEFAULT_RELOAD_POLL_INTERVAL,
 };
-pub use state_machine::{ActiveRun, DaemonAction, DaemonStateMachine, RunKind};
+pub use state_machine::{ActiveRun, AudioFallback, DaemonAction, DaemonStateMachine, RunKind};
