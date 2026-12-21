@@ -1,7 +1,7 @@
 // Thin Tauri v2 IPC client with a deterministic in-memory browser preview fallback
 // so the UI works identically inside Tauri WebView and in headless/browser verification.
 
-export const FALLBACK_APP_VERSION = "2.6.1";
+export const FALLBACK_APP_VERSION = "2.6.2";
 
 const hasTauri = () => Boolean(window.__TAURI__?.core?.invoke);
 
@@ -547,10 +547,10 @@ function createPreviewStore() {
         return {
           current_version: FALLBACK_APP_VERSION,
           status: "ready",
-          latest_version: "2.6.1",
-          release_url: "https://github.com/KLIEBHAN/pulsescribe/releases/tag/v2.6.1",
+          latest_version: "2.6.2",
+          release_url: "https://github.com/KLIEBHAN/pulsescribe/releases/tag/v2.6.2",
           release_notes: "Automatic updates preview.",
-          asset_name: "PulseScribe-2.6.1-macOS-arm64-Full.dmg",
+          asset_name: "PulseScribe-2.6.2-macOS-arm64-Full.dmg",
           percent: 100,
           automatic: true,
           can_install_in_app: true,
@@ -563,10 +563,10 @@ function createPreviewStore() {
         return {
           current_version: FALLBACK_APP_VERSION,
           status: "ready",
-          latest_version: "2.6.1",
-          release_url: "https://github.com/KLIEBHAN/pulsescribe/releases/tag/v2.6.1",
+          latest_version: "2.6.2",
+          release_url: "https://github.com/KLIEBHAN/pulsescribe/releases/tag/v2.6.2",
           release_notes: "Automatic updates preview.",
-          asset_name: "PulseScribe-2.6.1-macOS-arm64-Full.dmg",
+          asset_name: "PulseScribe-2.6.2-macOS-arm64-Full.dmg",
           percent: 100,
           automatic: true,
           can_install_in_app: true,
@@ -577,6 +577,19 @@ function createPreviewStore() {
         };
       case "get_changelog":
         return [
+          {
+            version: "2.6.2",
+            date: "2026-12-21",
+            summary: "Optional secondary hotkeys for the alternate recording mode",
+            changes: [
+              {
+                title: "Secondary recording-mode hotkeys",
+                body: "Adds optional Secondary Toggle and Secondary Hold shortcuts under Settings -> General (PULSESCRIBE_SECONDARY_TOGGLE_HOTKEY / PULSESCRIBE_SECONDARY_HOLD_HOTKEY, disabled by default) to trigger the currently unselected recording mode without switching the primary mode.",
+              },
+            ],
+            note: null,
+            release_url: "https://github.com/KLIEBHAN/pulsescribe/releases/tag/v2.6.2",
+          },
           {
             version: "2.6.1",
             date: "2026-12-20",

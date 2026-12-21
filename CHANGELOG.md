@@ -7,9 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.6.2] - 2026-12-21
+
 ### Added
 
-- **Secondary recording-mode hotkeys (`PULSESCRIBE_SECONDARY_TOGGLE_HOTKEY`, `PULSESCRIBE_SECONDARY_HOLD_HOTKEY`)** – Optional global toggle and hold shortcuts under Settings → General that trigger the currently unselected recording mode (`audio_clipboard` when primary is `transcribe`, or `transcribe` when primary is `audio_clipboard`) without switching the primary mode.
+- **Secondary recording-mode hotkeys (`PULSESCRIBE_SECONDARY_TOGGLE_HOTKEY`, `PULSESCRIBE_SECONDARY_HOLD_HOTKEY`)** – Optional global toggle and hold shortcuts under Settings → General that trigger the currently unselected recording mode (`audio_clipboard` when primary is `transcribe`, or `transcribe` when primary is `audio_clipboard`) without switching the primary mode (#287).
 
 ## [2.6.1] - 2026-12-20
 
