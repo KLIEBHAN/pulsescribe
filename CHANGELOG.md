@@ -30,6 +30,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Disconnected microphones are shown** – A saved input device that is not connected now appears as
   "not connected" instead of "System Default".
+- **Saved server keys stay with their server** – Editing a server address no longer sends the saved
+  API key to the new address before you save it or test the connection.
 
 ## [2.7.0] - 2026-12-21
 

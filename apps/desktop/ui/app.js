@@ -789,6 +789,8 @@ async function saveSettingsAction() {
       updateDirtyBar();
       showToast(t("settings.saved"));
       render();
+      requestServerModels(TRANSCRIPTION_SERVER);
+      requestServerModels(REFINE_SERVER);
     } else {
       for (const [k, v] of Object.entries(submittedKeyDrafts)) {
         if (state.apiKeyDrafts[k] === v) delete state.apiKeyDrafts[k];
@@ -1014,7 +1016,7 @@ function renderServerModelRowContent(rowNode, server) {
       disabled: sm.loading || !hasUrl,
       "aria-label": t(server.refreshAria),
       title: t(server.refreshAria),
-      onClick: () => requestServerModels(server, { force: true }),
+      onClick: () => requestServerModels(server, { force: true, explicit: true }),
     }, [icon("ic-refresh", "ic ic-sm"), el("span", { text: t(server.refresh) })]),
   );
 
@@ -1085,7 +1087,17 @@ function updateServerModelRow(server) {
   }
 }
 
-function requestServerModels(server, { force = false, debounceMs = 0 } = {}) {
+// The user must ask for it before a saved key goes to an address it was not saved for.
+function wouldSendSavedKeyToNewUrl(server, url) {
+  const env = server.apiKeyEnv;
+  return Boolean(state.settings?.api_keys_configured?.[env])
+    && !(state.apiKeyDrafts[env] || "").trim()
+    && !state.apiKeyClears.has(env)
+    && url !== (state.settings[server.urlField] || "").trim();
+}
+
+// `force` ignores the cached result, `explicit` marks a click on the refresh/test button.
+function requestServerModels(server, { force = false, explicit = false, debounceMs = 0 } = {}) {
   const sm = server.models();
   if (sm.debounceTimer) {
     clearTimeout(sm.debounceTimer);
@@ -1095,22 +1107,21 @@ function requestServerModels(server, { force = false, debounceMs = 0 } = {}) {
   if (!d || !server.isActive(d)) return;
 
   const url = (d[server.urlField] || "").trim();
-  if (!url) {
-    // Nothing to reset: also ends the render -> request -> render cycle.
+  const cached = url === sm.lastUrl && (sm.loading || sm.loaded || sm.error);
+  if (!url || (!explicit && (force || !cached) && wouldSendSavedKeyToNewUrl(server, url))) {
+    // Drop the result of the previous address, if there is one.
     if (sm.lastUrl === null && !sm.loading) return;
     Object.assign(sm, emptyServerModels(), { seq: sm.seq + 1 });
     updateServerModelRow(server);
     return;
   }
 
-  if (!force && url === sm.lastUrl && (sm.loading || sm.loaded || sm.error)) {
-    return;
-  }
+  if (!force && cached) return;
 
   if (debounceMs > 0) {
     sm.debounceTimer = setTimeout(() => {
       sm.debounceTimer = null;
-      requestServerModels(server, { force });
+      requestServerModels(server, { force, explicit });
     }, debounceMs);
     return;
   }
@@ -1121,6 +1132,10 @@ function requestServerModels(server, { force = false, debounceMs = 0 } = {}) {
   sm.error = null;
   updateServerModelRow(server);
 
+  // A late response must not redraw the row while another provider is being edited there.
+  const showResult = () => {
+    if (state.draft && server.isActive(state.draft)) updateServerModelRow(server);
+  };
   invoke("list_openai_compatible_models", {
     baseUrl: url,
     apiKeyOverride: (state.apiKeyDrafts[server.apiKeyEnv] || "").trim() || null,
@@ -1134,7 +1149,7 @@ function requestServerModels(server, { force = false, debounceMs = 0 } = {}) {
       sm.models = Array.isArray(models) ? models : [];
       sm.error = null;
       if (sm.models.length === 0) sm.customInput = false;
-      updateServerModelRow(server);
+      showResult();
     })
     .catch((err) => {
       if (reqSeq !== sm.seq) return;
@@ -1142,7 +1157,7 @@ function requestServerModels(server, { force = false, debounceMs = 0 } = {}) {
       sm.loaded = false;
       sm.models = [];
       sm.error = String(err?.message || err);
-      updateServerModelRow(server);
+      showResult();
     });
 }
 
@@ -1612,7 +1627,6 @@ function renderGeneralView() {
             const testBtn = document.getElementById(REFINE_SERVER.refreshId);
             if (testBtn) testBtn.disabled = state.refineModels.loading || !e.target.value.trim();
           },
-          // Only once the address is complete: the request carries the API key.
           onChange: () => requestServerModels(REFINE_SERVER),
         }),
       ]),
@@ -3251,6 +3265,8 @@ async function bootstrap() {
   document.getElementById("btn-dismiss-error")?.addEventListener("click", clearError);
   document.getElementById("btn-save-changes")?.addEventListener("click", saveSettingsAction);
   document.getElementById("btn-discard-changes")?.addEventListener("click", () => {
+    // Results obtained with a discarded key say nothing about the saved one.
+    const keysChanged = Object.keys(state.apiKeyDrafts).length > 0 || state.apiKeyClears.size > 0;
     state.settingsRev += 1;
     state.draft = structuredClone(state.settings);
     state.apiKeyDrafts = {};
@@ -3261,8 +3277,8 @@ async function bootstrap() {
     state.dirtySettings = false;
     updateDirtyBar();
     render();
-    requestServerModels(TRANSCRIPTION_SERVER);
-    requestServerModels(REFINE_SERVER);
+    requestServerModels(TRANSCRIPTION_SERVER, { force: keysChanged });
+    requestServerModels(REFINE_SERVER, { force: keysChanged });
   });
 
   for (const btn of document.querySelectorAll("[data-theme-choice]")) {
