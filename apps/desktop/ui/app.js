@@ -613,6 +613,11 @@ function syncRefineVisibility() {
   document.getElementById("row-refine-base-url").hidden = d.refine_provider !== "openai_compatible";
   document.getElementById("audio-refine-provider-hint").hidden =
     !d.audio_refine || d.refine_provider === "openai_compatible";
+  document.getElementById("row-auto-paste").hidden = !draftProducesText(d);
+}
+
+function draftProducesText(draft) {
+  return draftUsesTranscription(draft) || Boolean(draft.audio_refine);
 }
 
 function draftUsesRefine(draft) {
@@ -1528,17 +1533,19 @@ function renderGeneralView() {
             makeSwitch(d.sound_enabled, t("general.soundTitle"), (v) => setDraftField("sound_enabled", v)),
           ]),
         ]),
-        markTranscribeOnly(
-          el("div", { className: "panel-row" }, [
-            el("div", { className: "row-copy" }, [
-              el("div", { className: "row-title", text: t("general.autoPasteTitle") }),
-              el("div", { className: "row-sub", text: t("general.autoPasteDesc", { shortcut: pasteShortcut }) }),
-            ]),
-            el("div", { className: "row-ctrl" }, [
-              makeSwitch(d.auto_paste, t("general.autoPasteTitle"), (v) => setDraftField("auto_paste", v)),
-            ]),
+        el("div", {
+          className: "panel-row",
+          id: "row-auto-paste",
+          hidden: !draftProducesText(d),
+        }, [
+          el("div", { className: "row-copy" }, [
+            el("div", { className: "row-title", text: t("general.autoPasteTitle") }),
+            el("div", { className: "row-sub", text: t("general.autoPasteDesc", { shortcut: pasteShortcut }) }),
           ]),
-        ),
+          el("div", { className: "row-ctrl" }, [
+            makeSwitch(d.auto_paste, t("general.autoPasteTitle"), (v) => setDraftField("auto_paste", v)),
+          ]),
+        ]),
         markTranscribeOnly(
           el("div", { className: "panel-row" }, [
             el("div", { className: "row-copy" }, [
