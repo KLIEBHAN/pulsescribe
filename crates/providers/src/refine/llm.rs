@@ -709,17 +709,30 @@ fn extract_choice_message_text(
             provider,
             detail: format!("{provider}-Antwort enthält keine choices"),
         })?;
-    // Never pass off an answer cut at the output limit as complete; callers keep the original.
-    if first_choice.get("finish_reason").and_then(Value::as_str) == Some("length") {
-        return Err(ProviderError::InvalidResponse {
-            provider,
-            detail: "answer truncated at the model's output limit".to_string(),
-        });
+    // Never pass off a truncated, filtered, or refused answer as complete; callers keep the
+    // original. `content: null` with `finish_reason: "stop"` stays valid: servers use it for
+    // recordings without speech.
+    let invalid = |detail: &str| ProviderError::InvalidResponse {
+        provider,
+        detail: detail.to_string(),
+    };
+    match first_choice.get("finish_reason").and_then(Value::as_str) {
+        Some("length") => return Err(invalid("answer truncated at the model's output limit")),
+        Some("content_filter") => return Err(invalid("answer blocked by the content filter")),
+        _ => {}
     }
-    let content = first_choice
+    let message = first_choice
         .get("message")
-        .and_then(|m| m.get("content"))
-        .unwrap_or(&Value::Null);
+        .filter(|message| message.is_object())
+        .ok_or_else(|| invalid("answer contains no message"))?;
+    if message
+        .get("refusal")
+        .and_then(Value::as_str)
+        .is_some_and(|refusal| !refusal.trim().is_empty())
+    {
+        return Err(invalid("model refused the request"));
+    }
+    let content = message.get("content").unwrap_or(&Value::Null);
     extract_message_content(content)
         .map_err(|detail| ProviderError::InvalidResponse { provider, detail })
 }
@@ -872,6 +885,26 @@ mod tests {
         assert_eq!(parsed.order, vec!["openai", "groq"]);
         assert!(!parsed.allow_fallbacks);
         assert!(OpenRouterRouting::parse(" ,  , ", true).is_none());
+    }
+
+    #[test]
+    fn choice_parser_rejects_incomplete_answers_but_accepts_silence() {
+        let parse = |choice: Value| {
+            extract_choice_message_text(&json!({ "choices": [choice] }).to_string(), "test")
+        };
+        for incomplete in [
+            json!({ "finish_reason": "length", "message": { "content": "Hallo" } }),
+            json!({ "finish_reason": "content_filter", "message": { "content": null } }),
+            json!({ "finish_reason": "stop", "message": { "content": null, "refusal": "No." } }),
+            json!({ "finish_reason": "stop" }),
+        ] {
+            assert!(parse(incomplete.clone()).is_err(), "{incomplete}");
+        }
+        let silence = json!({
+            "finish_reason": "stop",
+            "message": { "content": null, "refusal": null },
+        });
+        assert_eq!(parse(silence).unwrap(), "");
     }
 
     #[test]

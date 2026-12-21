@@ -19,8 +19,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- **Truncated refinements are discarded** – If a Groq, OpenRouter, or own-server model stops at its
-  output limit, the original transcript is pasted instead of the cut-off text (#291).
+- **Incomplete refinements are discarded** – If a Groq, OpenRouter, or own-server model stops at its
+  output limit, is blocked by a content filter, or refuses, the original transcript is pasted
+  instead of the incomplete answer (#291).
 
 ## [2.6.3] - 2026-12-21
 
