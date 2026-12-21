@@ -1,7 +1,7 @@
 // Thin Tauri v2 IPC client with a deterministic in-memory browser preview fallback
 // so the UI works identically inside Tauri WebView and in headless/browser verification.
 
-export const FALLBACK_APP_VERSION = "2.6.2";
+export const FALLBACK_APP_VERSION = "2.6.3";
 
 const hasTauri = () => Boolean(window.__TAURI__?.core?.invoke);
 
@@ -547,10 +547,10 @@ function createPreviewStore() {
         return {
           current_version: FALLBACK_APP_VERSION,
           status: "ready",
-          latest_version: "2.6.2",
-          release_url: "https://github.com/KLIEBHAN/pulsescribe/releases/tag/v2.6.2",
+          latest_version: "2.6.3",
+          release_url: "https://github.com/KLIEBHAN/pulsescribe/releases/tag/v2.6.3",
           release_notes: "Automatic updates preview.",
-          asset_name: "PulseScribe-2.6.2-macOS-arm64-Full.dmg",
+          asset_name: "PulseScribe-2.6.3-macOS-arm64-Full.dmg",
           percent: 100,
           automatic: true,
           can_install_in_app: true,
@@ -563,10 +563,10 @@ function createPreviewStore() {
         return {
           current_version: FALLBACK_APP_VERSION,
           status: "ready",
-          latest_version: "2.6.2",
-          release_url: "https://github.com/KLIEBHAN/pulsescribe/releases/tag/v2.6.2",
+          latest_version: "2.6.3",
+          release_url: "https://github.com/KLIEBHAN/pulsescribe/releases/tag/v2.6.3",
           release_notes: "Automatic updates preview.",
-          asset_name: "PulseScribe-2.6.2-macOS-arm64-Full.dmg",
+          asset_name: "PulseScribe-2.6.3-macOS-arm64-Full.dmg",
           percent: 100,
           automatic: true,
           can_install_in_app: true,
@@ -577,6 +577,23 @@ function createPreviewStore() {
         };
       case "get_changelog":
         return [
+          {
+            version: "2.6.3",
+            date: "2026-12-21",
+            summary: "More reliable audio-to-clipboard recordings",
+            changes: [
+              {
+                title: "Pasted audio files stay readable",
+                body: "Temporary WAV files are deleted about 5 minutes after they leave the clipboard, so uploads of already pasted files can finish.",
+              },
+              {
+                title: "Interrupted recordings are kept",
+                body: "If the microphone disconnects or the 2-hour limit is reached, the audio recorded so far is copied to the clipboard instead of being discarded.",
+              },
+            ],
+            note: null,
+            release_url: "https://github.com/KLIEBHAN/pulsescribe/releases/tag/v2.6.3",
+          },
           {
             version: "2.6.2",
             date: "2026-12-21",
