@@ -72,6 +72,8 @@ const STRINGS = {
 
     "recordingMode.transcribe": "Transcribe speech (Default)",
     "recordingMode.audio_clipboard": "Copy audio file to clipboard",
+    "recordingMode.short.transcribe": "Transcribe",
+    "recordingMode.short.audio_clipboard": "Audio Clipboard",
 
     "provider.deepgram": "Deepgram (Live Streaming)",
     "provider.openai": "OpenAI Whisper API",
@@ -141,6 +143,11 @@ const STRINGS = {
     "general.toggleHotkeyDesc": "Press once to start recording, press again to finish.",
     "general.holdHotkeyTitle": "Hold-to-Record Hotkey",
     "general.holdHotkeyDesc": "Hold to dictate and release to transcribe.",
+    "general.secondaryToggleHotkeyTitle": "Secondary Toggle ({mode})",
+    "general.secondaryToggleHotkeyDesc": "Optional toggle shortcut for {mode} without changing the primary mode.",
+    "general.secondaryHoldHotkeyTitle": "Secondary Hold ({mode})",
+    "general.secondaryHoldHotkeyDesc": "Optional push-to-talk shortcut for {mode} without changing the primary mode.",
+    "common.optional": "Optional",
     "general.micTitle": "Microphone",
     "general.micDesc": "Input device used for audio capture.",
     "general.systemDefault": "System Default",
@@ -460,6 +467,8 @@ const STRINGS = {
 
     "recordingMode.transcribe": "Sprache transkribieren (Standard)",
     "recordingMode.audio_clipboard": "Audiodatei in Zwischenablage kopieren",
+    "recordingMode.short.transcribe": "Transkription",
+    "recordingMode.short.audio_clipboard": "Audio-Zwischenablage",
 
     "provider.deepgram": "Deepgram (Live-Streaming)",
     "provider.openai": "OpenAI Whisper API",
@@ -529,6 +538,11 @@ const STRINGS = {
     "general.toggleHotkeyDesc": "Einmal drücken zum Starten, erneut drücken zum Beenden.",
     "general.holdHotkeyTitle": "Halten-Tastenkürzel",
     "general.holdHotkeyDesc": "Zum Diktieren gedrückt halten, zum Transkribieren loslassen.",
+    "general.secondaryToggleHotkeyTitle": "Sekundär: Umschalten ({mode})",
+    "general.secondaryToggleHotkeyDesc": "Optionales Umschalt-Kürzel für {mode}, ohne den Hauptmodus umzustellen.",
+    "general.secondaryHoldHotkeyTitle": "Sekundär: Halten ({mode})",
+    "general.secondaryHoldHotkeyDesc": "Optionales Halten-Kürzel für {mode}, ohne den Hauptmodus umzustellen.",
+    "common.optional": "Optional",
     "general.micTitle": "Mikrofon",
     "general.micDesc": "Eingabegerät für die Audioaufnahme.",
     "general.systemDefault": "Systemstandard",

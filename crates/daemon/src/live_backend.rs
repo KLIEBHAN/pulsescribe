@@ -951,7 +951,7 @@ impl LiveDictationBackend {
         if *self.inner.shutdown_tx.borrow() {
             return;
         }
-        if config.recording_mode.is_audio_clipboard() || config.mode != DaemonMode::Local {
+        if !config.uses_transcription() || config.mode != DaemonMode::Local {
             self.unload_local_model();
             return;
         }

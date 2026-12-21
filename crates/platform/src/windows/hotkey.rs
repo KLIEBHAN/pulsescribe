@@ -248,12 +248,13 @@ fn query_vk_state_with_desktop_check(
 struct HotkeyRule {
     keys: HashSet<WindowsKey>,
     is_hold: bool,
+    is_secondary: bool,
     triggered_in_cycle: bool,
     hold_active: bool,
 }
 
 impl HotkeyRule {
-    fn parse(raw: &str, is_hold: bool) -> Result<Self, PlatformError> {
+    fn parse(raw: &str, is_hold: bool, is_secondary: bool) -> Result<Self, PlatformError> {
         let normalized = normalize_windows_hotkey(Some(raw)).map_err(PlatformError::Hotkey)?;
         if normalized.is_empty() {
             return Err(PlatformError::Hotkey("empty Windows hotkey".into()));
@@ -265,9 +266,42 @@ impl HotkeyRule {
         Ok(Self {
             keys,
             is_hold,
+            is_secondary,
             triggered_in_cycle: false,
             hold_active: false,
         })
+    }
+
+    const fn toggle_event(&self) -> HotkeyEvent {
+        if self.is_secondary {
+            HotkeyEvent::SecondaryToggle
+        } else {
+            HotkeyEvent::Toggle
+        }
+    }
+
+    const fn hold_down_event(&self) -> HotkeyEvent {
+        if self.is_secondary {
+            HotkeyEvent::SecondaryHoldDown {
+                source: HotkeySource::WindowsHook,
+            }
+        } else {
+            HotkeyEvent::HoldDown {
+                source: HotkeySource::WindowsHook,
+            }
+        }
+    }
+
+    const fn hold_up_event(&self) -> HotkeyEvent {
+        if self.is_secondary {
+            HotkeyEvent::SecondaryHoldUp {
+                source: HotkeySource::WindowsHook,
+            }
+        } else {
+            HotkeyEvent::HoldUp {
+                source: HotkeySource::WindowsHook,
+            }
+        }
     }
 }
 
@@ -279,17 +313,20 @@ struct WindowsHotkeyMatcher {
 
 impl WindowsHotkeyMatcher {
     fn from_binding(binding: &HotkeyBinding) -> Result<Self, PlatformError> {
-        if windows_hotkeys_conflict(binding.toggle.as_deref(), binding.hold.as_deref()) {
-            return Err(PlatformError::Hotkey(
-                "toggle and hold hotkeys overlap".into(),
-            ));
+        let slots: Vec<(&str, bool, bool)> = binding.configured_slots().collect();
+        for i in 0..slots.len() {
+            for j in (i + 1)..slots.len() {
+                if windows_hotkeys_conflict(Some(slots[i].0), Some(slots[j].0)) {
+                    return Err(PlatformError::Hotkey(format!(
+                        "hotkeys overlap ({} and {})",
+                        slots[i].0, slots[j].0
+                    )));
+                }
+            }
         }
-        let mut rules = Vec::new();
-        if let Some(ref toggle) = binding.toggle {
-            rules.push(HotkeyRule::parse(toggle, false)?);
-        }
-        if let Some(ref hold) = binding.hold {
-            rules.push(HotkeyRule::parse(hold, true)?);
+        let mut rules = Vec::with_capacity(slots.len());
+        for (raw, is_hold, is_secondary) in slots {
+            rules.push(HotkeyRule::parse(raw, is_hold, is_secondary)?);
         }
         Ok(Self {
             rules,
@@ -337,9 +374,7 @@ impl WindowsHotkeyMatcher {
                     rule.triggered_in_cycle = false;
                     if rule.is_hold && rule.hold_active {
                         rule.hold_active = false;
-                        events.push(HotkeyEvent::HoldUp {
-                            source: HotkeySource::WindowsHook,
-                        });
+                        events.push(rule.hold_up_event());
                     }
                 }
             }
@@ -369,11 +404,9 @@ impl WindowsHotkeyMatcher {
             rule.triggered_in_cycle = true;
             if rule.is_hold {
                 rule.hold_active = true;
-                events.push(HotkeyEvent::HoldDown {
-                    source: HotkeySource::WindowsHook,
-                });
+                events.push(rule.hold_down_event());
             } else {
-                events.push(HotkeyEvent::Toggle);
+                events.push(rule.toggle_event());
             }
         }
         events
@@ -389,9 +422,7 @@ impl WindowsHotkeyMatcher {
                 rule.triggered_in_cycle = false;
                 if rule.is_hold && rule.hold_active {
                     rule.hold_active = false;
-                    events.push(HotkeyEvent::HoldUp {
-                        source: HotkeySource::WindowsHook,
-                    });
+                    events.push(rule.hold_up_event());
                 }
             }
         }
@@ -818,6 +849,50 @@ mod tests {
     fn matcher_rejects_overlapping_toggle_and_hold() {
         let binding = HotkeyBinding::new(Some("ctrl+win+r".into()), Some("ctrl+win".into()));
         assert!(WindowsHotkeyMatcher::from_binding(&binding).is_err());
+
+        let sec_conflict = HotkeyBinding::with_secondary(
+            Some("ctrl+alt+r".into()),
+            Some("ctrl+win".into()),
+            Some("ctrl+alt+r".into()),
+            None,
+        );
+        assert!(WindowsHotkeyMatcher::from_binding(&sec_conflict).is_err());
+    }
+
+    #[test]
+    fn matcher_emits_secondary_toggle_and_hold_events() {
+        let binding = HotkeyBinding::with_secondary(
+            Some("ctrl+alt+r".into()),
+            Some("ctrl+win".into()),
+            Some("ctrl+alt+a".into()),
+            Some("alt+win".into()),
+        );
+        let mut matcher = WindowsHotkeyMatcher::from_binding(&binding).unwrap();
+
+        assert!(matcher
+            .on_key_down(VK_LCONTROL.0, |_| Some(true))
+            .is_empty());
+        assert!(matcher.on_key_down(VK_LMENU.0, |_| Some(true)).is_empty());
+        assert_eq!(
+            matcher.on_key_down(b'A' as u16, |_| Some(true)),
+            vec![HotkeyEvent::SecondaryToggle]
+        );
+        assert!(matcher.on_key_up(b'A' as u16).is_empty());
+        assert!(matcher.on_key_up(VK_LCONTROL.0).is_empty());
+
+        // Alt is still down; pressing Win fires SecondaryHoldDown, releasing ends it.
+        assert_eq!(
+            matcher.on_key_down(VK_LWIN.0, |_| Some(true)),
+            vec![HotkeyEvent::SecondaryHoldDown {
+                source: HotkeySource::WindowsHook
+            }]
+        );
+        assert_eq!(
+            matcher.on_key_up(VK_LWIN.0),
+            vec![HotkeyEvent::SecondaryHoldUp {
+                source: HotkeySource::WindowsHook
+            }]
+        );
     }
 
     #[test]

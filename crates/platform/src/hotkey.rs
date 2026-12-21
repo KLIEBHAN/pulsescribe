@@ -28,25 +28,52 @@ impl HotkeySource {
             Self::Mock => "mock",
         }
     }
+
+    /// Separate hold source identifier for secondary-mode hold shortcuts so primary and
+    /// secondary hold releases cannot cancel each other in `HoldHotkeyState`.
+    pub const fn as_secondary_source_id(self) -> &'static str {
+        match self {
+            Self::Carbon => "carbon:secondary",
+            Self::EventTap => "event_tap:secondary",
+            Self::WindowsHook => "windows_hook:secondary",
+            Self::Mock => "mock:secondary",
+        }
+    }
 }
 
 /// Typed event delivered by a [`HotkeyBackend`] to the daemon state machine.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum HotkeyEvent {
-    /// Toggle hotkey pressed (start if idle, stop if recording).
+    /// Primary toggle hotkey pressed (start if idle, stop if recording).
     Toggle,
-    /// Hold-to-record hotkey pressed by `source`.
+    /// Primary hold-to-record hotkey pressed by `source`.
     HoldDown { source: HotkeySource },
-    /// Hold-to-record hotkey released by `source`.
+    /// Primary hold-to-record hotkey released by `source`.
     HoldUp { source: HotkeySource },
+    /// Secondary toggle hotkey pressed (starts recording in the alternate recording mode).
+    SecondaryToggle,
+    /// Secondary hold-to-record hotkey pressed by `source` (alternate recording mode).
+    SecondaryHoldDown { source: HotkeySource },
+    /// Secondary hold-to-record hotkey released by `source`.
+    SecondaryHoldUp { source: HotkeySource },
 }
 
 impl HotkeyEvent {
     pub const fn kind(self) -> HotkeyKind {
         match self {
-            Self::Toggle => HotkeyKind::Toggle,
-            Self::HoldDown { .. } | Self::HoldUp { .. } => HotkeyKind::Hold,
+            Self::Toggle | Self::SecondaryToggle => HotkeyKind::Toggle,
+            Self::HoldDown { .. }
+            | Self::HoldUp { .. }
+            | Self::SecondaryHoldDown { .. }
+            | Self::SecondaryHoldUp { .. } => HotkeyKind::Hold,
         }
+    }
+
+    pub const fn is_secondary(self) -> bool {
+        matches!(
+            self,
+            Self::SecondaryToggle | Self::SecondaryHoldDown { .. } | Self::SecondaryHoldUp { .. }
+        )
     }
 }
 
@@ -55,18 +82,50 @@ impl HotkeyEvent {
 pub struct HotkeyBinding {
     pub toggle: Option<String>,
     pub hold: Option<String>,
+    pub secondary_toggle: Option<String>,
+    pub secondary_hold: Option<String>,
 }
 
 impl HotkeyBinding {
     pub fn new(toggle: Option<String>, hold: Option<String>) -> Self {
+        Self::with_secondary(toggle, hold, None, None)
+    }
+
+    pub fn with_secondary(
+        toggle: Option<String>,
+        hold: Option<String>,
+        secondary_toggle: Option<String>,
+        secondary_hold: Option<String>,
+    ) -> Self {
         Self {
             toggle: normalize_opt(toggle),
             hold: normalize_opt(hold),
+            secondary_toggle: normalize_opt(secondary_toggle),
+            secondary_hold: normalize_opt(secondary_hold),
         }
     }
 
     pub fn is_empty(&self) -> bool {
-        self.toggle.is_none() && self.hold.is_none()
+        self.toggle.is_none()
+            && self.hold.is_none()
+            && self.secondary_toggle.is_none()
+            && self.secondary_hold.is_none()
+    }
+
+    pub fn has_secondary(&self) -> bool {
+        self.secondary_toggle.is_some() || self.secondary_hold.is_some()
+    }
+
+    /// Iterate all configured `(hotkey, is_hold, is_secondary)` slots in canonical order.
+    pub fn configured_slots(&self) -> impl Iterator<Item = (&str, bool, bool)> {
+        [
+            (self.toggle.as_deref(), false, false),
+            (self.hold.as_deref(), true, false),
+            (self.secondary_toggle.as_deref(), false, true),
+            (self.secondary_hold.as_deref(), true, true),
+        ]
+        .into_iter()
+        .filter_map(|(hk, is_hold, is_secondary)| hk.map(|s| (s, is_hold, is_secondary)))
     }
 }
 

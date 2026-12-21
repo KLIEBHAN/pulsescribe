@@ -14,7 +14,8 @@ use pulsescribe_core::daemon_status_feedback::{
 };
 use pulsescribe_core::env::parse_bool;
 use pulsescribe_core::hotkey::{
-    normalize_windows_hotkey, validate_macos_hotkey_change, windows_hotkeys_conflict,
+    macos_hotkeys_conflict, normalize_windows_hotkey, validate_macos_hotkey_change,
+    windows_hotkeys_conflict,
 };
 use pulsescribe_core::onboarding::{OnboardingChoice, OnboardingStep};
 use pulsescribe_core::paths::{ensure_private_dir, AppPaths};
@@ -92,6 +93,8 @@ pub struct AppStatePayload {
     pub local_capabilities: LocalRuntimeCapabilities,
     pub toggle_hotkey: Option<String>,
     pub hold_hotkey: Option<String>,
+    pub secondary_toggle_hotkey: Option<String>,
+    pub secondary_hold_hotkey: Option<String>,
     pub recording_mode: String,
     pub mode: String,
     pub ui_language: String,
@@ -122,6 +125,8 @@ pub struct SettingsPayload {
     pub input_device: String,
     pub toggle_hotkey: String,
     pub hold_hotkey: String,
+    pub secondary_toggle_hotkey: String,
+    pub secondary_hold_hotkey: String,
     pub transcribing_timeout_secs: f64,
     pub openai_compatible_base_url: String,
     pub openai_compatible_model: String,
@@ -155,6 +160,8 @@ pub struct SaveSettingsInput {
     pub input_device: Option<String>,
     pub toggle_hotkey: Option<String>,
     pub hold_hotkey: Option<String>,
+    pub secondary_toggle_hotkey: Option<String>,
+    pub secondary_hold_hotkey: Option<String>,
     pub transcribing_timeout_secs: Option<f64>,
     pub openai_compatible_base_url: Option<String>,
     pub openai_compatible_model: Option<String>,
@@ -389,6 +396,8 @@ pub fn build_settings_payload(store: &PreferencesStore, cfg: &DaemonConfig) -> S
         input_device: cfg.input_device.clone().unwrap_or_default(),
         toggle_hotkey: cfg.hotkeys.toggle.clone().unwrap_or_default(),
         hold_hotkey: cfg.hotkeys.hold.clone().unwrap_or_default(),
+        secondary_toggle_hotkey: cfg.hotkeys.secondary_toggle.clone().unwrap_or_default(),
+        secondary_hold_hotkey: cfg.hotkeys.secondary_hold.clone().unwrap_or_default(),
         transcribing_timeout_secs: cfg.timings.transcribing_timeout.as_secs_f64(),
         openai_compatible_base_url: cfg
             .provider_env
@@ -521,6 +530,20 @@ pub fn build_env_updates(
         updates.push(("PULSESCRIBE_HOTKEY".to_owned(), None));
         updates.push(("PULSESCRIBE_HOTKEY_MODE".to_owned(), None));
     }
+    if let Some(ref val) = patch.secondary_toggle_hotkey {
+        let trimmed = val.trim().to_ascii_lowercase();
+        updates.push((
+            "PULSESCRIBE_SECONDARY_TOGGLE_HOTKEY".to_owned(),
+            (!trimmed.is_empty()).then_some(trimmed),
+        ));
+    }
+    if let Some(ref val) = patch.secondary_hold_hotkey {
+        let trimmed = val.trim().to_ascii_lowercase();
+        updates.push((
+            "PULSESCRIBE_SECONDARY_HOLD_HOTKEY".to_owned(),
+            (!trimmed.is_empty()).then_some(trimmed),
+        ));
+    }
     if let Some(secs) = patch.transcribing_timeout_secs {
         if secs.is_finite() {
             let clamped = secs.clamp(5.0, 300.0);
@@ -556,6 +579,71 @@ pub fn build_env_updates(
     }
 
     Ok(updates)
+}
+
+/// Validate a proposed hotkey change for `platform` against optional peer shortcuts.
+#[allow(clippy::too_many_arguments)]
+pub fn validate_hotkey_for_platform_with_peers<F>(
+    platform: PlatformKind,
+    kind: HotkeyKind,
+    raw_value: &str,
+    toggle_current: &str,
+    hold_current: &str,
+    replace_other: bool,
+    other_hotkeys: Option<&[String]>,
+    input_monitoring_allowed: bool,
+    carbon_probe: F,
+) -> HotkeyValidationResult
+where
+    F: FnOnce(pulsescribe_core::CarbonHotkey) -> bool,
+{
+    let effective_replace_other = replace_other || other_hotkeys.is_some();
+    let base = validate_hotkey_for_platform(
+        platform,
+        kind,
+        raw_value,
+        toggle_current,
+        hold_current,
+        effective_replace_other,
+        input_monitoring_allowed,
+        carbon_probe,
+    );
+    if base.level == HotkeyValidationLevel::Error || base.normalized.is_empty() {
+        return base;
+    }
+
+    if let Some(peers) = other_hotkeys {
+        for peer in peers {
+            let peer_norm = peer.trim().to_ascii_lowercase();
+            if peer_norm.is_empty() {
+                continue;
+            }
+            if platform.is_macos() {
+                if base.normalized == peer_norm {
+                    return HotkeyValidationResult {
+                        normalized: base.normalized,
+                        level: HotkeyValidationLevel::Error,
+                        message: Some("Hotkeys can't use the same shortcut.".to_owned()),
+                    };
+                }
+                if macos_hotkeys_conflict(Some(&base.normalized), Some(&peer_norm)) {
+                    return HotkeyValidationResult {
+                        normalized: base.normalized,
+                        level: HotkeyValidationLevel::Error,
+                        message: Some("Hotkeys can't overlap.".to_owned()),
+                    };
+                }
+            } else if windows_hotkeys_conflict(Some(&base.normalized), Some(&peer_norm)) {
+                return HotkeyValidationResult {
+                    normalized: base.normalized,
+                    level: HotkeyValidationLevel::Error,
+                    message: Some(format!("Conflicts with another hotkey ({peer_norm}).")),
+                };
+            }
+        }
+    }
+
+    base
 }
 
 /// Validate a proposed hotkey change for `platform` using the supplied macOS Carbon probe.
@@ -725,6 +813,8 @@ pub fn get_app_state(state: State<'_, DesktopState>) -> AppStatePayload {
         local_capabilities: LocalRuntimeCapabilities::current(),
         toggle_hotkey: cfg.hotkeys.toggle,
         hold_hotkey: cfg.hotkeys.hold,
+        secondary_toggle_hotkey: cfg.hotkeys.secondary_toggle,
+        secondary_hold_hotkey: cfg.hotkeys.secondary_hold,
         recording_mode: cfg.recording_mode.as_str().to_owned(),
         mode: cfg.mode.as_str().to_owned(),
         ui_language: ui_language.to_owned(),
@@ -818,6 +908,7 @@ pub fn validate_hotkey(
     toggle_current: String,
     hold_current: String,
     replace_other: bool,
+    other_hotkeys: Option<Vec<String>>,
 ) -> HotkeyValidationResult {
     let kind = HotkeyKind::from_str_or_toggle(&kind);
     let input_monitoring = state.permissions.has_input_monitoring();
@@ -825,13 +916,14 @@ pub fn validate_hotkey(
     let probe = pulsescribe_platform::macos::probe_carbon_hotkey;
     #[cfg(not(target_os = "macos"))]
     let probe = |_: pulsescribe_core::CarbonHotkey| true;
-    validate_hotkey_for_platform(
+    validate_hotkey_for_platform_with_peers(
         PlatformKind::current(),
         kind,
         &value,
         &toggle_current,
         &hold_current,
         replace_other,
+        other_hotkeys.as_deref(),
         input_monitoring,
         probe,
     )
@@ -1869,6 +1961,47 @@ mod tests {
             |_| false,
         );
         assert_eq!(mac_reserved.level, HotkeyValidationLevel::Error);
+
+        // Multi-slot peer validation catches conflicts against primary or secondary shortcuts.
+        let peers = vec!["f19".to_owned(), "fn".to_owned(), "f18".to_owned()];
+        let sec_dup = validate_hotkey_for_platform_with_peers(
+            PlatformKind::MacOs,
+            HotkeyKind::Toggle,
+            "f19",
+            "",
+            "",
+            true,
+            Some(&peers),
+            true,
+            |_| true,
+        );
+        assert_eq!(sec_dup.level, HotkeyValidationLevel::Error);
+
+        let sec_ok = validate_hotkey_for_platform_with_peers(
+            PlatformKind::MacOs,
+            HotkeyKind::Toggle,
+            "f17",
+            "",
+            "",
+            true,
+            Some(&peers),
+            true,
+            |_| true,
+        );
+        assert_eq!(sec_ok.level, HotkeyValidationLevel::Ok);
+
+        let win_sec_overlap = validate_hotkey_for_platform_with_peers(
+            PlatformKind::Windows,
+            HotkeyKind::Hold,
+            "ctrl+win+a",
+            "",
+            "",
+            true,
+            Some(&["ctrl+win".to_owned()]),
+            true,
+            |_| true,
+        );
+        assert_eq!(win_sec_overlap.level, HotkeyValidationLevel::Error);
     }
 
     #[test]
@@ -1949,6 +2082,8 @@ mod tests {
         let audio_clip_patch = SaveSettingsInput {
             recording_mode: Some("audio_clipboard".to_owned()),
             audio_auto_paste: Some(true),
+            secondary_toggle_hotkey: Some(" F18 ".to_owned()),
+            secondary_hold_hotkey: Some("".to_owned()),
             ..SaveSettingsInput::default()
         };
         assert_eq!(
@@ -1962,6 +2097,11 @@ mod tests {
                     "PULSESCRIBE_AUDIO_AUTO_PASTE".to_owned(),
                     Some("true".to_owned())
                 ),
+                (
+                    "PULSESCRIBE_SECONDARY_TOGGLE_HOTKEY".to_owned(),
+                    Some("f18".to_owned())
+                ),
+                ("PULSESCRIBE_SECONDARY_HOLD_HOTKEY".to_owned(), None),
             ]
         );
 

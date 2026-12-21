@@ -51,7 +51,7 @@ const state = {
   draft: null,
   apiKeyDrafts: {},
   apiKeyClears: new Set(),
-  hotkeyValidation: { toggle: null, hold: null },
+  hotkeyValidation: { toggle: null, hold: null, secondary_toggle: null, secondary_hold: null },
   serverModels: {
     seq: 0,
     lastUrl: null,
@@ -335,7 +335,7 @@ async function loadRouteData(route, seq) {
         state.models = models;
       }
       if (
-        state.draft?.recording_mode !== "audio_clipboard" &&
+        draftUsesTranscription(state.draft) &&
         state.draft?.mode === "openai_compatible"
       ) {
         requestServerModels();
@@ -579,33 +579,84 @@ function setDraftField(key, value) {
 }
 
 const EMPTY_HOTKEY_OK = { normalized: "", level: "ok", message: null };
+const HOTKEY_SLOTS = ["toggle", "hold", "secondary_toggle", "secondary_hold"];
 
-async function validateSingleHotkey(kind, value, otherProposed) {
+function emptyHotkeyValidation() {
+  return { toggle: null, hold: null, secondary_toggle: null, secondary_hold: null };
+}
+
+function draftHasSecondaryHotkeys(draft) {
+  if (!draft) return false;
+  return Boolean(
+    (draft.secondary_toggle_hotkey || "").trim() ||
+    (draft.secondary_hold_hotkey || "").trim(),
+  );
+}
+
+function draftUsesTranscription(draft) {
+  if (!draft) return true;
+  return draft.recording_mode !== "audio_clipboard" || draftHasSecondaryHotkeys(draft);
+}
+
+function draftUsesAudioClipboard(draft) {
+  if (!draft) return false;
+  return draft.recording_mode === "audio_clipboard" || draftHasSecondaryHotkeys(draft);
+}
+
+function syncRecordingModeVisibility() {
+  const d = state.draft;
+  if (!d) return;
+  const usesAudio = draftUsesAudioClipboard(d);
+  const usesTranscribe = draftUsesTranscription(d);
+  const audioRow = document.getElementById("row-audio-auto-paste");
+  if (audioRow) audioRow.hidden = !usesAudio;
+  let becameTranscribeVisible = false;
+  for (const node of document.querySelectorAll("[data-requires-transcribe='1']")) {
+    if (node.hidden && usesTranscribe) becameTranscribeVisible = true;
+    node.hidden = !usesTranscribe;
+  }
+  if (!usesTranscribe && state.serverModels.debounceTimer) {
+    clearTimeout(state.serverModels.debounceTimer);
+    state.serverModels.debounceTimer = null;
+  } else if (becameTranscribeVisible && d.mode === "openai_compatible") {
+    requestServerModels();
+  }
+}
+
+async function validateSingleHotkey(slot, value, otherProposedList) {
   const trimmed = (value ?? "").trim();
-  // Empty disables that slot (e.g. macOS defaults to toggle="" and hold="fn").
+  // Empty disables that slot (e.g. macOS defaults to toggle="" and hold="fn", and secondary
+  // hotkeys are opt-in and empty by default).
   if (!trimmed) return EMPTY_HOTKEY_OK;
-  const savedToggle = state.settings?.toggle_hotkey ?? "";
-  const savedHold = state.settings?.hold_hotkey ?? "";
+  const kind = slot === "hold" || slot === "secondary_hold" ? "hold" : "toggle";
+  const savedCurrent = state.settings?.[`${slot}_hotkey`] ?? "";
   return invoke("validate_hotkey", {
     kind,
     value: trimmed,
     // Pass the persisted hotkey for the slot being validated so the backend only
-    // skips Carbon probing for our own already-registered shortcut, and pass the
-    // proposed draft for the opposite slot so pair conflicts are still caught.
-    toggleCurrent: kind === "toggle" ? savedToggle : (otherProposed ?? ""),
-    holdCurrent: kind === "hold" ? savedHold : (otherProposed ?? ""),
-    replaceOther: false,
+    // skips Carbon probing for our own already-registered shortcut, and pass all
+    // other proposed slots via `otherHotkeys` so any pairwise conflict is caught.
+    toggleCurrent: kind === "toggle" ? savedCurrent : "",
+    holdCurrent: kind === "hold" ? savedCurrent : "",
+    replaceOther: true,
+    otherHotkeys: otherProposedList,
   });
 }
 
-async function validateHotkeyPair(toggleValue, holdValue) {
-  const toggleStr = (toggleValue ?? "").trim();
-  const holdStr = (holdValue ?? "").trim();
-  const [toggleRes, holdRes] = await Promise.all([
-    validateSingleHotkey("toggle", toggleStr, holdStr),
-    validateSingleHotkey("hold", holdStr, toggleStr),
-  ]);
-  return { toggle: toggleRes, hold: holdRes };
+async function validateAllHotkeys(draft) {
+  const values = {
+    toggle: (draft?.toggle_hotkey ?? "").trim(),
+    hold: (draft?.hold_hotkey ?? "").trim(),
+    secondary_toggle: (draft?.secondary_toggle_hotkey ?? "").trim(),
+    secondary_hold: (draft?.secondary_hold_hotkey ?? "").trim(),
+  };
+  const results = await Promise.all(
+    HOTKEY_SLOTS.map((slot) => {
+      const others = HOTKEY_SLOTS.filter((s) => s !== slot).map((s) => values[s]);
+      return validateSingleHotkey(slot, values[slot], others);
+    }),
+  );
+  return Object.fromEntries(HOTKEY_SLOTS.map((slot, idx) => [slot, results[idx]]));
 }
 
 async function saveSettingsAction() {
@@ -633,18 +684,13 @@ async function saveSettingsAction() {
     }
   }
 
-  const validation = await runSafe(() =>
-    validateHotkeyPair(submittedDraft.toggle_hotkey, submittedDraft.hold_hotkey),
-  );
+  const validation = await runSafe(() => validateAllHotkeys(submittedDraft));
   if (!validation) return;
   state.hotkeyValidation = validation;
-  updateHotkeyNoteNode("toggle");
-  updateHotkeyNoteNode("hold");
-  const invalidHotkey = validation.toggle?.level === "error"
-    ? validation.toggle
-    : validation.hold?.level === "error"
-    ? validation.hold
-    : null;
+  for (const slot of HOTKEY_SLOTS) updateHotkeyNoteNode(slot);
+  const invalidHotkey = HOTKEY_SLOTS
+    .map((slot) => validation[slot])
+    .find((res) => res?.level === "error") || null;
   if (invalidHotkey) {
     showError(invalidHotkey.message || t("settings.fixHotkey"));
     return;
@@ -672,6 +718,8 @@ async function saveSettingsAction() {
     input_device: submittedDraft.input_device,
     toggle_hotkey: submittedDraft.toggle_hotkey,
     hold_hotkey: submittedDraft.hold_hotkey,
+    secondary_toggle_hotkey: submittedDraft.secondary_toggle_hotkey ?? "",
+    secondary_hold_hotkey: submittedDraft.secondary_hold_hotkey ?? "",
     transcribing_timeout_secs: Number(submittedDraft.transcribing_timeout_secs) || 45,
     openai_compatible_base_url: submittedDraft.openai_compatible_base_url,
     openai_compatible_model: submittedDraft.openai_compatible_model,
@@ -688,7 +736,7 @@ async function saveSettingsAction() {
       state.draft = structuredClone(saved);
       state.apiKeyDrafts = {};
       state.apiKeyClears.clear();
-      state.hotkeyValidation = { toggle: null, hold: null };
+      state.hotkeyValidation = emptyHotkeyValidation();
       state.dirtySettings = false;
       updateDirtyBar();
       showToast(t("settings.saved"));
@@ -725,15 +773,15 @@ function updateHotkeyNoteNode(slot) {
   host.replaceChildren(el("span", { className: `badge ${cls}`, text: v.message }));
 }
 
-async function validateHotkeyField(kind, value) {
+async function validateHotkeyField(slot, value) {
   await runSafe(async () => {
-    const otherProposed = kind === "toggle"
-      ? (state.draft?.hold_hotkey ?? state.settings?.hold_hotkey ?? "")
-      : (state.draft?.toggle_hotkey ?? state.settings?.toggle_hotkey ?? "");
-    const res = await validateSingleHotkey(kind, value, otherProposed);
-    state.hotkeyValidation[kind] = res;
+    const others = HOTKEY_SLOTS
+      .filter((s) => s !== slot)
+      .map((s) => state.draft?.[`${s}_hotkey`] ?? state.settings?.[`${s}_hotkey`] ?? "");
+    const res = await validateSingleHotkey(slot, value, others);
+    state.hotkeyValidation[slot] = res;
     // Update badge in place so focus on the next Tab target is never stolen.
-    updateHotkeyNoteNode(kind);
+    updateHotkeyNoteNode(slot);
   });
 }
 
@@ -922,7 +970,7 @@ function requestServerModels({ force = false, debounceMs = 0 } = {}) {
     sm.debounceTimer = null;
   }
   const d = state.draft;
-  if (!d || d.recording_mode === "audio_clipboard" || d.mode !== "openai_compatible") return;
+  if (!d || !draftUsesTranscription(d) || d.mode !== "openai_compatible") return;
 
   const url = (d.openai_compatible_base_url || "").trim();
   if (!url) {
@@ -991,9 +1039,40 @@ function renderGeneralView() {
   const stack = el("div", { className: "page-stack" });
   const recordingMode = d.recording_mode === "audio_clipboard" ? "audio_clipboard" : "transcribe";
   const isAudioClipboard = recordingMode === "audio_clipboard";
+  const usesAudioClipboard = draftUsesAudioClipboard(d);
+  const usesTranscribe = draftUsesTranscription(d);
+  const alternateMode = isAudioClipboard ? "transcribe" : "audio_clipboard";
+  const alternateModeShort = t(`recordingMode.short.${alternateMode}`);
   const pasteShortcut = state.app?.paste_shortcut || "⌘V";
 
+  const markTranscribeOnly = (node) => {
+    node.dataset.requiresTranscribe = "1";
+    node.hidden = !usesTranscribe;
+    return node;
+  };
+
   // 1. Dictation & Recording Mode
+  const audioAutoPasteSwitch = makeSwitch(
+    Boolean(d.audio_auto_paste),
+    t("general.audioAutoPasteTitle"),
+    (v) => setDraftField("audio_auto_paste", v),
+  );
+  audioAutoPasteSwitch.id = "switch-audio-auto-paste";
+  const audioAutoPasteRow = el("div", {
+    className: "panel-row",
+    id: "row-audio-auto-paste",
+    hidden: !usesAudioClipboard,
+  }, [
+    el("div", { className: "row-copy" }, [
+      el("div", { className: "row-title", text: t("general.audioAutoPasteTitle") }),
+      el("div", {
+        className: "row-sub",
+        text: t("general.audioAutoPasteDesc", { shortcut: pasteShortcut }),
+      }),
+    ]),
+    el("div", { className: "row-ctrl" }, [audioAutoPasteSwitch]),
+  ]);
+
   const providerPanel = el("div", { className: "panel" }, [
     el("div", { className: "panel-row" }, [
       el("div", { className: "row-copy" }, [
@@ -1012,12 +1091,12 @@ function renderGeneralView() {
           "aria-label": t("general.recordingModeTitle"),
           onChange: (e) => {
             setDraftField("recording_mode", e.target.value);
-            if (e.target.value === "audio_clipboard" && state.serverModels.debounceTimer) {
+            if (!draftUsesTranscription(state.draft) && state.serverModels.debounceTimer) {
               clearTimeout(state.serverModels.debounceTimer);
               state.serverModels.debounceTimer = null;
             }
             render();
-            if (e.target.value !== "audio_clipboard" && state.draft?.mode === "openai_compatible") {
+            if (draftUsesTranscription(state.draft) && state.draft?.mode === "openai_compatible") {
               requestServerModels();
             }
           },
@@ -1035,29 +1114,8 @@ function renderGeneralView() {
         ]),
       ]),
     ]),
-  ]);
-
-  if (isAudioClipboard) {
-    const audioAutoPasteSwitch = makeSwitch(
-      Boolean(d.audio_auto_paste),
-      t("general.audioAutoPasteTitle"),
-      (v) => setDraftField("audio_auto_paste", v),
-    );
-    audioAutoPasteSwitch.id = "switch-audio-auto-paste";
-    providerPanel.append(
-      el("div", { className: "panel-row" }, [
-        el("div", { className: "row-copy" }, [
-          el("div", { className: "row-title", text: t("general.audioAutoPasteTitle") }),
-          el("div", {
-            className: "row-sub",
-            text: t("general.audioAutoPasteDesc", { shortcut: pasteShortcut }),
-          }),
-        ]),
-        el("div", { className: "row-ctrl" }, [audioAutoPasteSwitch]),
-      ]),
-    );
-  } else {
-    providerPanel.append(
+    audioAutoPasteRow,
+    markTranscribeOnly(
       el("div", { className: "panel-row" }, [
         el("div", { className: "row-copy" }, [
           el("div", { className: "row-title", text: t("general.providerTitle") }),
@@ -1075,17 +1133,17 @@ function renderGeneralView() {
                 state.serverModels.debounceTimer = null;
               }
               render();
-              if (e.target.value === "openai_compatible") {
+              if (draftUsesTranscription(state.draft) && e.target.value === "openai_compatible") {
                 requestServerModels();
               }
             },
           }, PROVIDER_IDS.map((id) => el("option", { value: id, text: t(`provider.${id}`), selected: d.mode === id }))),
         ]),
       ]),
-    );
-  }
+    ),
+  ]);
 
-  if (!isAudioClipboard && d.mode === "local") {
+  if (d.mode === "local") {
     const offlineModels = (state.models?.models || []).filter((m) => m.engine !== STREAMING_PREVIEW_ENGINE);
     const nemotronInstalled = Boolean(
       (state.models?.models || []).find((m) => m.engine === STREAMING_PREVIEW_ENGINE)?.installed,
@@ -1119,139 +1177,153 @@ function renderGeneralView() {
     const formatLocalModelOption = (m) => `${m.display_name || m.id}${m.installed ? t("general.installedSuffix") : ""}`;
     const selectedLocalModel = modelOptions.find((m) => m.id === d.local_model) || modelOptions[0];
     providerPanel.append(
-      el("div", { className: "panel-row" }, [
-        el("div", { className: "row-copy" }, [
-          el("div", { className: "row-title", text: t("general.localModelTitle") }),
-          el("div", { className: "row-sub", text: t("general.localModelDesc") }),
-        ]),
-        el("div", { className: "row-ctrl" }, [
-          el("select", {
-            className: "select",
-            id: "setting-local-model",
-            "aria-label": t("general.localModelTitle"),
-            title: selectedLocalModel ? formatLocalModelOption(selectedLocalModel) : "",
-            onChange: (e) => {
-              setDraftField("local_model", e.target.value);
-              const picked = modelOptions.find((m) => m.id === e.target.value);
-              e.target.title = picked ? formatLocalModelOption(picked) : "";
-              const hint = document.getElementById("local-preview-hint");
-              if (hint) {
-                hint.textContent = localPreviewHintText(
-                  state.draft?.local_preview || "true",
-                  e.target.value,
-                );
-              }
-            },
-          }, modelOptions.map((m) =>
-            el("option", { value: m.id, text: formatLocalModelOption(m), selected: d.local_model === m.id }),
-          )),
-          el("button", { type: "button", className: "btn", text: t("common.manage"), onClick: () => navigate("models") }),
-        ]),
-      ]),
-      el("div", { className: "panel-row" }, [
-        el("div", { className: "row-copy" }, [
-          el("div", { className: "row-title", text: t("general.localPreviewTitle") }),
-          el("div", {
-            className: "row-sub",
-            id: "local-preview-hint",
-            text: localPreviewHintText(previewMode, d.local_model),
-          }),
-        ]),
-        el("div", { className: "row-ctrl" }, [
-          el("select", {
-            className: "select",
-            id: "setting-local-preview",
-            "aria-label": t("general.localPreviewTitle"),
-            onChange: (e) => {
-              setDraftField("local_preview", e.target.value);
-              const hint = document.getElementById("local-preview-hint");
-              if (hint) hint.textContent = localPreviewHintText(e.target.value);
-            },
-          }, [
-            el("option", { value: "true", text: t("general.localPreviewActive"), selected: previewMode === "true" }),
-            el("option", { value: "streaming", text: t("general.localPreviewStreaming"), selected: previewMode === "streaming" }),
-            el("option", { value: "false", text: t("general.localPreviewOff"), selected: previewMode === "false" }),
+      markTranscribeOnly(
+        el("div", { className: "panel-row" }, [
+          el("div", { className: "row-copy" }, [
+            el("div", { className: "row-title", text: t("general.localModelTitle") }),
+            el("div", { className: "row-sub", text: t("general.localModelDesc") }),
+          ]),
+          el("div", { className: "row-ctrl" }, [
+            el("select", {
+              className: "select",
+              id: "setting-local-model",
+              "aria-label": t("general.localModelTitle"),
+              title: selectedLocalModel ? formatLocalModelOption(selectedLocalModel) : "",
+              onChange: (e) => {
+                setDraftField("local_model", e.target.value);
+                const picked = modelOptions.find((m) => m.id === e.target.value);
+                e.target.title = picked ? formatLocalModelOption(picked) : "";
+                const hint = document.getElementById("local-preview-hint");
+                if (hint) {
+                  hint.textContent = localPreviewHintText(
+                    state.draft?.local_preview || "true",
+                    e.target.value,
+                  );
+                }
+              },
+            }, modelOptions.map((m) =>
+              el("option", { value: m.id, text: formatLocalModelOption(m), selected: d.local_model === m.id }),
+            )),
+            el("button", { type: "button", className: "btn", text: t("common.manage"), onClick: () => navigate("models") }),
           ]),
         ]),
-      ]),
+      ),
+      markTranscribeOnly(
+        el("div", { className: "panel-row" }, [
+          el("div", { className: "row-copy" }, [
+            el("div", { className: "row-title", text: t("general.localPreviewTitle") }),
+            el("div", {
+              className: "row-sub",
+              id: "local-preview-hint",
+              text: localPreviewHintText(previewMode, d.local_model),
+            }),
+          ]),
+          el("div", { className: "row-ctrl" }, [
+            el("select", {
+              className: "select",
+              id: "setting-local-preview",
+              "aria-label": t("general.localPreviewTitle"),
+              onChange: (e) => {
+                setDraftField("local_preview", e.target.value);
+                const hint = document.getElementById("local-preview-hint");
+                if (hint) hint.textContent = localPreviewHintText(e.target.value);
+              },
+            }, [
+              el("option", { value: "true", text: t("general.localPreviewActive"), selected: previewMode === "true" }),
+              el("option", { value: "streaming", text: t("general.localPreviewStreaming"), selected: previewMode === "streaming" }),
+              el("option", { value: "false", text: t("general.localPreviewOff"), selected: previewMode === "false" }),
+            ]),
+          ]),
+        ]),
+      ),
     );
-  } else if (!isAudioClipboard && d.mode === "openai_compatible") {
-    const modelRow = el("div", { className: "panel-row", id: "openai-compatible-model-row" });
+  } else if (d.mode === "openai_compatible") {
+    const modelRow = markTranscribeOnly(
+      el("div", { className: "panel-row", id: "openai-compatible-model-row" }),
+    );
     renderServerModelRowContent(modelRow);
     providerPanel.append(
-      el("div", { className: "panel-row" }, [
-        el("div", { className: "row-copy" }, [
-          el("div", { className: "row-title", text: t("general.endpointUrlTitle") }),
-          el("div", { className: "row-sub", text: t("general.endpointUrlDesc") }),
+      markTranscribeOnly(
+        el("div", { className: "panel-row" }, [
+          el("div", { className: "row-copy" }, [
+            el("div", { className: "row-title", text: t("general.endpointUrlTitle") }),
+            el("div", { className: "row-sub", text: t("general.endpointUrlDesc") }),
+          ]),
+          el("div", { className: "row-ctrl" }, [
+            el("input", {
+              className: "input",
+              id: "setting-openai-compatible-url",
+              type: "url",
+              "aria-label": t("general.endpointUrlTitle"),
+              value: d.openai_compatible_base_url,
+              placeholder: "http://localhost:8000/v1",
+              onInput: (e) => {
+                setDraftField("openai_compatible_base_url", e.target.value);
+                const refreshBtn = document.getElementById("btn-refresh-server-models");
+                if (refreshBtn) {
+                  refreshBtn.disabled = state.serverModels.loading || !e.target.value.trim();
+                }
+                requestServerModels({ debounceMs: 450 });
+              },
+              onBlur: () => requestServerModels(),
+            }),
+          ]),
         ]),
-        el("div", { className: "row-ctrl" }, [
-          el("input", {
-            className: "input",
-            id: "setting-openai-compatible-url",
-            type: "url",
-            "aria-label": t("general.endpointUrlTitle"),
-            value: d.openai_compatible_base_url,
-            placeholder: "http://localhost:8000/v1",
-            onInput: (e) => {
-              setDraftField("openai_compatible_base_url", e.target.value);
-              const refreshBtn = document.getElementById("btn-refresh-server-models");
-              if (refreshBtn) {
-                refreshBtn.disabled = state.serverModels.loading || !e.target.value.trim();
-              }
-              requestServerModels({ debounceMs: 450 });
-            },
-            onBlur: () => requestServerModels(),
-          }),
-        ]),
-      ]),
+      ),
       modelRow,
     );
-  } else if (!isAudioClipboard) {
+  } else {
     providerPanel.append(
-      el("div", { className: "panel-row" }, [
-        el("div", { className: "row-copy" }, [
-          el("div", { className: "row-title", text: t("general.cloudModelTitle") }),
-          el("div", { className: "row-sub", text: t("general.cloudModelDesc") }),
+      markTranscribeOnly(
+        el("div", { className: "panel-row" }, [
+          el("div", { className: "row-copy" }, [
+            el("div", { className: "row-title", text: t("general.cloudModelTitle") }),
+            el("div", { className: "row-sub", text: t("general.cloudModelDesc") }),
+          ]),
+          el("div", { className: "row-ctrl" }, [
+            el("input", {
+              className: "input",
+              type: "text",
+              "aria-label": t("general.cloudModelTitle"),
+              value: d.model,
+              placeholder: d.mode === "deepgram" ? "nova-3" : t("general.cloudModelPlaceholder"),
+              onInput: (e) => setDraftField("model", e.target.value),
+            }),
+          ]),
         ]),
-        el("div", { className: "row-ctrl" }, [
-          el("input", {
-            className: "input",
-            type: "text",
-            "aria-label": t("general.cloudModelTitle"),
-            value: d.model,
-            placeholder: d.mode === "deepgram" ? "nova-3" : t("general.cloudModelPlaceholder"),
-            onInput: (e) => setDraftField("model", e.target.value),
-          }),
-        ]),
-      ]),
+      ),
     );
   }
 
-  if (!isAudioClipboard && d.mode === "deepgram") {
+  if (d.mode === "deepgram") {
     providerPanel.append(
-      el("div", { className: "panel-row" }, [
-        el("div", { className: "row-copy" }, [
-          el("div", { className: "row-title", text: t("general.liveStreamingTitle") }),
-          el("div", { className: "row-sub", text: t("general.liveStreamingDesc") }),
+      markTranscribeOnly(
+        el("div", { className: "panel-row" }, [
+          el("div", { className: "row-copy" }, [
+            el("div", { className: "row-title", text: t("general.liveStreamingTitle") }),
+            el("div", { className: "row-sub", text: t("general.liveStreamingDesc") }),
+          ]),
+          el("div", { className: "row-ctrl" }, [
+            makeSwitch(d.streaming, t("general.liveStreamingTitle"), (v) => setDraftField("streaming", v)),
+          ]),
         ]),
-        el("div", { className: "row-ctrl" }, [
-          makeSwitch(d.streaming, t("general.liveStreamingTitle"), (v) => setDraftField("streaming", v)),
+      ),
+      markTranscribeOnly(
+        el("div", { className: "panel-row" }, [
+          el("div", { className: "row-copy" }, [
+            el("div", { className: "row-title", text: t("general.warmSocketTitle") }),
+            el("div", { className: "row-sub", text: t("general.warmSocketDesc") }),
+          ]),
+          el("div", { className: "row-ctrl" }, [
+            makeSwitch(d.deepgram_warm_websocket, t("general.warmSocketTitle"), (v) => setDraftField("deepgram_warm_websocket", v)),
+          ]),
         ]),
-      ]),
-      el("div", { className: "panel-row" }, [
-        el("div", { className: "row-copy" }, [
-          el("div", { className: "row-title", text: t("general.warmSocketTitle") }),
-          el("div", { className: "row-sub", text: t("general.warmSocketDesc") }),
-        ]),
-        el("div", { className: "row-ctrl" }, [
-          makeSwitch(d.deepgram_warm_websocket, t("general.warmSocketTitle"), (v) => setDraftField("deepgram_warm_websocket", v)),
-        ]),
-      ]),
+      ),
     );
   }
 
-  if (!isAudioClipboard) {
-    providerPanel.append(
+  providerPanel.append(
+    markTranscribeOnly(
       el("div", { className: "panel-row" }, [
         el("div", { className: "row-copy" }, [
           el("div", { className: "row-title", text: t("general.dictationLangTitle") }),
@@ -1265,8 +1337,8 @@ function renderGeneralView() {
           }, LANGUAGE_CODES.map((code) => el("option", { value: code, text: t(`lang.${code}`), selected: d.language === code }))),
         ]),
       ]),
-    );
-  }
+    ),
+  );
 
   stack.append(
     el("section", { className: "section" }, [
@@ -1342,6 +1414,62 @@ function renderGeneralView() {
         ]),
         el("div", { className: "panel-row" }, [
           el("div", { className: "row-copy" }, [
+            el("div", {
+              className: "row-title",
+              text: t("general.secondaryToggleHotkeyTitle", { mode: alternateModeShort }),
+            }),
+            el("div", {
+              className: "row-sub",
+              text: t("general.secondaryToggleHotkeyDesc", { mode: alternateModeShort }),
+            }),
+            makeHotkeyNoteHost("secondary_toggle"),
+          ]),
+          el("div", { className: "row-ctrl" }, [
+            el("input", {
+              className: "input input-sm mono",
+              id: "input-secondary-toggle-hotkey",
+              type: "text",
+              "aria-label": t("general.secondaryToggleHotkeyTitle", { mode: alternateModeShort }),
+              value: d.secondary_toggle_hotkey || "",
+              placeholder: t("common.optional"),
+              onInput: (e) => {
+                setDraftField("secondary_toggle_hotkey", e.target.value);
+                syncRecordingModeVisibility();
+              },
+              onBlur: (e) => validateHotkeyField("secondary_toggle", e.target.value),
+            }),
+          ]),
+        ]),
+        el("div", { className: "panel-row" }, [
+          el("div", { className: "row-copy" }, [
+            el("div", {
+              className: "row-title",
+              text: t("general.secondaryHoldHotkeyTitle", { mode: alternateModeShort }),
+            }),
+            el("div", {
+              className: "row-sub",
+              text: t("general.secondaryHoldHotkeyDesc", { mode: alternateModeShort }),
+            }),
+            makeHotkeyNoteHost("secondary_hold"),
+          ]),
+          el("div", { className: "row-ctrl" }, [
+            el("input", {
+              className: "input input-sm mono",
+              id: "input-secondary-hold-hotkey",
+              type: "text",
+              "aria-label": t("general.secondaryHoldHotkeyTitle", { mode: alternateModeShort }),
+              value: d.secondary_hold_hotkey || "",
+              placeholder: t("common.optional"),
+              onInput: (e) => {
+                setDraftField("secondary_hold_hotkey", e.target.value);
+                syncRecordingModeVisibility();
+              },
+              onBlur: (e) => validateHotkeyField("secondary_hold", e.target.value),
+            }),
+          ]),
+        ]),
+        el("div", { className: "panel-row" }, [
+          el("div", { className: "row-copy" }, [
             el("div", { className: "row-title", text: t("general.micTitle") }),
             el("div", { className: "row-sub", text: t("general.micDesc") }),
           ]),
@@ -1371,28 +1499,28 @@ function renderGeneralView() {
             makeSwitch(d.sound_enabled, t("general.soundTitle"), (v) => setDraftField("sound_enabled", v)),
           ]),
         ]),
-        !isAudioClipboard
-          ? el("div", { className: "panel-row" }, [
-              el("div", { className: "row-copy" }, [
-                el("div", { className: "row-title", text: t("general.autoPasteTitle") }),
-                el("div", { className: "row-sub", text: t("general.autoPasteDesc", { shortcut: pasteShortcut }) }),
-              ]),
-              el("div", { className: "row-ctrl" }, [
-                makeSwitch(d.auto_paste, t("general.autoPasteTitle"), (v) => setDraftField("auto_paste", v)),
-              ]),
-            ])
-          : null,
-        !isAudioClipboard
-          ? el("div", { className: "panel-row" }, [
-              el("div", { className: "row-copy" }, [
-                el("div", { className: "row-title", text: t("general.showRtfTitle") }),
-                el("div", { className: "row-sub", text: t("general.showRtfDesc") }),
-              ]),
-              el("div", { className: "row-ctrl" }, [
-                makeSwitch(d.show_rtf, t("general.showRtfTitle"), (v) => setDraftField("show_rtf", v)),
-              ]),
-            ])
-          : null,
+        markTranscribeOnly(
+          el("div", { className: "panel-row" }, [
+            el("div", { className: "row-copy" }, [
+              el("div", { className: "row-title", text: t("general.autoPasteTitle") }),
+              el("div", { className: "row-sub", text: t("general.autoPasteDesc", { shortcut: pasteShortcut }) }),
+            ]),
+            el("div", { className: "row-ctrl" }, [
+              makeSwitch(d.auto_paste, t("general.autoPasteTitle"), (v) => setDraftField("auto_paste", v)),
+            ]),
+          ]),
+        ),
+        markTranscribeOnly(
+          el("div", { className: "panel-row" }, [
+            el("div", { className: "row-copy" }, [
+              el("div", { className: "row-title", text: t("general.showRtfTitle") }),
+              el("div", { className: "row-sub", text: t("general.showRtfDesc") }),
+            ]),
+            el("div", { className: "row-ctrl" }, [
+              makeSwitch(d.show_rtf, t("general.showRtfTitle"), (v) => setDraftField("show_rtf", v)),
+            ]),
+          ]),
+        ),
         state.autostart?.supported
           ? el("div", { className: "panel-row" }, [
               el("div", { className: "row-copy" }, [
@@ -1530,15 +1658,15 @@ function renderGeneralView() {
     refineDetails,
   ]);
 
-  if (!isAudioClipboard) {
-    stack.append(
+  stack.append(
+    markTranscribeOnly(
       el("section", { className: "section" }, [
         el("h2", { className: "section-title", text: t("general.refineSectionTitle") }),
         el("p", { className: "section-desc", text: t("general.refineSectionDesc") }),
         refinePanel,
       ]),
-    );
-  }
+    ),
+  );
 
   // 5. API Keys (typing & clearing back to empty never deletes an existing key — only explicit Clear does!)
   const keyRows = API_KEY_ENV_KEYS.map((envKey) => {
@@ -2938,13 +3066,13 @@ async function bootstrap() {
     state.draft = structuredClone(state.settings);
     state.apiKeyDrafts = {};
     state.apiKeyClears.clear();
-    state.hotkeyValidation = { toggle: null, hold: null };
+    state.hotkeyValidation = emptyHotkeyValidation();
     state.serverModels.customInput = false;
     state.dirtySettings = false;
     updateDirtyBar();
     render();
     if (
-      state.draft?.recording_mode !== "audio_clipboard" &&
+      draftUsesTranscription(state.draft) &&
       state.draft?.mode === "openai_compatible"
     ) {
       requestServerModels();

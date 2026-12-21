@@ -151,12 +151,14 @@ PULSESCRIBE_APP_CONTEXTS='{"MyApp": "chat", "CustomIDE": "code"}'
 
 ### Dual-Hotkey Mode (Recommended)
 
-| Variable                    | Description                   | Example             |
-| --------------------------- | ----------------------------- | ------------------- |
-| `PULSESCRIBE_TOGGLE_HOTKEY` | Press-to-start, press-to-stop | `f19`, `ctrl+alt+r` |
-| `PULSESCRIBE_HOLD_HOTKEY`   | Hold-to-record (push-to-talk) | `fn`, `ctrl+win`    |
+| Variable                              | Description                                                                   | Example              |
+| ------------------------------------- | ----------------------------------------------------------------------------- | -------------------- |
+| `PULSESCRIBE_TOGGLE_HOTKEY`           | Press-to-start, press-to-stop (primary recording mode)                        | `f19`, `ctrl+alt+r`  |
+| `PULSESCRIBE_HOLD_HOTKEY`             | Hold-to-record / push-to-talk (primary recording mode)                        | `fn`, `ctrl+win`     |
+| `PULSESCRIBE_SECONDARY_TOGGLE_HOTKEY` | Optional toggle shortcut for the alternate recording mode (default: disabled) | `f18`, `ctrl+alt+a`  |
+| `PULSESCRIBE_SECONDARY_HOLD_HOTKEY`   | Optional hold shortcut for the alternate recording mode (default: disabled)   | `alt+space`, `alt+win` |
 
-Both hotkeys can be active simultaneously.
+All configured hotkeys can be active simultaneously as long as they do not overlap. Secondary hotkeys trigger `audio_clipboard` when `PULSESCRIBE_RECORDING_MODE=transcribe`, and `transcribe` when `PULSESCRIBE_RECORDING_MODE=audio_clipboard`.
 
 ### Legacy Single-Hotkey Mode
 

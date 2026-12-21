@@ -49,6 +49,8 @@ function createPreviewStore() {
     input_device: "",
     toggle_hotkey: "f19",
     hold_hotkey: "fn",
+    secondary_toggle_hotkey: "",
+    secondary_hold_hotkey: "",
     transcribing_timeout_secs: 45,
     openai_compatible_base_url: "",
     openai_compatible_model: "",
@@ -268,6 +270,8 @@ function createPreviewStore() {
           local_capabilities: { whisper_compiled: true, sherpa_compiled: true, coreml_compiled: true },
           toggle_hotkey: settings.toggle_hotkey,
           hold_hotkey: settings.hold_hotkey,
+          secondary_toggle_hotkey: settings.secondary_toggle_hotkey || null,
+          secondary_hold_hotkey: settings.secondary_hold_hotkey || null,
           recording_mode: settings.recording_mode,
           mode: settings.mode,
           ui_language: uiLanguagePref,
@@ -320,9 +324,14 @@ function createPreviewStore() {
         const norm = (args.value || "").trim().toLowerCase();
         if (!norm) return { normalized: "", level: "error", message: "The hotkey is empty." };
         const current = ((args.kind === "hold" ? args.holdCurrent : args.toggleCurrent) || "").trim().toLowerCase();
-        const other = ((args.kind === "hold" ? args.toggleCurrent : args.holdCurrent) || "").trim().toLowerCase();
-        if (!args.replaceOther && other && norm === other) {
-          return { normalized: norm, level: "error", message: `Conflicts with ${other}.` };
+        const peers = Array.isArray(args.otherHotkeys)
+          ? args.otherHotkeys.map((s) => (s || "").trim().toLowerCase()).filter(Boolean)
+          : !args.replaceOther
+          ? [((args.kind === "hold" ? args.toggleCurrent : args.holdCurrent) || "").trim().toLowerCase()].filter(Boolean)
+          : [];
+        const conflictingPeer = peers.find((p) => p === norm);
+        if (conflictingPeer) {
+          return { normalized: norm, level: "error", message: `Conflicts with ${conflictingPeer}.` };
         }
         if (current && norm === current) return { normalized: norm, level: "ok", message: null };
         if (norm.includes("bogus")) return { normalized: norm, level: "error", message: "Unknown key: bogus" };
