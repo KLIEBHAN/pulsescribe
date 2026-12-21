@@ -1,7 +1,7 @@
 // Thin Tauri v2 IPC client with a deterministic in-memory browser preview fallback
 // so the UI works identically inside Tauri WebView and in headless/browser verification.
 
-export const FALLBACK_APP_VERSION = "2.6.3";
+export const FALLBACK_APP_VERSION = "2.7.0";
 
 const hasTauri = () => Boolean(window.__TAURI__?.core?.invoke);
 
@@ -550,10 +550,10 @@ function createPreviewStore() {
         return {
           current_version: FALLBACK_APP_VERSION,
           status: "ready",
-          latest_version: "2.6.3",
-          release_url: "https://github.com/KLIEBHAN/pulsescribe/releases/tag/v2.6.3",
+          latest_version: "2.7.0",
+          release_url: "https://github.com/KLIEBHAN/pulsescribe/releases/tag/v2.7.0",
           release_notes: "Automatic updates preview.",
-          asset_name: "PulseScribe-2.6.3-macOS-arm64-Full.dmg",
+          asset_name: "PulseScribe-2.7.0-macOS-arm64-Full.dmg",
           percent: 100,
           automatic: true,
           can_install_in_app: true,
@@ -566,10 +566,10 @@ function createPreviewStore() {
         return {
           current_version: FALLBACK_APP_VERSION,
           status: "ready",
-          latest_version: "2.6.3",
-          release_url: "https://github.com/KLIEBHAN/pulsescribe/releases/tag/v2.6.3",
+          latest_version: "2.7.0",
+          release_url: "https://github.com/KLIEBHAN/pulsescribe/releases/tag/v2.7.0",
           release_notes: "Automatic updates preview.",
-          asset_name: "PulseScribe-2.6.3-macOS-arm64-Full.dmg",
+          asset_name: "PulseScribe-2.7.0-macOS-arm64-Full.dmg",
           percent: 100,
           automatic: true,
           can_install_in_app: true,
@@ -580,6 +580,27 @@ function createPreviewStore() {
         };
       case "get_changelog":
         return [
+          {
+            version: "2.7.0",
+            date: "2026-12-21",
+            summary: "AI refinement for audio recordings without transcription",
+            changes: [
+              {
+                title: "Send recordings straight to an AI model",
+                body: "In audio-to-clipboard mode, the recording can go directly to an audio-capable model together with your refinement prompt. The resulting text is pasted like a transcript. Off by default (PULSESCRIBE_AUDIO_REFINE).",
+              },
+              {
+                title: "Own server for refinement",
+                body: "The new OpenAI-compatible refinement provider has its own server URL and key and works for transcripts as well as recordings.",
+              },
+              {
+                title: "Incomplete refinements are discarded",
+                body: "If a Groq, OpenRouter, or own-server model stops early or refuses, the original transcript is pasted instead of the incomplete answer.",
+              },
+            ],
+            note: null,
+            release_url: "https://github.com/KLIEBHAN/pulsescribe/releases/tag/v2.7.0",
+          },
           {
             version: "2.6.3",
             date: "2026-12-21",
