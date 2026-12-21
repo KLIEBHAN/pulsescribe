@@ -321,7 +321,9 @@ function createPreviewStore() {
         if (parsed.hostname === "empty.test") {
           return [];
         }
-        return ["whisper-1", "large-v3-turbo", "parakeet-tdt-0.6b-v3"];
+        return args?.forRefinement
+          ? ["gpt-6.3-astra", "gpt-6.2-sol", "gemini-4-neon"]
+          : ["whisper-1", "large-v3-turbo", "parakeet-tdt-0.6b-v3"];
       }
       case "validate_hotkey": {
         const norm = (args.value || "").trim().toLowerCase();

@@ -4617,8 +4617,12 @@ mod tests {
     #[tokio::test]
     async fn connecting_to_a_silent_host_counts_as_unreachable() {
         // TEST-NET-1 (RFC 5737) is never routed, so this ends in a connect timeout or an
-        // immediate "no route" error.
-        let client = build_http_client_with_connect_timeout(Duration::from_millis(200)).unwrap();
+        // immediate "no route" error. A proxy would answer instead.
+        let client = Client::builder()
+            .no_proxy()
+            .connect_timeout(Duration::from_millis(200))
+            .build()
+            .unwrap();
         let err = client.get("http://192.0.2.1:9/").send().await.unwrap_err();
         assert_eq!(
             classify_refine_failure(&ProviderError::Http(err)),

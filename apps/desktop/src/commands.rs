@@ -42,7 +42,8 @@ use pulsescribe_platform::{
 };
 use pulsescribe_providers::openai_compatible::API_KEY_ENV_VAR as OPENAI_COMPATIBLE_API_KEY_ENV_VAR;
 use pulsescribe_providers::{
-    list_server_models, DEFAULT_LIST_MODELS_TIMEOUT, REFINE_BASE_URL_ENV_VAR,
+    list_server_models, DEFAULT_LIST_MODELS_TIMEOUT, REFINE_API_KEY_ENV_VAR,
+    REFINE_BASE_URL_ENV_VAR,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -867,10 +868,11 @@ pub async fn save_settings(
     .map_err(|err| format!("Settings save task failed: {err}"))?
 }
 
-/// Resolve the effective `OPENAI_COMPATIBLE_API_KEY` for `/models` discovery without ever
-/// exposing saved credentials to the WebView.
+/// Resolve the effective key for `/models` discovery without ever exposing saved credentials to
+/// the WebView. `saved_key_env_var` names the key that belongs to the server.
 pub fn resolve_openai_compatible_api_key(
     cfg: &DaemonConfig,
+    saved_key_env_var: &str,
     api_key_override: Option<&str>,
     clear_saved_api_key: bool,
 ) -> Option<String> {
@@ -881,26 +883,35 @@ pub fn resolve_openai_compatible_api_key(
         return None;
     }
     cfg.provider_env
-        .get(OPENAI_COMPATIBLE_API_KEY_ENV_VAR)
+        .get(saved_key_env_var)
         .map(str::trim)
         .filter(|k| !k.is_empty())
         .map(ToOwned::to_owned)
 }
 
+/// List the models of the transcription server, or of the refinement server when
+/// `for_refinement` is set. The two have separate keys, so neither server sees the other's.
 #[tauri::command]
 pub async fn list_openai_compatible_models(
     state: State<'_, DesktopState>,
     base_url: String,
     api_key_override: Option<String>,
     clear_saved_api_key: Option<bool>,
+    for_refinement: Option<bool>,
 ) -> Result<Vec<String>, String> {
     let trimmed_url = base_url.trim();
     if trimmed_url.is_empty() {
         return Ok(Vec::new());
     }
     let cfg = state.daemon.config();
+    let saved_key_env_var = if for_refinement.unwrap_or(false) {
+        REFINE_API_KEY_ENV_VAR
+    } else {
+        OPENAI_COMPATIBLE_API_KEY_ENV_VAR
+    };
     let api_key = resolve_openai_compatible_api_key(
         &cfg,
+        saved_key_env_var,
         api_key_override.as_deref(),
         clear_saved_api_key.unwrap_or(false),
     );
@@ -2044,8 +2055,16 @@ mod tests {
 
     #[test]
     fn resolve_openai_compatible_api_key_honors_override_clear_and_saved_env() {
-        let cfg =
-            DaemonConfig::default().with_provider_env("OPENAI_COMPATIBLE_API_KEY", "saved-secret");
+        let cfg = DaemonConfig::default()
+            .with_provider_env("OPENAI_COMPATIBLE_API_KEY", "saved-secret")
+            .with_provider_env("PULSESCRIBE_REFINE_API_KEY", "refine-secret");
+        assert_eq!(
+            resolve_openai_compatible_api_key(&cfg, REFINE_API_KEY_ENV_VAR, None, false).as_deref(),
+            Some("refine-secret")
+        );
+        let resolve_openai_compatible_api_key = |cfg: &DaemonConfig, key, clear| {
+            resolve_openai_compatible_api_key(cfg, OPENAI_COMPATIBLE_API_KEY_ENV_VAR, key, clear)
+        };
 
         assert_eq!(
             resolve_openai_compatible_api_key(&cfg, None, false).as_deref(),
