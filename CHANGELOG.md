@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **Pasted audio files stay readable** – Temporary WAV files are now deleted about 5 minutes after
+  they leave the clipboard (or when PulseScribe quits) instead of within a second, so uploads in
+  browsers and Electron apps no longer fail when you copy something else or record again.
+- **Interrupted audio recordings are kept** – If the microphone disconnects or the 2-hour limit is
+  reached in audio-to-clipboard mode, the audio recorded so far is copied (never auto-pasted) with
+  a "Recording interrupted" notice instead of being discarded.
+- **Warm Deepgram connection for secondary hotkeys** – The connection is now also prepared when the
+  primary mode is `audio_clipboard` and only a secondary hotkey transcribes.
+
 ## [2.6.2] - 2026-12-21
 
 ### Added

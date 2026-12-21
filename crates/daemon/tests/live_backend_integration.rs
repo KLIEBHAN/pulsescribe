@@ -2521,6 +2521,7 @@ async fn audio_clipboard_mode_skips_transcription_copies_wav_and_deletes_on_clip
             enable_ipc: false,
             enable_reload_watcher: false,
             clipboard_watch_interval: Duration::from_millis(25),
+            clipboard_audio_delete_delay: Duration::from_millis(300),
             ..DaemonRuntimeOptions::default()
         },
     )
@@ -2651,6 +2652,10 @@ async fn audio_clipboard_mode_skips_transcription_copies_wav_and_deletes_on_clip
     };
     assert_ne!(first_path, second_path);
     assert!(second_path.exists());
+    assert!(
+        first_path.exists(),
+        "a replaced WAV must stay readable for a while so a pending paste can finish"
+    );
 
     let mut first_removed = false;
     for _ in 0..40 {
@@ -2847,6 +2852,7 @@ async fn daemon_adopts_preserved_clipboard_audio_on_startup_and_deletes_on_chang
             enable_ipc: false,
             enable_reload_watcher: false,
             clipboard_watch_interval: Duration::from_millis(20),
+            clipboard_audio_delete_delay: Duration::from_millis(20),
             ..DaemonRuntimeOptions::default()
         },
     )
@@ -2932,6 +2938,7 @@ async fn audio_clipboard_auto_paste_pastes_file_and_preserves_until_clipboard_ch
             enable_ipc: false,
             enable_reload_watcher: false,
             clipboard_watch_interval: Duration::from_millis(20),
+            clipboard_audio_delete_delay: Duration::from_millis(20),
             ..DaemonRuntimeOptions::default()
         },
     )
@@ -3051,6 +3058,7 @@ async fn audio_clipboard_auto_paste_shortcut_failure_keeps_file_tracked_for_manu
             enable_ipc: false,
             enable_reload_watcher: false,
             clipboard_watch_interval: Duration::from_millis(20),
+            clipboard_audio_delete_delay: Duration::from_millis(20),
             ..DaemonRuntimeOptions::default()
         },
     )
@@ -3219,6 +3227,7 @@ async fn secondary_hotkey_triggers_audio_clipboard_when_primary_mode_is_transcri
             enable_ipc: false,
             enable_reload_watcher: false,
             clipboard_watch_interval: Duration::from_millis(20),
+            clipboard_audio_delete_delay: Duration::from_millis(20),
             ..DaemonRuntimeOptions::default()
         },
     )
@@ -3279,4 +3288,136 @@ async fn secondary_hotkey_triggers_audio_clipboard_when_primary_mode_is_transcri
 
     runtime.shutdown().await;
     backend.shutdown().await;
+}
+
+/// Yields one speech chunk and then reports a lost device, like an unplugged headset.
+struct DisconnectingAudioSource {
+    chunk: Option<Vec<f32>>,
+}
+
+impl AudioSource for DisconnectingAudioSource {
+    fn sample_rate(&self) -> u32 {
+        16_000
+    }
+
+    fn drain_into(&mut self, out: &mut Vec<f32>) -> usize {
+        self.chunk.take().map_or(0, |chunk| {
+            out.extend_from_slice(&chunk);
+            chunk.len()
+        })
+    }
+
+    fn latest_rms(&self) -> f32 {
+        0.0
+    }
+
+    fn take_error(&self) -> Option<String> {
+        self.chunk.is_none().then(|| "device disconnected".into())
+    }
+}
+
+struct DisconnectingAudioFactory;
+
+impl AudioSourceFactory for DisconnectingAudioFactory {
+    fn open(&self, _device_name: Option<&str>) -> Result<Box<dyn AudioSource>, AudioError> {
+        Ok(Box::new(DisconnectingAudioSource {
+            chunk: Some(vec![0.25; 1600]),
+        }))
+    }
+}
+
+#[tokio::test]
+async fn audio_clipboard_keeps_recording_when_microphone_disconnects() {
+    let dir = TempDir::new("audio-clipboard-interrupted");
+    let clip_dir = TempDir::new("audio-clipboard-interrupted-files");
+    let copied_files = Arc::new(Mutex::new(Vec::new()));
+    let pasted_files = Arc::new(Mutex::new(Vec::new()));
+    let change_token = Arc::new(AtomicU64::new(1));
+    let clipboard: SharedClipboard = Arc::new(Mutex::new(FileTrackingClipboard {
+        pasted: Arc::new(Mutex::new(Vec::new())),
+        copied_files: Arc::clone(&copied_files),
+        pasted_files: Arc::clone(&pasted_files),
+        change_token: Arc::clone(&change_token),
+        fail_copy_file: false,
+        fail_paste_shortcut: false,
+    }));
+    let permissions: Arc<dyn PermissionsChecker> = Arc::new(StaticPermissions {
+        mic: MicrophonePermissionStatus::Authorized,
+    });
+    let platform = DaemonPlatform {
+        app_detector: Arc::new(StaticAppDetector {
+            app_id: None,
+            app_label: None,
+        }),
+        sound: Arc::new(NoopSoundPlayer),
+        hotkeys: Arc::new(NoopHotkeyBackend),
+        permissions: Arc::clone(&permissions),
+        clipboard,
+        platform_kind: PlatformKind::MacOs,
+    };
+    let backend = LiveDictationBackend::with_components(
+        dir.path(),
+        permissions,
+        Arc::new(DisconnectingAudioFactory),
+        None,
+        ProviderEndpoints::default(),
+    )
+    .unwrap();
+    backend.set_clipboard_audio_dir(clip_dir.path());
+
+    let runtime = DaemonRuntime::spawn(
+        Arc::new(PreferencesStore::new(dir.path())),
+        DaemonConfig {
+            recording_mode: RecordingMode::AudioClipboard,
+            audio_auto_paste: true,
+            ..DaemonConfig::default()
+        },
+        platform,
+        Arc::new(backend.clone()),
+        DaemonRuntimeOptions {
+            enable_ipc: false,
+            enable_reload_watcher: false,
+            clipboard_watch_interval: Duration::from_millis(10),
+            clipboard_audio_delete_delay: Duration::from_secs(60),
+            ..DaemonRuntimeOptions::default()
+        },
+    )
+    .await;
+    let handle = runtime.handle();
+    let mut events = handle.subscribe();
+
+    // The recording is never stopped by the user; the device error ends it.
+    handle.start_recording();
+    let evt = next_matching_event(&mut events, |e| {
+        matches!(
+            e,
+            DaemonEvent::StateChanged {
+                state: AppState::Error,
+                ..
+            }
+        )
+    })
+    .await;
+    match evt {
+        DaemonEvent::StateChanged { detail, .. } => assert_eq!(
+            detail.as_deref(),
+            Some(pulsescribe_core::transcript_delivery::AUDIO_INTERRUPTED)
+        ),
+        other => panic!("unexpected event: {other:?}"),
+    }
+    assert!(
+        pasted_files.lock().unwrap().is_empty(),
+        "an interrupted recording must never be pasted automatically"
+    );
+    let path = copied_files.lock().unwrap()[0].clone();
+    let decoded = pulsescribe_audio::read_wav(&path).expect("partial WAV must be valid");
+    assert_eq!(decoded.samples().len(), 1600);
+
+    // Still readable after leaving the clipboard, but removed when the daemon exits.
+    change_token.fetch_add(1, Ordering::SeqCst);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(path.exists());
+    runtime.shutdown().await;
+    backend.shutdown().await;
+    assert!(!path.exists());
 }

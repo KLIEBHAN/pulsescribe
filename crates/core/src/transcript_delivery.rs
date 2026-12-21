@@ -28,6 +28,8 @@ pub const PASTE_FAILED: &str = PASTE_FAILED_MACOS;
 pub const PASTE_FAILED: &str = PASTE_FAILED_OTHER;
 pub const COPY_FAILED: &str = "Copy failed — use Copy Last Transcript";
 pub const AUDIO_COPY_FAILED: &str = "Could not copy audio file";
+/// ERROR payload when capture ended unexpectedly but the audio so far was copied.
+pub const AUDIO_INTERRUPTED: &str = "Recording interrupted — audio copied";
 
 pub const PASTE_FAILED_HINT: &str =
     "Paste manually, or choose Copy Last Transcript to copy it again.";
@@ -35,6 +37,8 @@ pub const AUDIO_PASTE_FAILED_HINT: &str =
     "Paste manually into the target app; the audio stays on the clipboard.";
 pub const COPY_FAILED_HINT: &str = "Choose Copy Last Transcript in the menu to try copying again.";
 pub const AUDIO_COPY_FAILED_HINT: &str = "Try recording again to copy the audio file.";
+pub const AUDIO_INTERRUPTED_HINT: &str =
+    "Everything recorded before the interruption is on the clipboard; paste it manually.";
 
 pub const NO_TRANSCRIPT_TO_COPY: &str = "No transcript to copy yet.";
 pub const LAST_TRANSCRIPT_COPIED: &str = "Last transcript copied.";
@@ -68,6 +72,8 @@ pub fn delivery_hint(feedback: &str) -> Option<&'static str> {
         Some(COPY_FAILED_HINT)
     } else if feedback == AUDIO_COPY_FAILED {
         Some(AUDIO_COPY_FAILED_HINT)
+    } else if feedback == AUDIO_INTERRUPTED {
+        Some(AUDIO_INTERRUPTED_HINT)
     } else {
         None
     }

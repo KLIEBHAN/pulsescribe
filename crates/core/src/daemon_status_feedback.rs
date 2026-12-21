@@ -645,14 +645,15 @@ mod tests {
     #[test]
     fn audio_delivery_failures_keep_verbatim_labels_and_audio_hints() {
         use crate::transcript_delivery::{
-            AUDIO_COPY_FAILED, AUDIO_COPY_FAILED_HINT, AUDIO_PASTE_FAILED_HINT,
-            AUDIO_PASTE_FAILED_MACOS, AUDIO_PASTE_FAILED_OTHER,
+            AUDIO_COPY_FAILED, AUDIO_COPY_FAILED_HINT, AUDIO_INTERRUPTED, AUDIO_INTERRUPTED_HINT,
+            AUDIO_PASTE_FAILED_HINT, AUDIO_PASTE_FAILED_MACOS, AUDIO_PASTE_FAILED_OTHER,
         };
 
         for (detail, expected_hint) in [
             (AUDIO_PASTE_FAILED_MACOS, AUDIO_PASTE_FAILED_HINT),
             (AUDIO_PASTE_FAILED_OTHER, AUDIO_PASTE_FAILED_HINT),
             (AUDIO_COPY_FAILED, AUDIO_COPY_FAILED_HINT),
+            (AUDIO_INTERRUPTED, AUDIO_INTERRUPTED_HINT),
         ] {
             assert_eq!(
                 build_daemon_status_label(AppState::Error, detail, false, 80),

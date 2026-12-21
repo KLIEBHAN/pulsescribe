@@ -96,7 +96,7 @@ const STRINGS = {
     "general.dictationDesc": "Recording mode, speech recognition engine, model selection, and language.",
     "general.recordingModeTitle": "Recording Mode",
     "general.recordingModeDescTranscribe": "Transcribe speech to text using the provider below.",
-    "general.recordingModeDescAudio": "Skips transcription and copies the recording as a WAV file to your clipboard. Paste directly into AI chats with {shortcut}. The temporary file is deleted automatically once replaced in the clipboard.",
+    "general.recordingModeDescAudio": "Skips transcription and copies the recording as a WAV file to your clipboard. Paste directly into AI chats with {shortcut}. The temporary file is deleted automatically about 5 minutes after the clipboard changes.",
     "general.audioAutoPasteTitle": "Auto-Paste Audio File",
     "general.audioAutoPasteDesc": "Automatically press {shortcut} after copying so the audio file attaches directly to the focused app or AI chat.",
     "general.providerTitle": "Transcription Provider",
@@ -491,7 +491,7 @@ const STRINGS = {
     "general.dictationDesc": "Aufnahmemodus, Spracherkennungs-Engine, Modellauswahl und Diktiersprache.",
     "general.recordingModeTitle": "Aufnahmemodus",
     "general.recordingModeDescTranscribe": "Transkribiert Sprache mit dem unten gewählten Anbieter in Text.",
-    "general.recordingModeDescAudio": "Überspringt die Transkription komplett und kopiert die Aufnahme als WAV-Datei in die Zwischenablage. Direkt per {shortcut} in KI-Chats einfügen; die temporäre Datei wird automatisch gelöscht, sobald die Zwischenablage geändert wird.",
+    "general.recordingModeDescAudio": "Überspringt die Transkription komplett und kopiert die Aufnahme als WAV-Datei in die Zwischenablage. Direkt per {shortcut} in KI-Chats einfügen; die temporäre Datei wird rund 5 Minuten nach dem nächsten Wechsel der Zwischenablage automatisch gelöscht.",
     "general.audioAutoPasteTitle": "Audiodatei automatisch einfügen",
     "general.audioAutoPasteDesc": "Sendet nach dem Kopieren automatisch {shortcut}, sodass die Audiodatei direkt in die aktive App oder den KI-Chat eingefügt wird.",
     "general.providerTitle": "Transkriptionsanbieter",
@@ -940,10 +940,13 @@ const DE_DELIVERY_OUTCOMES = {
   audioPasteFailedOther: "Audio copied — press Ctrl+V",
   copyFailed: "Copy failed — use Copy Last Transcript",
   audioCopyFailed: "Could not copy audio file",
+  audioInterrupted: "Recording interrupted — audio copied",
   pasteFailedHintDe: "Manuell einfügen oder „Letztes Transkript kopieren“ wählen.",
   audioPasteFailedHintDe: "Manuell einfügen; die Audiodatei bleibt in der Zwischenablage.",
   copyFailedHintDe: "Im Menü „Letztes Transkript kopieren“ wählen, um es erneut zu versuchen.",
   audioCopyFailedHintDe: "Erneut aufnehmen, um die Audiodatei in die Zwischenablage zu kopieren.",
+  audioInterruptedHintDe:
+    "Alles bis zur Unterbrechung liegt in der Zwischenablage; manuell einfügen.",
 };
 
 function localizeDeDeliveryOutcome(state, detail) {
@@ -995,6 +998,12 @@ function localizeDeDeliveryOutcome(state, detail) {
       return {
         label: "Audiodatei konnte nicht kopiert werden",
         hint: DE_DELIVERY_OUTCOMES.audioCopyFailedHintDe,
+      };
+    }
+    if (detail === DE_DELIVERY_OUTCOMES.audioInterrupted) {
+      return {
+        label: "Aufnahme unterbrochen — Audio kopiert",
+        hint: DE_DELIVERY_OUTCOMES.audioInterruptedHintDe,
       };
     }
   }

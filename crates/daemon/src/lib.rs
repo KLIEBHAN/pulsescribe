@@ -42,6 +42,7 @@ pub use live_backend::{
 pub use platform_bundle::{DaemonPlatform, NoopHotkeyBackend, NoopHotkeyRegistration};
 pub use runtime::{
     ActiveSession, DaemonHandle, DaemonRuntime, DaemonRuntimeOptions, DictationBackend,
-    PipelineEvent, DEFAULT_CLIPBOARD_WATCH_INTERVAL, DEFAULT_RELOAD_POLL_INTERVAL,
+    PipelineEvent, DEFAULT_CLIPBOARD_AUDIO_DELETE_DELAY, DEFAULT_CLIPBOARD_WATCH_INTERVAL,
+    DEFAULT_RELOAD_POLL_INTERVAL,
 };
 pub use state_machine::{ActiveRun, DaemonAction, DaemonStateMachine, RunKind};
