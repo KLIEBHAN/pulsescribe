@@ -1,7 +1,7 @@
 // Thin Tauri v2 IPC client with a deterministic in-memory browser preview fallback
 // so the UI works identically inside Tauri WebView and in headless/browser verification.
 
-export const FALLBACK_APP_VERSION = "2.7.0";
+export const FALLBACK_APP_VERSION = "2.8.0";
 
 const hasTauri = () => Boolean(window.__TAURI__?.core?.invoke);
 
@@ -552,10 +552,10 @@ function createPreviewStore() {
         return {
           current_version: FALLBACK_APP_VERSION,
           status: "ready",
-          latest_version: "2.7.0",
-          release_url: "https://github.com/KLIEBHAN/pulsescribe/releases/tag/v2.7.0",
+          latest_version: "2.8.0",
+          release_url: "https://github.com/KLIEBHAN/pulsescribe/releases/tag/v2.8.0",
           release_notes: "Automatic updates preview.",
-          asset_name: "PulseScribe-2.7.0-macOS-arm64-Full.dmg",
+          asset_name: "PulseScribe-2.8.0-macOS-arm64-Full.dmg",
           percent: 100,
           automatic: true,
           can_install_in_app: true,
@@ -568,10 +568,10 @@ function createPreviewStore() {
         return {
           current_version: FALLBACK_APP_VERSION,
           status: "ready",
-          latest_version: "2.7.0",
-          release_url: "https://github.com/KLIEBHAN/pulsescribe/releases/tag/v2.7.0",
+          latest_version: "2.8.0",
+          release_url: "https://github.com/KLIEBHAN/pulsescribe/releases/tag/v2.8.0",
           release_notes: "Automatic updates preview.",
-          asset_name: "PulseScribe-2.7.0-macOS-arm64-Full.dmg",
+          asset_name: "PulseScribe-2.8.0-macOS-arm64-Full.dmg",
           percent: 100,
           automatic: true,
           can_install_in_app: true,
@@ -582,6 +582,27 @@ function createPreviewStore() {
         };
       case "get_changelog":
         return [
+          {
+            version: "2.8.0",
+            date: "2026-12-22",
+            summary: "Text even when the AI model fails, and clearer audio settings",
+            changes: [
+              {
+                title: "Text even when the AI model fails",
+                body: "If your refinement server does not respond within 3 seconds or the request fails, your transcription provider takes over and its text is pasted. The status names the reason.",
+              },
+              {
+                title: "Audio settings in one place",
+                body: "The AI switch sits directly below the recording mode, followed by server URL, API key, and model. Test Connection checks the server and lists its models.",
+              },
+              {
+                title: "Corrected microphone display",
+                body: "A saved microphone that is not connected is shown as such instead of as System Default.",
+              },
+            ],
+            note: null,
+            release_url: "https://github.com/KLIEBHAN/pulsescribe/releases/tag/v2.8.0",
+          },
           {
             version: "2.7.0",
             date: "2026-12-21",

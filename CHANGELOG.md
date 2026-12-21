@@ -7,31 +7,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.8.0] - 2026-12-22
+
 ### Added
 
 - **Connection test for your own refinement server** – Settings → General now lists the server's
-  models and shows whether the connection and API key work.
+  models and shows whether the connection and API key work (#294).
 
 ### Changed
 
 - **Audio settings in one place** – The AI switch sits directly below the recording mode, followed by
   the refinement section with server URL, API key, and model. The recording mode now describes what
-  actually happens, and "Auto-Paste Audio File" is hidden while it has no effect.
+  actually happens, and "Auto-Paste Audio File" is hidden while it has no effect (#294).
 - **Text even when the AI model fails** – If the server for audio refinement does not respond within
   3 seconds or the request fails, the configured transcription provider transcribes the recording
   and its text is pasted. With a cloud provider, the recording is then sent there. The audio file is
-  only copied when that fails too.
+  only copied when that fails too (#293).
 - **Failures name their reason** – The overlay and menu bar now say why audio refinement failed, for
-  example "server unreachable" or "API key rejected".
+  example "server unreachable" or "API key rejected" (#293).
 - **Refinement results in the log** – Outcome, recording length, and duration are logged, never the
-  dictated text.
+  dictated text (#293).
 
 ### Fixed
 
 - **Disconnected microphones are shown** – A saved input device that is not connected now appears as
-  "not connected" instead of "System Default".
+  "not connected" instead of "System Default" (#294).
 - **Saved server keys stay with their server** – Editing a server address no longer sends the saved
-  API key to the new address before you save it or test the connection.
+  API key to the new address before you save it or test the connection (#294).
 
 ## [2.7.0] - 2026-12-21
 
