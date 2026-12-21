@@ -151,12 +151,14 @@ PULSESCRIBE_APP_CONTEXTS='{"MeineApp": "chat", "MeineIDE": "code"}'
 
 ### Dual-Hotkey-Modus (Empfohlen)
 
-| Variable                    | Beschreibung                             | Beispiel            |
-| --------------------------- | ---------------------------------------- | ------------------- |
-| `PULSESCRIBE_TOGGLE_HOTKEY` | Drücken-zum-Starten, Drücken-zum-Stoppen | `f19`, `ctrl+alt+r` |
-| `PULSESCRIBE_HOLD_HOTKEY`   | Halten-zum-Aufnehmen (Push-to-Talk)      | `fn`, `ctrl+win`    |
+| Variable                              | Beschreibung                                                                        | Beispiel               |
+| ------------------------------------- | ----------------------------------------------------------------------------------- | ---------------------- |
+| `PULSESCRIBE_TOGGLE_HOTKEY`           | Drücken-zum-Starten, Drücken-zum-Stoppen (Haupt-Aufnahmemodus)                      | `f19`, `ctrl+alt+r`    |
+| `PULSESCRIBE_HOLD_HOTKEY`             | Halten-zum-Aufnehmen / Push-to-Talk (Haupt-Aufnahmemodus)                           | `fn`, `ctrl+win`       |
+| `PULSESCRIBE_SECONDARY_TOGGLE_HOTKEY` | Optionales Umschalt-Kürzel für den jeweils anderen Aufnahmemodus (Standard: aus)    | `f18`, `ctrl+alt+a`    |
+| `PULSESCRIBE_SECONDARY_HOLD_HOTKEY`   | Optionales Halten-Kürzel für den jeweils anderen Aufnahmemodus (Standard: aus)      | `alt+space`, `alt+win` |
 
-Beide Hotkeys können gleichzeitig aktiv sein.
+Alle gesetzten Hotkeys können gleichzeitig aktiv sein, solange sie sich nicht überschneiden. Sekundäre Hotkeys lösen bei `PULSESCRIBE_RECORDING_MODE=transcribe` den Modus `audio_clipboard` aus und bei `PULSESCRIBE_RECORDING_MODE=audio_clipboard` die normale Transkription (`transcribe`).
 
 ### Legacy Single-Hotkey-Modus
 

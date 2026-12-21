@@ -3124,3 +3124,159 @@ async fn audio_clipboard_auto_paste_shortcut_failure_keeps_file_tracked_for_manu
     runtime.shutdown().await;
     backend.shutdown().await;
 }
+
+#[tokio::test]
+async fn secondary_hotkey_triggers_audio_clipboard_when_primary_mode_is_transcribe() {
+    struct ManualHotkeyBackend {
+        callback: Mutex<Option<pulsescribe_platform::HotkeyCallback>>,
+    }
+    struct NoopReg;
+    impl pulsescribe_platform::HotkeyRegistration for NoopReg {
+        fn unregister(&mut self) -> Result<(), pulsescribe_platform::PlatformError> {
+            Ok(())
+        }
+    }
+    impl pulsescribe_platform::HotkeyBackend for ManualHotkeyBackend {
+        fn register(
+            &self,
+            _binding: &pulsescribe_platform::HotkeyBinding,
+            on_event: pulsescribe_platform::HotkeyCallback,
+        ) -> Result<
+            Box<dyn pulsescribe_platform::HotkeyRegistration>,
+            pulsescribe_platform::PlatformError,
+        > {
+            *self.callback.lock().unwrap() = Some(on_event);
+            Ok(Box::new(NoopReg))
+        }
+    }
+    impl ManualHotkeyBackend {
+        fn emit(&self, event: pulsescribe_platform::HotkeyEvent) {
+            let cb = self.callback.lock().unwrap().clone().expect("registered");
+            cb(event);
+        }
+    }
+
+    let dir = TempDir::new("secondary-hotkey-audio");
+    let clip_dir = TempDir::new("secondary-hotkey-audio-files");
+    let store = Arc::new(PreferencesStore::new(dir.path()));
+    let copied_files = Arc::new(Mutex::new(Vec::new()));
+    let pasted_files = Arc::new(Mutex::new(Vec::new()));
+    let change_token = Arc::new(AtomicU64::new(300));
+    let clipboard: SharedClipboard = Arc::new(Mutex::new(FileTrackingClipboard {
+        pasted: Arc::new(Mutex::new(Vec::new())),
+        copied_files: Arc::clone(&copied_files),
+        pasted_files: Arc::clone(&pasted_files),
+        change_token: Arc::clone(&change_token),
+        fail_copy_file: false,
+        fail_paste_shortcut: false,
+    }));
+    let hotkeys = Arc::new(ManualHotkeyBackend {
+        callback: Mutex::new(None),
+    });
+    let permissions: Arc<dyn PermissionsChecker> = Arc::new(StaticPermissions {
+        mic: MicrophonePermissionStatus::Authorized,
+    });
+    let platform = DaemonPlatform {
+        app_detector: Arc::new(StaticAppDetector {
+            app_id: None,
+            app_label: Some("Safari".to_owned()),
+        }),
+        sound: Arc::new(NoopSoundPlayer),
+        hotkeys: Arc::clone(&hotkeys) as Arc<dyn pulsescribe_platform::HotkeyBackend>,
+        permissions: Arc::clone(&permissions),
+        clipboard,
+        platform_kind: PlatformKind::MacOs,
+    };
+    let audio_factory = Arc::new(SyntheticAudioFactory::new(16_000, 1600, 1));
+    let backend = LiveDictationBackend::with_components(
+        dir.path(),
+        permissions,
+        audio_factory,
+        None,
+        ProviderEndpoints::default(),
+    )
+    .unwrap();
+    backend.set_clipboard_audio_dir(clip_dir.path());
+
+    // Primary mode is Transcribe (with NO API keys!) while secondary hotkey triggers AudioClipboard.
+    let config = DaemonConfig {
+        recording_mode: RecordingMode::Transcribe,
+        audio_auto_paste: true,
+        hotkeys: pulsescribe_platform::HotkeyBinding::with_secondary(
+            None,
+            Some("fn".into()),
+            Some("f18".into()),
+            None,
+        ),
+        ..DaemonConfig::default()
+    };
+    let runtime = DaemonRuntime::spawn(
+        store,
+        config,
+        platform,
+        Arc::new(backend.clone()),
+        DaemonRuntimeOptions {
+            enable_ipc: false,
+            enable_reload_watcher: false,
+            clipboard_watch_interval: Duration::from_millis(20),
+            ..DaemonRuntimeOptions::default()
+        },
+    )
+    .await;
+    let handle = runtime.handle();
+    let mut events = handle.subscribe();
+
+    hotkeys.emit(pulsescribe_platform::HotkeyEvent::SecondaryToggle);
+    next_matching_event(&mut events, |e| {
+        matches!(
+            e,
+            DaemonEvent::StateChanged {
+                state: AppState::Recording,
+                ..
+            }
+        )
+    })
+    .await;
+    hotkeys.emit(pulsescribe_platform::HotkeyEvent::SecondaryToggle);
+
+    let done_evt = next_matching_event(&mut events, |e| {
+        matches!(
+            e,
+            DaemonEvent::StateChanged {
+                state: AppState::Done,
+                ..
+            }
+        )
+    })
+    .await;
+    match done_evt {
+        DaemonEvent::StateChanged { detail, .. } => {
+            assert_eq!(detail.as_deref(), Some("Audio pasted into Safari"));
+        }
+        other => panic!("unexpected event: {other:?}"),
+    }
+
+    let pasted_path = {
+        let files = pasted_files.lock().unwrap();
+        assert_eq!(files.len(), 1);
+        files[0].clone()
+    };
+    assert!(pasted_path.exists());
+
+    change_token.fetch_add(1, Ordering::SeqCst);
+    let mut deleted = false;
+    for _ in 0..40 {
+        if !pasted_path.exists() {
+            deleted = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(15)).await;
+    }
+    assert!(
+        deleted,
+        "secondary-hotkey WAV must auto-delete once clipboard changes"
+    );
+
+    runtime.shutdown().await;
+    backend.shutdown().await;
+}

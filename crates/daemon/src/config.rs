@@ -11,6 +11,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use pulsescribe_core::env::{current_process_env, parse_bool, resolve_environment};
+use pulsescribe_core::hotkey::{macos_hotkeys_conflict, windows_hotkeys_conflict};
 use pulsescribe_core::overlay_feedback::ERROR_FEEDBACK_SECONDS;
 use pulsescribe_core::paths::{build_file_signature, AppPaths, FileSignature};
 use pulsescribe_core::preferences::PreferencesStore;
@@ -183,6 +184,14 @@ impl RecordingMode {
 
     pub const fn is_audio_clipboard(self) -> bool {
         matches!(self, Self::AudioClipboard)
+    }
+
+    /// Return the other recording mode triggered by secondary hotkeys.
+    pub const fn alternate(self) -> Self {
+        match self {
+            Self::Transcribe => Self::AudioClipboard,
+            Self::AudioClipboard => Self::Transcribe,
+        }
     }
 }
 
@@ -443,6 +452,12 @@ impl DaemonConfig {
             && self.streaming
             && self.mode.supports_live_streaming()
     }
+
+    /// Returns `true` when speech-to-text transcription can be triggered via either the
+    /// primary recording mode or a configured secondary hotkey.
+    pub fn uses_transcription(&self) -> bool {
+        !self.recording_mode.is_audio_clipboard() || self.hotkeys.has_secondary()
+    }
 }
 
 /// Lightweight file-signature & `.reload`-signal detector for settings hot-reload.
@@ -520,6 +535,8 @@ fn resolve_hotkeys_for_platform(
 ) -> HotkeyBinding {
     let mut toggle = get_trimmed(env, "PULSESCRIBE_TOGGLE_HOTKEY");
     let mut hold = get_trimmed(env, "PULSESCRIBE_HOLD_HOTKEY");
+    let secondary_toggle = get_trimmed(env, "PULSESCRIBE_SECONDARY_TOGGLE_HOTKEY");
+    let secondary_hold = get_trimmed(env, "PULSESCRIBE_SECONDARY_HOLD_HOTKEY");
 
     // Preserve legacy `PULSESCRIBE_HOTKEY` + `PULSESCRIBE_HOTKEY_MODE` fallback when neither
     // modern slot is explicitly configured.
@@ -536,21 +553,38 @@ fn resolve_hotkeys_for_platform(
         }
     }
 
-    // Apply platform defaults only when no hotkey slot is configured at all, matching
-    // `pulsescribe_daemon.py::_should_default_to_fn_hold` and `pulsescribe_windows.py`.
+    // Apply platform defaults only when no primary hotkey slot is configured, skipping any
+    // default that would collide with an explicitly configured secondary hotkey.
     if toggle.is_none() && hold.is_none() {
+        let conflicts_with_secondary = |candidate: &str| {
+            [secondary_toggle.as_deref(), secondary_hold.as_deref()]
+                .into_iter()
+                .flatten()
+                .any(|sec| match platform {
+                    PlatformKind::MacOs => macos_hotkeys_conflict(Some(candidate), Some(sec)),
+                    PlatformKind::Windows | PlatformKind::Linux | PlatformKind::Other => {
+                        windows_hotkeys_conflict(Some(candidate), Some(sec))
+                    }
+                })
+        };
         match platform {
             PlatformKind::MacOs => {
-                hold = Some(DEFAULT_MACOS_HOLD_HOTKEY.to_owned());
+                if !conflicts_with_secondary(DEFAULT_MACOS_HOLD_HOTKEY) {
+                    hold = Some(DEFAULT_MACOS_HOLD_HOTKEY.to_owned());
+                }
             }
             PlatformKind::Windows | PlatformKind::Linux | PlatformKind::Other => {
-                toggle = Some(DEFAULT_WINDOWS_TOGGLE_HOTKEY.to_owned());
-                hold = Some(DEFAULT_WINDOWS_HOLD_HOTKEY.to_owned());
+                if !conflicts_with_secondary(DEFAULT_WINDOWS_TOGGLE_HOTKEY) {
+                    toggle = Some(DEFAULT_WINDOWS_TOGGLE_HOTKEY.to_owned());
+                }
+                if !conflicts_with_secondary(DEFAULT_WINDOWS_HOLD_HOTKEY) {
+                    hold = Some(DEFAULT_WINDOWS_HOLD_HOTKEY.to_owned());
+                }
             }
         }
     }
 
-    HotkeyBinding::new(toggle, hold)
+    HotkeyBinding::with_secondary(toggle, hold, secondary_toggle, secondary_hold)
 }
 
 #[cfg(test)]
@@ -727,5 +761,29 @@ mod tests {
         assert_eq!(clip_cfg.recording_mode, RecordingMode::AudioClipboard);
         assert!(clip_cfg.audio_auto_paste);
         assert!(!clip_cfg.uses_live_streaming());
+        assert!(!clip_cfg.uses_transcription());
+
+        // Secondary hotkeys enable transcription even when primary mode is audio_clipboard.
+        clip_env.insert("PULSESCRIBE_SECONDARY_TOGGLE_HOTKEY".into(), "f18".into());
+        let hybrid_cfg = DaemonConfig::from_env_map(&clip_env);
+        assert_eq!(hybrid_cfg.hotkeys.secondary_toggle.as_deref(), Some("f18"));
+        assert_eq!(hybrid_cfg.hotkeys.secondary_hold, None);
+        assert!(hybrid_cfg.uses_transcription());
+        assert_eq!(
+            RecordingMode::Transcribe.alternate(),
+            RecordingMode::AudioClipboard
+        );
+        assert_eq!(
+            RecordingMode::AudioClipboard.alternate(),
+            RecordingMode::Transcribe
+        );
+
+        // If a secondary hotkey uses the platform default (`fn` on macOS), do not synthesize a
+        // conflicting primary default on top of it.
+        let mut sec_fn = BTreeMap::new();
+        sec_fn.insert("PULSESCRIBE_SECONDARY_HOLD_HOTKEY".into(), "fn".into());
+        let mac_sec_fn = resolve_hotkeys_for_platform(&sec_fn, PlatformKind::MacOs);
+        assert_eq!(mac_sec_fn.hold, None);
+        assert_eq!(mac_sec_fn.secondary_hold.as_deref(), Some("fn"));
     }
 }

@@ -497,7 +497,7 @@ impl DaemonRuntime {
             platform.platform_kind.is_macos(),
         )));
         let mut state_machine = DaemonStateMachine::new(initial_config.timings);
-        state_machine.set_audio_clipboard_mode(initial_config.recording_mode.is_audio_clipboard());
+        state_machine.set_recording_mode(initial_config.recording_mode);
 
         let mut actor = DaemonActor {
             store,
@@ -888,10 +888,16 @@ impl DaemonActor {
                         }
                     }
                 }
-                DaemonAction::StartCapture { run_id, is_test } => {
+                DaemonAction::StartCapture {
+                    run_id,
+                    is_test,
+                    recording_mode,
+                } => {
+                    let mut run_config = self.config.clone();
+                    run_config.recording_mode = recording_mode;
                     let session = self.backend.start_session(
                         run_id,
-                        self.config.clone(),
+                        run_config,
                         is_test,
                         Arc::clone(&self.platform.app_detector),
                         self.pipeline_tx.clone(),
@@ -1165,7 +1171,7 @@ impl DaemonActor {
         let hotkeys_changed = new_cfg.hotkeys != self.config.hotkeys;
         self.state_machine.update_timings(new_cfg.timings);
         self.state_machine
-            .set_audio_clipboard_mode(new_cfg.recording_mode.is_audio_clipboard());
+            .set_recording_mode(new_cfg.recording_mode);
         self.config = new_cfg.clone();
         let _ = self.config_tx.send(new_cfg);
 

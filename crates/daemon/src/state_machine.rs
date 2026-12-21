@@ -15,7 +15,7 @@ use pulsescribe_core::{
 };
 use pulsescribe_platform::{HotkeyEvent, SoundName};
 
-use crate::config::DaemonTimings;
+use crate::config::{DaemonTimings, RecordingMode};
 use crate::events::DaemonEvent;
 use crate::ipc::{IpcCommandKind, IpcStatus};
 
@@ -31,10 +31,12 @@ pub enum RunKind {
 pub struct ActiveRun {
     pub run_id: u64,
     pub kind: RunKind,
+    pub recording_mode: RecordingMode,
     pub target_app: Option<String>,
     pub capture_ready: bool,
     pub delivering: bool,
     pub started_by_hold: bool,
+    pub started_by_secondary: bool,
     pub watchdog_token: u64,
 }
 
@@ -59,6 +61,7 @@ pub enum DaemonAction {
     StartCapture {
         run_id: u64,
         is_test: bool,
+        recording_mode: RecordingMode,
     },
     StopCapture {
         run_id: u64,
@@ -111,7 +114,7 @@ pub struct DaemonStateMachine {
     active_run: Option<ActiveRun>,
     hold_state: HoldHotkeyState,
     test_hotkey_mode: bool,
-    audio_clipboard_mode: bool,
+    primary_recording_mode: RecordingMode,
     pending_config_reload: bool,
     timings: DaemonTimings,
 }
@@ -132,7 +135,7 @@ impl DaemonStateMachine {
             active_run: None,
             hold_state: HoldHotkeyState::new(),
             test_hotkey_mode: false,
-            audio_clipboard_mode: false,
+            primary_recording_mode: RecordingMode::Transcribe,
             pending_config_reload: false,
             timings,
         }
@@ -157,6 +160,26 @@ impl DaemonStateMachine {
         )
     }
 
+    /// Audio-clipboard capture does not depend on ASR models, so it stays usable even while a
+    /// local transcription model is downloading or warming up in `AppState::Loading`.
+    const fn can_start_run(&self, recording_mode: RecordingMode, is_test: bool) -> bool {
+        self.is_idle_like()
+            || (matches!(self.state, AppState::Loading)
+                && self.active_run.is_none()
+                && recording_mode.is_audio_clipboard()
+                && !is_test)
+    }
+
+    const fn resolved_recording_mode(&self, is_test: bool, secondary: bool) -> RecordingMode {
+        if is_test {
+            RecordingMode::Transcribe
+        } else if secondary {
+            self.primary_recording_mode.alternate()
+        } else {
+            self.primary_recording_mode
+        }
+    }
+
     /// Whether a config reload can be applied immediately (no active dictation run; allowed during
     /// `AppState::Loading` so switching models/modes interrupts an in-flight model download).
     pub const fn can_reload_config(&self) -> bool {
@@ -176,8 +199,8 @@ impl DaemonStateMachine {
         self.timings = timings;
     }
 
-    pub fn set_audio_clipboard_mode(&mut self, enabled: bool) {
-        self.audio_clipboard_mode = enabled;
+    pub fn set_recording_mode(&mut self, mode: RecordingMode) {
+        self.primary_recording_mode = mode;
     }
 
     /// Enter (or update progress within) `Loading` during startup prewarm or local model download/load.
@@ -213,51 +236,84 @@ impl DaemonStateMachine {
         target_app: Option<String>,
     ) -> Vec<DaemonAction> {
         match event {
-            HotkeyEvent::Toggle => self.on_toggle(target_app),
-            HotkeyEvent::HoldDown { source } => {
-                let source_id = source.as_source_id();
-                if !self.hold_state.should_start(source_id) {
-                    return Vec::new();
-                }
-                if self.is_capturing()
-                    && self.active_run.as_ref().is_some_and(|r| r.started_by_hold)
-                {
-                    // Additional hold source reporting the same in-flight hold: keep it tracked
-                    // so capture only stops once the last active hold source releases.
-                    return Vec::new();
-                }
-                if !self.is_idle_like() {
-                    // Release tracking for this press since we cannot start right now.
-                    let _ = self.hold_state.should_stop(source_id);
-                    return self.busy_actions();
-                }
-                let kind = if self.test_hotkey_mode {
-                    RunKind::Test { ipc_cmd_id: None }
-                } else {
-                    RunKind::Normal
-                };
-                self.start_run(kind, target_app, true)
+            HotkeyEvent::Toggle => self.on_toggle(target_app, false),
+            HotkeyEvent::SecondaryToggle => self.on_toggle(target_app, true),
+            HotkeyEvent::HoldDown { source } => self.on_hold_down(source, target_app, false),
+            HotkeyEvent::SecondaryHoldDown { source } => {
+                self.on_hold_down(source, target_app, true)
             }
-            HotkeyEvent::HoldUp { source } => {
-                let source_id = source.as_source_id();
-                if !self.hold_state.should_stop(source_id) {
-                    return Vec::new();
-                }
-                if self.is_capturing() {
-                    self.stop_active_capture()
-                } else {
-                    Vec::new()
-                }
+            HotkeyEvent::HoldUp { source } => self.on_hold_up(source, false),
+            HotkeyEvent::SecondaryHoldUp { source } => self.on_hold_up(source, true),
+        }
+    }
+
+    fn on_hold_down(
+        &mut self,
+        source: pulsescribe_platform::HotkeySource,
+        target_app: Option<String>,
+        secondary: bool,
+    ) -> Vec<DaemonAction> {
+        let source_id = if secondary {
+            source.as_secondary_source_id()
+        } else {
+            source.as_source_id()
+        };
+        if self.is_capturing() {
+            if self
+                .active_run
+                .as_ref()
+                .is_some_and(|r| r.started_by_hold && r.started_by_secondary == secondary)
+            {
+                // Additional hold source reporting the same in-flight hold: keep it tracked
+                // so capture only stops once the last active hold source releases.
+                let _ = self.hold_state.should_start(source_id);
             }
+            return Vec::new();
+        }
+        if !self.hold_state.should_start(source_id) {
+            return Vec::new();
+        }
+        let is_test = self.test_hotkey_mode;
+        let recording_mode = self.resolved_recording_mode(is_test, secondary);
+        if !self.can_start_run(recording_mode, is_test) {
+            // Release tracking for this press since we cannot start right now.
+            let _ = self.hold_state.should_stop(source_id);
+            return self.busy_actions();
+        }
+        let kind = if is_test {
+            RunKind::Test { ipc_cmd_id: None }
+        } else {
+            RunKind::Normal
+        };
+        self.start_run(kind, target_app, true, secondary)
+    }
+
+    fn on_hold_up(
+        &mut self,
+        source: pulsescribe_platform::HotkeySource,
+        secondary: bool,
+    ) -> Vec<DaemonAction> {
+        let source_id = if secondary {
+            source.as_secondary_source_id()
+        } else {
+            source.as_source_id()
+        };
+        if !self.hold_state.should_stop(source_id) {
+            return Vec::new();
+        }
+        if self.is_capturing() {
+            self.stop_active_capture()
+        } else {
+            Vec::new()
         }
     }
 
     /// Explicitly start a normal dictation run (e.g., from tray menu).
     pub fn on_start_recording(&mut self, target_app: Option<String>) -> Vec<DaemonAction> {
-        if !self.is_idle_like() {
+        if !self.can_start_run(self.primary_recording_mode, false) {
             return self.busy_actions();
         }
-        self.start_run(RunKind::Normal, target_app, false)
+        self.start_run(RunKind::Normal, target_app, false, false)
     }
 
     /// Explicitly stop an active recording run (normal or test).
@@ -282,7 +338,7 @@ impl DaemonStateMachine {
             }
             return actions;
         }
-        self.start_run(RunKind::Test { ipc_cmd_id }, None, false)
+        self.start_run(RunKind::Test { ipc_cmd_id }, None, false, false)
     }
 
     /// Cancel an active recording or test run, discarding any pending transcript.
@@ -780,19 +836,21 @@ impl DaemonStateMachine {
         }
     }
 
-    fn on_toggle(&mut self, target_app: Option<String>) -> Vec<DaemonAction> {
+    fn on_toggle(&mut self, target_app: Option<String>, secondary: bool) -> Vec<DaemonAction> {
         if self.is_capturing() {
             return self.stop_active_capture();
         }
-        if !self.is_idle_like() {
+        let is_test = self.test_hotkey_mode;
+        let recording_mode = self.resolved_recording_mode(is_test, secondary);
+        if !self.can_start_run(recording_mode, is_test) {
             return self.busy_actions();
         }
-        let kind = if self.test_hotkey_mode {
+        let kind = if is_test {
             RunKind::Test { ipc_cmd_id: None }
         } else {
             RunKind::Normal
         };
-        self.start_run(kind, target_app, false)
+        self.start_run(kind, target_app, false, secondary)
     }
 
     fn start_run(
@@ -800,10 +858,12 @@ impl DaemonStateMachine {
         kind: RunKind,
         target_app: Option<String>,
         started_by_hold: bool,
+        started_by_secondary: bool,
     ) -> Vec<DaemonAction> {
         let run_id = self.next_run_id;
         self.next_run_id = self.next_run_id.saturating_add(1);
         let is_test = matches!(kind, RunKind::Test { .. });
+        let recording_mode = self.resolved_recording_mode(is_test, started_by_secondary);
 
         if started_by_hold {
             self.hold_state.mark_started();
@@ -814,16 +874,22 @@ impl DaemonStateMachine {
         self.active_run = Some(ActiveRun {
             run_id,
             kind,
+            recording_mode,
             target_app,
             capture_ready: false,
             delivering: false,
             started_by_hold,
+            started_by_secondary,
             watchdog_token: 0,
         });
 
         let mut actions = Vec::new();
         self.transition_to(AppState::Listening, None, None, &mut actions);
-        actions.push(DaemonAction::StartCapture { run_id, is_test });
+        actions.push(DaemonAction::StartCapture {
+            run_id,
+            is_test,
+            recording_mode,
+        });
         actions
     }
 
@@ -860,6 +926,7 @@ impl DaemonStateMachine {
 
         let run_id = run.run_id;
         let is_test = run.is_test();
+        let is_audio_clipboard = run.recording_mode.is_audio_clipboard();
         let token = self.next_watchdog_token;
         self.next_watchdog_token = self.next_watchdog_token.wrapping_add(1).max(1);
         if let Some(active) = self.active_run.as_mut() {
@@ -869,7 +936,7 @@ impl DaemonStateMachine {
 
         let mut actions = Vec::new();
         actions.push(DaemonAction::PlaySound(SoundName::Stop));
-        let detail = (self.audio_clipboard_mode && !is_test).then(|| SAVING_AUDIO.to_owned());
+        let detail = (is_audio_clipboard && !is_test).then(|| SAVING_AUDIO.to_owned());
         self.transition_to(AppState::Transcribing, detail, None, &mut actions);
         actions.push(DaemonAction::StopCapture { run_id });
         actions.push(DaemonAction::ScheduleWatchdog {
@@ -929,6 +996,7 @@ mod tests {
         assert!(start.contains(&DaemonAction::StartCapture {
             run_id,
             is_test: false,
+            recording_mode: RecordingMode::Transcribe,
         }));
 
         let ready = sm.on_capture_started(run_id);
@@ -1074,6 +1142,7 @@ mod tests {
         assert!(start.contains(&DaemonAction::StartCapture {
             run_id,
             is_test: true,
+            recording_mode: RecordingMode::Transcribe,
         }));
 
         // Concurrent StartTest while active returns IPC error without interrupting current run.
@@ -1308,5 +1377,103 @@ mod tests {
         assert_eq!(sm.state(), AppState::Error);
         assert!(sm.active_run().is_none());
         assert!(failed.contains(&DaemonAction::CancelCapture { run_id: live_id }));
+    }
+
+    #[test]
+    fn secondary_hotkeys_use_alternate_recording_mode_and_isolate_hold_sources() {
+        let mut sm = DaemonStateMachine::default();
+        sm.set_recording_mode(RecordingMode::Transcribe);
+
+        // SecondaryToggle with primary=Transcribe runs AudioClipboard and shows SAVING_AUDIO.
+        let start = sm.on_hotkey(HotkeyEvent::SecondaryToggle, Some("Safari".into()));
+        let run_id = sm.active_run().unwrap().run_id;
+        assert!(start.contains(&DaemonAction::StartCapture {
+            run_id,
+            is_test: false,
+            recording_mode: RecordingMode::AudioClipboard,
+        }));
+        let _ = sm.on_capture_started(run_id);
+        let stop = sm.on_hotkey(HotkeyEvent::SecondaryToggle, None);
+        assert!(stop.iter().any(|a| matches!(
+            a,
+            DaemonAction::PublishEvent(DaemonEvent::StateChanged {
+                state: AppState::Transcribing,
+                detail: Some(d),
+                ..
+            }) if d == SAVING_AUDIO
+        )));
+        let _ = sm.on_cancel();
+
+        // Primary=AudioClipboard -> SecondaryHold uses Transcribe (no SAVING_AUDIO detail).
+        sm.set_recording_mode(RecordingMode::AudioClipboard);
+        let sec_start = sm.on_hotkey(
+            HotkeyEvent::SecondaryHoldDown {
+                source: HotkeySource::EventTap,
+            },
+            None,
+        );
+        let sec_id = sm.active_run().unwrap().run_id;
+        assert!(sec_start.contains(&DaemonAction::StartCapture {
+            run_id: sec_id,
+            is_test: false,
+            recording_mode: RecordingMode::Transcribe,
+        }));
+        let _ = sm.on_capture_started(sec_id);
+
+        // Pressing & releasing the primary hold while secondary hold is active must not stop it.
+        assert!(sm
+            .on_hotkey(
+                HotkeyEvent::HoldDown {
+                    source: HotkeySource::EventTap
+                },
+                None,
+            )
+            .is_empty());
+        assert!(sm
+            .on_hotkey(
+                HotkeyEvent::HoldUp {
+                    source: HotkeySource::EventTap
+                },
+                None,
+            )
+            .is_empty());
+        assert_eq!(sm.state(), AppState::Listening);
+
+        // Releasing the secondary hold stops capture and enters standard Transcribing.
+        let sec_stop = sm.on_hotkey(
+            HotkeyEvent::SecondaryHoldUp {
+                source: HotkeySource::EventTap,
+            },
+            None,
+        );
+        assert!(sec_stop.iter().any(|a| matches!(
+            a,
+            DaemonAction::PublishEvent(DaemonEvent::StateChanged {
+                state: AppState::Transcribing,
+                detail: None,
+                ..
+            })
+        )));
+        let _ = sm.on_cancel();
+
+        // While a local transcription model is downloading/loading, AudioClipboard capture stays
+        // available, whereas Transcription triggers still return busy feedback.
+        let _ = sm.on_loading_started(Some("Downloading large-v3-turbo…".into()));
+        assert_eq!(sm.state(), AppState::Loading);
+
+        // Secondary transcribe hotkey is blocked during Loading.
+        let blocked = sm.on_hotkey(HotkeyEvent::SecondaryToggle, None);
+        assert_eq!(blocked, vec![DaemonAction::PlaySound(SoundName::Error)]);
+        assert_eq!(sm.state(), AppState::Loading);
+
+        // Primary AudioClipboard hotkey starts immediately even during Loading.
+        let allowed = sm.on_hotkey(HotkeyEvent::Toggle, None);
+        let clip_run_id = sm.active_run().unwrap().run_id;
+        assert_eq!(sm.state(), AppState::Listening);
+        assert!(allowed.contains(&DaemonAction::StartCapture {
+            run_id: clip_run_id,
+            is_test: false,
+            recording_mode: RecordingMode::AudioClipboard,
+        }));
     }
 }
