@@ -446,11 +446,10 @@ impl DaemonConfig {
         Self::from_store_with_env(store, &current_process_env(), true)
     }
 
-    /// Returns `true` when live WebSocket streaming should be used for the configured mode.
-    pub const fn uses_live_streaming(&self) -> bool {
-        !self.recording_mode.is_audio_clipboard()
-            && self.streaming
-            && self.mode.supports_live_streaming()
+    /// Returns `true` when live WebSocket streaming should be used for the configured mode,
+    /// including when only a secondary hotkey triggers transcription.
+    pub fn uses_live_streaming(&self) -> bool {
+        self.uses_transcription() && self.streaming && self.mode.supports_live_streaming()
     }
 
     /// Returns `true` when speech-to-text transcription can be triggered via either the
@@ -769,6 +768,7 @@ mod tests {
         assert_eq!(hybrid_cfg.hotkeys.secondary_toggle.as_deref(), Some("f18"));
         assert_eq!(hybrid_cfg.hotkeys.secondary_hold, None);
         assert!(hybrid_cfg.uses_transcription());
+        assert!(hybrid_cfg.uses_live_streaming());
         assert_eq!(
             RecordingMode::Transcribe.alternate(),
             RecordingMode::AudioClipboard

@@ -182,7 +182,7 @@ Only evaluated when neither `PULSESCRIBE_TOGGLE_HOTKEY` nor `PULSESCRIBE_HOLD_HO
 
 | Variable                           | Values             | Default           | Description                                                                                           |
 | ---------------------------------- | ------------------ | ----------------- | ----------------------------------------------------------------------------------------------------- |
-| `PULSESCRIBE_RECORDING_MODE`       | `transcribe`, `audio_clipboard` | `transcribe` | `transcribe` transcribes speech (default); `audio_clipboard` skips transcription and copies the recorded WAV file as a real file to the clipboard, automatically deleting the temporary file once replaced in the clipboard |
+| `PULSESCRIBE_RECORDING_MODE`       | `transcribe`, `audio_clipboard` | `transcribe` | `transcribe` transcribes speech (default); `audio_clipboard` skips transcription and copies the recorded WAV file as a real file to the clipboard, automatically deleting the temporary file about 5 minutes after it is replaced in the clipboard; if the microphone disconnects or the 2-hour limit is reached, the audio recorded so far is copied |
 | `PULSESCRIBE_AUDIO_AUTO_PASTE`     | `true`, `false`    | `false`           | Optional in `audio_clipboard` mode: automatically emit `⌘V` / `Ctrl+V` after copying the WAV file (keeps the file on the clipboard until replaced) |
 | `PULSESCRIBE_INPUT_DEVICE`         | Microphone name    | OS default        | Preferred input device (parsed literally, no `${VAR}` expansion)                                      |
 | `PULSESCRIBE_OVERLAY`              | `true`, `false`    | `true`            | Show floating status, waveform, and live-preview overlay                                              |
@@ -193,7 +193,7 @@ Only evaluated when neither `PULSESCRIBE_TOGGLE_HOTKEY` nor `PULSESCRIBE_HOLD_HO
 | `PULSESCRIBE_DEBUG`                | `true`, `false`    | `false`           | CLI (`pulsescribe`): enable verbose debug logging                                                     |
 | `PULSESCRIBE_CONFIG_DIR`           | Directory path     | `~/.pulsescribe`  | Desktop app only: override config base directory (headless `pulsescribe-daemon` accepts `--config-dir`) |
 
-> For transcript auto-paste (`PULSESCRIBE_AUTO_PASTE`), the desktop app automatically restores the previous clipboard contents (pass `--no-clipboard-restore` to `pulsescribe-daemon` to disable). Audio auto-paste (`PULSESCRIBE_AUDIO_AUTO_PASTE`) does not restore the clipboard so target apps can read the WAV file; the temporary file is deleted automatically once the clipboard changes.
+> For transcript auto-paste (`PULSESCRIBE_AUTO_PASTE`), the desktop app automatically restores the previous clipboard contents (pass `--no-clipboard-restore` to `pulsescribe-daemon` to disable). Audio auto-paste (`PULSESCRIBE_AUDIO_AUTO_PASTE`) does not restore the clipboard so target apps can read the WAV file; the temporary file is deleted automatically about 5 minutes after the clipboard changes (or when PulseScribe quits), so uploads of an already pasted file can finish.
 
 ---
 

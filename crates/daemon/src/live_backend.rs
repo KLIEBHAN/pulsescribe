@@ -1970,7 +1970,11 @@ async fn run_session(
         )
         .await
         {
-            Ok(Some((path, post_stop_started))) => {
+            Ok(Some(ClipboardCapture {
+                path,
+                stopped_at,
+                interrupted,
+            })) => {
                 if is_cancelled(&cancelled_rx) {
                     let _ = tokio::task::spawn_blocking(move || {
                         remove_clipboard_audio_file(&path);
@@ -1978,12 +1982,13 @@ async fn run_session(
                     .await;
                     return;
                 }
-                let duration_secs = Some(post_stop_started.elapsed().as_secs_f64());
+                let duration_secs = Some(stopped_at.elapsed().as_secs_f64());
                 let _ = event_tx.send((
                     run_id,
                     PipelineEvent::AudioFileReady {
                         path: Some(path),
                         duration_secs,
+                        interrupted,
                     },
                 ));
             }
@@ -1994,6 +1999,7 @@ async fn run_session(
                         PipelineEvent::AudioFileReady {
                             path: None,
                             duration_secs: None,
+                            interrupted: false,
                         },
                     ));
                 }
@@ -2808,6 +2814,14 @@ fn run_local_preview_worker(
     }
 }
 
+/// Finalized WAV recording ready to be copied to the clipboard.
+struct ClipboardCapture {
+    path: PathBuf,
+    stopped_at: Instant,
+    /// Capture ended on its own (device lost, 2-hour cap) instead of by a user stop.
+    interrupted: bool,
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn run_audio_clipboard_session(
     state: &Arc<LiveBackendState>,
@@ -2816,7 +2830,7 @@ async fn run_audio_clipboard_session(
     control: &Arc<CaptureControl>,
     cancelled_rx: &mut watch::Receiver<bool>,
     event_tx: &mpsc::UnboundedSender<(u64, PipelineEvent)>,
-) -> Result<Option<(PathBuf, Instant)>, DaemonStatusError> {
+) -> Result<Option<ClipboardCapture>, DaemonStatusError> {
     let factory = Arc::clone(&state.audio_factory);
     let device_name = config.input_device.clone();
     let capture_control = Arc::clone(control);
@@ -2842,9 +2856,9 @@ async fn run_audio_clipboard_session(
         biased;
         _ = wait_cancelled(cancelled_rx) => {
             control.signal_cancel();
-            if let Ok(Ok(Some((path, _)))) = capture_handle.await {
+            if let Ok(Ok(Some(capture))) = capture_handle.await {
                 let _ = tokio::task::spawn_blocking(move || {
-                    remove_clipboard_audio_file(&path);
+                    remove_clipboard_audio_file(&capture.path);
                 })
                 .await;
             }
@@ -2864,25 +2878,26 @@ async fn run_audio_clipboard_session(
         }
     };
 
-    let Some((path, post_stop_started)) = result else {
+    let Some(capture) = result else {
         return Ok(None);
     };
 
     if is_cancelled(cancelled_rx) {
         let _ = tokio::task::spawn_blocking(move || {
-            remove_clipboard_audio_file(&path);
+            remove_clipboard_audio_file(&capture.path);
         })
         .await;
         return Ok(None);
     }
 
-    Ok(Some((path, post_stop_started)))
+    Ok(Some(capture))
 }
 
 /// Stream 16 kHz mono audio directly into a private WAV file in constant memory.
 ///
-/// Never silently truncates long recordings; fails explicitly with [`AudioError::TooLarge`]
-/// if the 2-hour safety cap is exceeded, and removes any partial file on cancel, error, or silence.
+/// When capture ends unexpectedly (device lost, 2-hour cap) after speech was recorded, returns
+/// the audio so far flagged as `interrupted` instead of discarding it. Removes any partial file on
+/// cancel, silence, or when the WAV cannot be finalized.
 fn capture_audio_clipboard_loop(
     factory: &dyn AudioSourceFactory,
     device_name: Option<&str>,
@@ -2890,9 +2905,10 @@ fn capture_audio_clipboard_loop(
     run_id: u64,
     event_tx: &mpsc::UnboundedSender<(u64, PipelineEvent)>,
     output_dir: &Path,
-) -> Result<Option<(PathBuf, Instant)>, AudioError> {
+) -> Result<Option<ClipboardCapture>, AudioError> {
     let mut writer_slot: Option<(PathBuf, pulsescribe_audio::WavI16StreamWriter)> = None;
     let mut write_err: Option<AudioError> = None;
+    let mut heard_speech = false;
 
     let loop_res = capture_audio_loop(
         factory,
@@ -2925,45 +2941,39 @@ fn capture_audio_clipboard_loop(
                 write_err = Some(err);
                 return false;
             }
+            heard_speech = heard_speech || rms_f32(chunk_16k) > SPEECH_VAD_THRESHOLD_RMS;
             true
         },
     );
 
-    if let Some(err) = write_err {
-        if let Some((path, writer)) = writer_slot.take() {
-            drop(writer);
-            remove_clipboard_audio_file(&path);
-        }
-        return Err(err);
-    }
-
-    let (stopped_at, had_speech) = match loop_res {
-        Ok(res) => res,
-        Err(err) => {
-            if let Some((path, writer)) = writer_slot.take() {
-                drop(writer);
-                remove_clipboard_audio_file(&path);
-            }
-            return Err(err);
-        }
+    let (stopped_at, had_speech, interruption) = match (write_err, loop_res) {
+        (None, Ok((stopped_at, had_speech))) => (stopped_at, had_speech, None),
+        (Some(err), _) | (None, Err(err)) => (Instant::now(), heard_speech, Some(err)),
     };
 
     let Some((path, writer)) = writer_slot.take() else {
-        return Ok(None);
+        return interruption.map_or(Ok(None), Err);
     };
 
     if control.is_cancelled() || !had_speech || writer.samples_written() == 0 {
         drop(writer);
         remove_clipboard_audio_file(&path);
-        return Ok(None);
+        return interruption.map_or(Ok(None), Err);
     }
 
     if let Err(err) = writer.finalize() {
         remove_clipboard_audio_file(&path);
-        return Err(err);
+        return Err(interruption.unwrap_or(err));
     }
 
-    Ok(Some((path, stopped_at)))
+    if let Some(err) = &interruption {
+        tracing::warn!(error = %err, "recording interrupted; keeping audio captured so far");
+    }
+    Ok(Some(ClipboardCapture {
+        path,
+        stopped_at,
+        interrupted: interruption.is_some(),
+    }))
 }
 
 #[allow(clippy::too_many_arguments)]

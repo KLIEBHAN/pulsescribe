@@ -80,6 +80,7 @@ pub enum DaemonAction {
         path: PathBuf,
         target_app: Option<String>,
         duration_secs: Option<f64>,
+        interrupted: bool,
     },
     SaveHistory {
         text: String,
@@ -616,13 +617,18 @@ impl DaemonStateMachine {
     }
 
     /// Handle a finished audio-clipboard capture for `run_id` (`path == None` means no speech).
+    ///
+    /// `interrupted` captures end without a user stop, so they are also accepted while the run is
+    /// still listening/recording.
     pub fn on_audio_file_ready(
         &mut self,
         run_id: u64,
         path: Option<PathBuf>,
         duration_secs: Option<f64>,
+        interrupted: bool,
     ) -> Vec<DaemonAction> {
-        if !self.is_processing() {
+        let ended_while_capturing = interrupted && self.is_capturing();
+        if !self.is_processing() && !ended_while_capturing {
             return Vec::new();
         }
         let Some(run) = self.active_run.as_ref() else {
@@ -647,11 +653,17 @@ impl DaemonStateMachine {
         let run = self.active_run.as_mut().expect("checked above");
         run.delivering = true;
         let target_app = run.target_app.clone();
+        if ended_while_capturing {
+            self.hold_state.reset();
+            let detail = Some(SAVING_AUDIO.to_owned());
+            self.transition_to(AppState::Transcribing, detail, None, &mut actions);
+        }
         actions.push(DaemonAction::DeliverAudioFile {
             run_id,
             path: audio_path,
             target_app,
             duration_secs,
+            interrupted,
         });
         actions
     }

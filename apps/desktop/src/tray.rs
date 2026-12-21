@@ -8,7 +8,7 @@ use pulsescribe_core::daemon_status_feedback::{
 };
 use pulsescribe_core::overlay_feedback::SAVING_AUDIO;
 use pulsescribe_core::transcript_delivery::{
-    AUDIO_COPIED, AUDIO_COPY_FAILED, AUDIO_PASTED, AUDIO_PASTE_FAILED_MACOS,
+    AUDIO_COPIED, AUDIO_COPY_FAILED, AUDIO_INTERRUPTED, AUDIO_PASTED, AUDIO_PASTE_FAILED_MACOS,
     AUDIO_PASTE_FAILED_OTHER, COPIED, COPY_FAILED, PASTE_FAILED_MACOS, PASTE_FAILED_OTHER,
     TEST_COMPLETE,
 };
@@ -540,6 +540,8 @@ fn de_delivery_status_label(state: AppState, detail: Option<&str>) -> Option<&'s
                 Some("Kopieren fehlgeschlagen — Letztes Transkript kopieren")
             } else if raw == AUDIO_COPY_FAILED {
                 Some("Audiodatei konnte nicht kopiert werden")
+            } else if raw == AUDIO_INTERRUPTED {
+                Some("Aufnahme unterbrochen — Audio kopiert")
             } else {
                 None
             }
@@ -561,6 +563,8 @@ fn de_delivery_status_hint(state: AppState, detail: Option<&str>) -> Option<&'st
         Some("Im Menü „Letztes Transkript kopieren“ wählen, um es erneut zu versuchen.")
     } else if raw == AUDIO_COPY_FAILED {
         Some("Erneut aufnehmen, um die Audiodatei in die Zwischenablage zu kopieren.")
+    } else if raw == AUDIO_INTERRUPTED {
+        Some("Alles bis zur Unterbrechung liegt in der Zwischenablage; manuell einfügen.")
     } else {
         None
     }

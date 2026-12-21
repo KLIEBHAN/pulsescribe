@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use pulsescribe_core::transcript_delivery::{
-    audio_paste_failed_message, AUDIO_COPIED, AUDIO_COPY_FAILED, AUDIO_PASTED,
+    audio_paste_failed_message, AUDIO_COPIED, AUDIO_COPY_FAILED, AUDIO_INTERRUPTED, AUDIO_PASTED,
 };
 use pulsescribe_core::{
     AppState, DaemonStatusError, DeliveryOutcome, FilePasteResult, HistoryStore, PreferencesStore,
@@ -33,6 +33,12 @@ pub const DEFAULT_RELOAD_POLL_INTERVAL: Duration = Duration::from_secs(1);
 /// Default interval for checking whether a temporary audio file is still on the OS clipboard.
 pub const DEFAULT_CLIPBOARD_WATCH_INTERVAL: Duration = Duration::from_secs(1);
 
+/// Default time a temporary audio file stays on disk after it left the clipboard.
+///
+/// Browsers and Electron apps read pasted files lazily (on upload or send), so deleting right away
+/// would break attachments that were already pasted.
+pub const DEFAULT_CLIPBOARD_AUDIO_DELETE_DELAY: Duration = Duration::from_secs(5 * 60);
+
 /// Events pushed from an active [`DictationBackend`] capture/transcription session into the runtime.
 #[derive(Debug, Clone, PartialEq)]
 pub enum PipelineEvent {
@@ -53,9 +59,11 @@ pub enum PipelineEvent {
         duration_secs: Option<f64>,
     },
     /// Recorded temporary WAV file ready to be copied onto the OS clipboard (`None` = no speech).
+    /// `interrupted` marks captures that ended without a user stop (device lost, length cap).
     AudioFileReady {
         path: Option<PathBuf>,
         duration_secs: Option<f64>,
+        interrupted: bool,
     },
     Failed(DaemonStatusError),
 }
@@ -114,6 +122,7 @@ pub struct DaemonRuntimeOptions {
     pub enable_reload_watcher: bool,
     pub reload_poll_interval: Duration,
     pub clipboard_watch_interval: Duration,
+    pub clipboard_audio_delete_delay: Duration,
 }
 
 impl Default for DaemonRuntimeOptions {
@@ -124,6 +133,7 @@ impl Default for DaemonRuntimeOptions {
             enable_reload_watcher: true,
             reload_poll_interval: DEFAULT_RELOAD_POLL_INTERVAL,
             clipboard_watch_interval: DEFAULT_CLIPBOARD_WATCH_INTERVAL,
+            clipboard_audio_delete_delay: DEFAULT_CLIPBOARD_AUDIO_DELETE_DELAY,
         }
     }
 }
@@ -526,6 +536,8 @@ impl DaemonRuntime {
             delivery_cancels: HashMap::new(),
             delivery_tasks: Vec::new(),
             clipboard_watch_interval: options.clipboard_watch_interval,
+            clipboard_audio_delete_delay: options.clipboard_audio_delete_delay,
+            retired_clipboard_audio: Vec::new(),
             tracked_clipboard_audio: None,
             clipboard_watch_task: None,
             watchdog_task: None,
@@ -583,6 +595,9 @@ struct DaemonActor {
     delivery_cancels: HashMap<u64, Arc<AtomicBool>>,
     delivery_tasks: Vec<JoinHandle<()>>,
     clipboard_watch_interval: Duration,
+    clipboard_audio_delete_delay: Duration,
+    /// Files that left the clipboard, each with its pending delayed deletion.
+    retired_clipboard_audio: Vec<(PathBuf, JoinHandle<()>)>,
     tracked_clipboard_audio: Option<TrackedClipboardAudio>,
     clipboard_watch_task: Option<JoinHandle<()>>,
     watchdog_task: Option<JoinHandle<()>>,
@@ -676,8 +691,8 @@ impl DaemonActor {
             } => {
                 self.prune_finished_delivery_tasks();
                 if outcome.ok {
-                    // PulseScribe just wrote text to the clipboard; release any previously copied
-                    // temporary audio file immediately instead of waiting for the next poll tick.
+                    // PulseScribe just wrote text to the clipboard; retire any previously copied
+                    // temporary audio file without waiting for the next poll tick.
                     self.clear_tracked_clipboard_audio();
                 }
                 self.state_machine.on_delivery_finished(
@@ -829,11 +844,15 @@ impl DaemonActor {
             PipelineEvent::AudioFileReady {
                 path,
                 duration_secs,
+                interrupted,
             } => {
                 self.sessions.remove(&run_id);
-                let actions =
-                    self.state_machine
-                        .on_audio_file_ready(run_id, path.clone(), duration_secs);
+                let actions = self.state_machine.on_audio_file_ready(
+                    run_id,
+                    path.clone(),
+                    duration_secs,
+                    interrupted,
+                );
                 // If the run was already cancelled/timed out before `AudioFileReady` arrived,
                 // delete the orphaned temp WAV immediately instead of leaking it on disk.
                 let delivered = actions
@@ -953,13 +972,15 @@ impl DaemonActor {
                     path,
                     target_app,
                     duration_secs,
+                    interrupted,
                 } => {
                     let cancel_flag = Arc::new(AtomicBool::new(false));
                     self.delivery_cancels
                         .insert(run_id, Arc::clone(&cancel_flag));
                     let clipboard = Arc::clone(&self.platform.clipboard);
                     let app_detector = Arc::clone(&self.platform.app_detector);
-                    let audio_auto_paste = self.config.audio_auto_paste;
+                    // Never paste unprompted: an interrupted recording ends without user action.
+                    let audio_auto_paste = self.config.audio_auto_paste && !interrupted;
                     let is_macos = self.platform.platform_kind.is_macos();
                     let cmd_tx = self.cmd_tx.clone();
                     let handle = tokio::task::spawn_blocking(move || {
@@ -1052,8 +1073,13 @@ impl DaemonActor {
                             match copy_result {
                                 Ok(token) => (
                                     DeliveryOutcome {
-                                        ok: true,
-                                        feedback: AUDIO_COPIED.to_owned(),
+                                        ok: !interrupted,
+                                        feedback: if interrupted {
+                                            AUDIO_INTERRUPTED
+                                        } else {
+                                            AUDIO_COPIED
+                                        }
+                                        .to_owned(),
                                     },
                                     true,
                                     token,
@@ -1204,10 +1230,7 @@ impl DaemonActor {
     fn track_clipboard_audio(&mut self, path: PathBuf, change_token: Option<u64>) {
         if let Some(prev) = self.tracked_clipboard_audio.take() {
             if prev.path != path {
-                let handle = tokio::task::spawn_blocking(move || {
-                    remove_clipboard_audio_file(&prev.path);
-                });
-                self.track_delivery_task(handle);
+                self.retire_clipboard_audio(prev.path);
             }
         }
         if let Some(prev_watch) = self.clipboard_watch_task.take() {
@@ -1258,11 +1281,21 @@ impl DaemonActor {
             prev_watch.abort();
         }
         if let Some(prev) = self.tracked_clipboard_audio.take() {
-            let handle = tokio::task::spawn_blocking(move || {
-                remove_clipboard_audio_file(&prev.path);
-            });
-            self.track_delivery_task(handle);
+            self.retire_clipboard_audio(prev.path);
         }
+    }
+
+    /// Delete `path` after the configured delay so apps can finish reading an already pasted file.
+    fn retire_clipboard_audio(&mut self, path: PathBuf) {
+        self.retired_clipboard_audio
+            .retain(|(_, task)| !task.is_finished());
+        let delay = self.clipboard_audio_delete_delay;
+        let target = path.clone();
+        let task = tokio::spawn(async move {
+            tokio::time::sleep(delay).await;
+            let _ = tokio::task::spawn_blocking(move || remove_clipboard_audio_file(&target)).await;
+        });
+        self.retired_clipboard_audio.push((path, task));
     }
 
     async fn register_hotkeys(&mut self) {
@@ -1338,6 +1371,22 @@ impl DaemonActor {
         }
         for task in self.delivery_tasks.drain(..) {
             let _ = task.await;
+        }
+        let retired: Vec<PathBuf> = self
+            .retired_clipboard_audio
+            .drain(..)
+            .map(|(path, task)| {
+                task.abort();
+                path
+            })
+            .collect();
+        if !retired.is_empty() {
+            let _ = tokio::task::spawn_blocking(move || {
+                for path in &retired {
+                    remove_clipboard_audio_file(path);
+                }
+            })
+            .await;
         }
         if let Some(tracked) = self.tracked_clipboard_audio.take() {
             let clipboard = Arc::clone(&self.platform.clipboard);

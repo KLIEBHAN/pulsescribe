@@ -182,7 +182,7 @@ Wird nur ausgewertet, wenn weder `PULSESCRIBE_TOGGLE_HOTKEY` noch `PULSESCRIBE_H
 
 | Variable                           | Werte              | Standard          | Beschreibung                                                                                          |
 | ---------------------------------- | ------------------ | ----------------- | ----------------------------------------------------------------------------------------------------- |
-| `PULSESCRIBE_RECORDING_MODE`       | `transcribe`, `audio_clipboard` | `transcribe` | `transcribe` transkribiert Sprache (Standard); `audio_clipboard` überspringt die Transkription und kopiert die aufgenommene WAV-Datei als echte Datei in die Zwischenablage, mit automatischer Löschung nach Wechsel der Zwischenablage |
+| `PULSESCRIBE_RECORDING_MODE`       | `transcribe`, `audio_clipboard` | `transcribe` | `transcribe` transkribiert Sprache (Standard); `audio_clipboard` überspringt die Transkription und kopiert die aufgenommene WAV-Datei als echte Datei in die Zwischenablage, mit automatischer Löschung rund 5 Minuten nach Wechsel der Zwischenablage; fällt das Mikrofon aus oder ist das 2-Stunden-Limit erreicht, wird das bis dahin Aufgenommene kopiert |
 | `PULSESCRIBE_AUDIO_AUTO_PASTE`     | `true`, `false`    | `false`           | Optional im `audio_clipboard`-Modus: sendet nach dem Kopieren automatisch `⌘V` / `Ctrl+V` (Datei bleibt bis zum nächsten Clipboard-Wechsel erhalten) |
 | `PULSESCRIBE_INPUT_DEVICE`         | Mikrofonname       | Systemstandard    | Bevorzugtes Mikrofon (wird wörtlich gelesen, ohne `${VAR}`-Ersetzung)                                 |
 | `PULSESCRIBE_OVERLAY`              | `true`, `false`    | `true`            | Schwebendes Status-, Wellenform- und Live-Vorschau-Overlay anzeigen                                   |
@@ -193,7 +193,7 @@ Wird nur ausgewertet, wenn weder `PULSESCRIBE_TOGGLE_HOTKEY` noch `PULSESCRIBE_H
 | `PULSESCRIBE_DEBUG`                | `true`, `false`    | `false`           | CLI (`pulsescribe`): ausführliches Debug-Logging aktivieren                                           |
 | `PULSESCRIBE_CONFIG_DIR`           | Verzeichnispfad    | `~/.pulsescribe`  | Nur Desktop-App: Basisverzeichnis überschreiben (der Headless-Daemon `pulsescribe-daemon` nutzt `--config-dir`) |
 
-> Beim automatischen Einfügen von Transkripten (`PULSESCRIBE_AUTO_PASTE`) stellt die Desktop-App den vorherigen Inhalt der Zwischenablage selbstständig wieder her (beim Headless-Daemon `pulsescribe-daemon` deaktiviert `--no-clipboard-restore` dies). Bei `PULSESCRIBE_AUDIO_AUTO_PASTE` bleibt die WAV-Datei in der Zwischenablage, damit Ziel-Apps sie lesen können; sie wird nach dem nächsten Clipboard-Wechsel automatisch gelöscht.
+> Beim automatischen Einfügen von Transkripten (`PULSESCRIBE_AUTO_PASTE`) stellt die Desktop-App den vorherigen Inhalt der Zwischenablage selbstständig wieder her (beim Headless-Daemon `pulsescribe-daemon` deaktiviert `--no-clipboard-restore` dies). Bei `PULSESCRIBE_AUDIO_AUTO_PASTE` bleibt die WAV-Datei in der Zwischenablage, damit Ziel-Apps sie lesen können; sie wird rund 5 Minuten nach dem nächsten Clipboard-Wechsel (oder beim Beenden von PulseScribe) automatisch gelöscht, damit Uploads bereits eingefügter Dateien fertig werden.
 
 ---
 

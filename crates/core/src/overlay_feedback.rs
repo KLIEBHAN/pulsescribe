@@ -12,8 +12,9 @@ use crate::daemon_status_feedback::{
 use crate::overlay_style::{OverlayAction, OverlayBarMode, OverlayTone};
 use crate::state::AppState;
 use crate::transcript_delivery::{
-    AUDIO_COPIED, AUDIO_PASTED, AUDIO_PASTE_FAILED_MACOS, AUDIO_PASTE_FAILED_OTHER, COPIED,
-    COPY_FAILED, PASTED, PASTE_FAILED_MACOS, PASTE_FAILED_OTHER, TEST_COMPLETE,
+    AUDIO_COPIED, AUDIO_INTERRUPTED, AUDIO_PASTED, AUDIO_PASTE_FAILED_MACOS,
+    AUDIO_PASTE_FAILED_OTHER, COPIED, COPY_FAILED, PASTED, PASTE_FAILED_MACOS, PASTE_FAILED_OTHER,
+    TEST_COMPLETE,
 };
 
 /// How long daemons keep `AppState::Error` before returning to `Idle`.
@@ -318,6 +319,15 @@ pub fn describe_overlay_content(
                     ..Default::default()
                 };
             }
+            if detail == AUDIO_INTERRUPTED {
+                return OverlayContent {
+                    text: detail,
+                    badge: "Interrupted".to_string(),
+                    tone: Some(OverlayTone::Warn),
+                    dismissible: true,
+                    ..Default::default()
+                };
+            }
             let message = error_text(&detail, max_chars);
             let offers_settings = SETTINGS_ERROR_LABELS.contains(&message.to_lowercase().as_str())
                 || message == PRO_LICENSE_INVALID;
@@ -417,6 +427,11 @@ mod tests {
         assert_eq!(audio_paste_fail.tone, Some(OverlayTone::Warn));
         assert!(audio_paste_fail.dismissible);
         assert_eq!(audio_paste_fail.action, None);
+
+        let interrupted = describe_overlay_content(AppState::Error, Some(AUDIO_INTERRUPTED), 72);
+        assert_eq!(interrupted.badge, "Interrupted");
+        assert_eq!(interrupted.text, AUDIO_INTERRUPTED);
+        assert_eq!(interrupted.tone, Some(OverlayTone::Warn));
 
         let audio_copy_fail = describe_overlay_content(
             AppState::Error,
