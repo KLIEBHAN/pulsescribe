@@ -710,13 +710,13 @@ fn extract_choice_message_text(
             detail: format!("{provider}-Antwort enthält keine choices"),
         })?;
     // Never pass off a truncated, filtered, or refused answer as complete; callers keep the
-    // original. `content: null` with `finish_reason: "stop"` stays valid: servers use it for
-    // recordings without speech.
+    // original.
     let invalid = |detail: &str| ProviderError::InvalidResponse {
         provider,
         detail: detail.to_string(),
     };
-    match first_choice.get("finish_reason").and_then(Value::as_str) {
+    let finish_reason = first_choice.get("finish_reason").and_then(Value::as_str);
+    match finish_reason {
         Some("length") => return Err(invalid("answer truncated at the model's output limit")),
         Some("content_filter") => return Err(invalid("answer blocked by the content filter")),
         _ => {}
@@ -732,9 +732,15 @@ fn extract_choice_message_text(
     {
         return Err(invalid("model refused the request"));
     }
-    let content = message.get("content").unwrap_or(&Value::Null);
-    extract_message_content(content)
-        .map_err(|detail| ProviderError::InvalidResponse { provider, detail })
+    let content = message.get("content");
+    let text = extract_message_content(content.unwrap_or(&Value::Null))
+        .map_err(|detail| ProviderError::InvalidResponse { provider, detail })?;
+    // An empty answer means "no speech" only when the model finished with explicit (possibly
+    // `null`) content; `refine_audio` callers delete the recording on that basis.
+    if text.is_empty() && (content.is_none() || finish_reason != Some("stop")) {
+        return Err(invalid("answer contains no content"));
+    }
+    Ok(text)
 }
 
 /// Extract text from OpenAI/Groq/OpenRouter message content (`string`, part array, or object).
@@ -897,6 +903,9 @@ mod tests {
             json!({ "finish_reason": "content_filter", "message": { "content": null } }),
             json!({ "finish_reason": "stop", "message": { "content": null, "refusal": "No." } }),
             json!({ "finish_reason": "stop" }),
+            json!({ "finish_reason": "stop", "message": {} }),
+            json!({ "finish_reason": "tool_calls", "message": { "content": null } }),
+            json!({ "message": { "content": "" } }),
         ] {
             assert!(parse(incomplete.clone()).is_err(), "{incomplete}");
         }

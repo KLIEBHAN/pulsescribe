@@ -109,7 +109,7 @@ Siehe [NETZWERK.md](NETZWERK.md) für erforderliche Endpunkte, Firewall-Regeln, 
 | **OpenRouter** | Refine | Leitet das Transkript an gewählte Upstream-LLM-Anbieter weiter | [openrouter.ai/privacy](https://openrouter.ai/privacy) |
 | **Google Gemini** | Refine | Gemini-API-Nutzungsbedingungen prüfen | [ai.google.dev/gemini-api/terms](https://ai.google.dev/gemini-api/terms) |
 | **Eigener Server** (`openai_compatible`) | Transkription / Refine | Audio oder Transkript geht nur an die von dir gesetzte URL (ein Gateway kann es an seinen Anbieter weiterleiten); außerhalb eines vertrauenswürdigen LANs HTTPS nutzen. Mit `PULSESCRIBE_AUDIO_REFINE=true` gehen Aufnahmen aus dem Audio-Modus an `PULSESCRIBE_REFINE_BASE_URL` | Selbst gehostet |
-| **Lokal** (`PULSESCRIBE_MODE=local`, `PULSESCRIBE_REFINE=false`) | Transkription | Gesamte Verarbeitung bleibt auf dem Gerät | Keine externe Übertragung |
+| **Lokal** (`PULSESCRIBE_MODE=local`, `PULSESCRIBE_REFINE=false`, `PULSESCRIBE_AUDIO_REFINE=false`) | Transkription | Gesamte Verarbeitung bleibt auf dem Gerät | Keine externe Übertragung |
 
 ## Diagnose-Export
 
@@ -134,6 +134,7 @@ Siehe [NETZWERK.md](NETZWERK.md) für erforderliche Endpunkte, Firewall-Regeln, 
    # In ~/.pulsescribe/.env
    PULSESCRIBE_MODE=local
    PULSESCRIBE_REFINE=false
+   PULSESCRIBE_AUDIO_REFINE=false
    ```
 2. **Auto-Paste in sensiblen Abläufen deaktivieren:** **Transkript automatisch einfügen** unter **Einstellungen → Allgemein** ausschalten (oder `PULSESCRIBE_AUTO_PASTE=false`), sodass Text nur in die Zwischenablage kopiert wird.
 3. **Lokalen Transkriptverlauf pflegen:** Sensible Einträge löschen oder `~/.pulsescribe/history.jsonl` unter **Einstellungen → Verlauf → Alle löschen** leeren.

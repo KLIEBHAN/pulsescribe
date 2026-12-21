@@ -109,7 +109,7 @@ See [NETWORK.md](NETWORK.md) for required endpoints, firewall rules, proxy behav
 | **OpenRouter** | Refine | Routes transcript to selected upstream LLM providers | [openrouter.ai/privacy](https://openrouter.ai/privacy) |
 | **Google Gemini** | Refine | Check Gemini API data usage terms | [ai.google.dev/gemini-api/terms](https://ai.google.dev/gemini-api/terms) |
 | **Own server** (`openai_compatible`) | Transcription / Refine | Audio or transcript goes only to the URL you configured (a gateway may forward it to its upstream provider); use HTTPS outside a trusted LAN. With `PULSESCRIBE_AUDIO_REFINE=true`, audio-mode recordings go to `PULSESCRIBE_REFINE_BASE_URL` | Self-hosted |
-| **Local** (`PULSESCRIBE_MODE=local`, `PULSESCRIBE_REFINE=false`) | Transcription | All processing stays on-device | No external transmission |
+| **Local** (`PULSESCRIBE_MODE=local`, `PULSESCRIBE_REFINE=false`, `PULSESCRIBE_AUDIO_REFINE=false`) | Transcription | All processing stays on-device | No external transmission |
 
 ## Diagnostics Export
 
@@ -134,6 +134,7 @@ See [NETWORK.md](NETWORK.md) for required endpoints, firewall rules, proxy behav
    # In ~/.pulsescribe/.env
    PULSESCRIBE_MODE=local
    PULSESCRIBE_REFINE=false
+   PULSESCRIBE_AUDIO_REFINE=false
    ```
 2. **Disable auto-paste in sensitive workflows:** Turn off **Auto-Paste Transcript** in **Settings → General** (or set `PULSESCRIBE_AUTO_PASTE=false`) so text is only copied to the clipboard.
 3. **Manage local transcript history:** Delete sensitive entries or clear `~/.pulsescribe/history.jsonl` under **Settings → History → Clear All**.

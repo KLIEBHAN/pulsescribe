@@ -64,7 +64,7 @@ github.com
 *.githubusercontent.com
 ```
 
-> **Note:** After downloading a local model, offline dictation (`PULSESCRIBE_MODE=local`, `PULSESCRIBE_REFINE=false`) requires no internet connection. Background update checks fail silently when offline and never block dictation.
+> **Note:** After downloading a local model, offline dictation (`PULSESCRIBE_MODE=local`, `PULSESCRIBE_REFINE=false`, `PULSESCRIBE_AUDIO_REFINE=false`) requires no internet connection. Background update checks fail silently when offline and never block dictation.
 
 ## Proxy Configuration
 
@@ -96,6 +96,7 @@ With a **Full** installer (or source build with `--features all-local`) and `PUL
 PULSESCRIBE_MODE=local
 PULSESCRIBE_LOCAL_MODEL=parakeet-ultra   # or large-v3-turbo
 PULSESCRIBE_REFINE=false
+PULSESCRIBE_AUDIO_REFINE=false
 ```
 
 ### Model Cache Locations
