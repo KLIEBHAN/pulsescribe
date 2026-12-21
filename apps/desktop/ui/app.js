@@ -57,6 +57,12 @@ function emptyServerModels() {
   };
 }
 
+// Raising `seq` also drops a pending response.
+function resetServerModels(sm) {
+  clearTimeout(sm.debounceTimer);
+  Object.assign(sm, emptyServerModels(), { seq: sm.seq + 1 });
+}
+
 const state = {
   route: "general",
   navSeq: 0,
@@ -1111,7 +1117,7 @@ function requestServerModels(server, { force = false, explicit = false, debounce
   if (!url || (!explicit && (force || !cached) && wouldSendSavedKeyToNewUrl(server, url))) {
     // Drop the result of the previous address, if there is one.
     if (sm.lastUrl === null && !sm.loading) return;
-    Object.assign(sm, emptyServerModels(), { seq: sm.seq + 1 });
+    resetServerModels(sm);
     updateServerModelRow(server);
     return;
   }
@@ -3265,20 +3271,19 @@ async function bootstrap() {
   document.getElementById("btn-dismiss-error")?.addEventListener("click", clearError);
   document.getElementById("btn-save-changes")?.addEventListener("click", saveSettingsAction);
   document.getElementById("btn-discard-changes")?.addEventListener("click", () => {
-    // Results obtained with a discarded key say nothing about the saved one.
-    const keysChanged = Object.keys(state.apiKeyDrafts).length > 0 || state.apiKeyClears.size > 0;
     state.settingsRev += 1;
     state.draft = structuredClone(state.settings);
     state.apiKeyDrafts = {};
     state.apiKeyClears.clear();
     state.hotkeyValidation = emptyHotkeyValidation();
-    state.serverModels.customInput = false;
-    state.refineModels.customInput = false;
+    // Results obtained with discarded addresses or keys say nothing about the saved ones.
+    resetServerModels(state.serverModels);
+    resetServerModels(state.refineModels);
     state.dirtySettings = false;
     updateDirtyBar();
     render();
-    requestServerModels(TRANSCRIPTION_SERVER, { force: keysChanged });
-    requestServerModels(REFINE_SERVER, { force: keysChanged });
+    requestServerModels(TRANSCRIPTION_SERVER);
+    requestServerModels(REFINE_SERVER);
   });
 
   for (const btn of document.querySelectorAll("[data-theme-choice]")) {
