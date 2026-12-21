@@ -8,8 +8,8 @@ use pulsescribe_core::daemon_status_feedback::{
 };
 use pulsescribe_core::overlay_feedback::SAVING_AUDIO;
 use pulsescribe_core::transcript_delivery::{
-    AUDIO_COPIED, AUDIO_COPY_FAILED, AUDIO_INTERRUPTED, AUDIO_PASTED, AUDIO_PASTE_FAILED_MACOS,
-    AUDIO_PASTE_FAILED_OTHER, AUDIO_REFINE_FAILED, COPIED, COPY_FAILED, PASTE_FAILED_MACOS,
+    RefineFailure, AUDIO_COPIED, AUDIO_COPY_FAILED, AUDIO_INTERRUPTED, AUDIO_PASTED,
+    AUDIO_PASTE_FAILED_MACOS, AUDIO_PASTE_FAILED_OTHER, COPIED, COPY_FAILED, PASTE_FAILED_MACOS,
     PASTE_FAILED_OTHER, TEST_COMPLETE,
 };
 use pulsescribe_core::{AppState, DaemonErrorCode, DaemonStatusError, PreferencesStore};
@@ -542,8 +542,6 @@ fn de_delivery_status_label(state: AppState, detail: Option<&str>) -> Option<&'s
                 Some("Audiodatei konnte nicht kopiert werden")
             } else if raw == AUDIO_INTERRUPTED {
                 Some("Aufnahme unterbrochen — Audio kopiert")
-            } else if raw == AUDIO_REFINE_FAILED {
-                Some("Nachbearbeitung fehlgeschlagen — Audio kopiert")
             } else {
                 None
             }
@@ -567,11 +565,59 @@ fn de_delivery_status_hint(state: AppState, detail: Option<&str>) -> Option<&'st
         Some("Erneut aufnehmen, um die Audiodatei in die Zwischenablage zu kopieren.")
     } else if raw == AUDIO_INTERRUPTED {
         Some("Alles bis zur Unterbrechung liegt in der Zwischenablage; manuell einfügen.")
-    } else if raw == AUDIO_REFINE_FAILED {
-        Some("Aufnahme liegt in der Zwischenablage. Anbieter, Server-URL und Modell prüfen.")
     } else {
         None
     }
+}
+
+/// German label and hint when the refine model failed for a recording (mirrored in `ui/i18n.js`).
+fn de_refine_failure(state: AppState, detail: Option<&str>) -> Option<(String, &'static str)> {
+    let (outcome, failure) = match state {
+        AppState::Done => (
+            "Ohne KI transkribiert",
+            RefineFailure::from_transcribed_status(detail?)?,
+        ),
+        AppState::Error => (
+            "Audio kopiert",
+            RefineFailure::from_audio_copied_status(detail?)?,
+        ),
+        _ => return None,
+    };
+    let (reason, hint) = match failure {
+        RefineFailure::Unreachable => (
+            "Server nicht erreichbar",
+            "Netzwerkverbindung zum Nachbearbeitungs-Server prüfen.",
+        ),
+        RefineFailure::TimedOut => (
+            "Server zu langsam",
+            "Der Nachbearbeitungs-Server hat zu lange gebraucht. Später erneut versuchen.",
+        ),
+        RefineFailure::KeyRejected => (
+            "API-Schlüssel abgelehnt",
+            "Schlüssel des Nachbearbeitungs-Servers in den Einstellungen prüfen.",
+        ),
+        RefineFailure::LimitReached => (
+            "Nutzungslimit erreicht",
+            "Das Limit des KI-Modells ist erreicht. Später erneut versuchen.",
+        ),
+        RefineFailure::RecordingRejected => (
+            "Modell lehnt Aufnahme ab",
+            "Server-URL prüfen und ein Modell wählen, das Audio annimmt.",
+        ),
+        RefineFailure::NoAnswer => (
+            "keine brauchbare Antwort",
+            "Das Modell hat abgelehnt oder abgebrochen. Erneut aufnehmen.",
+        ),
+        RefineFailure::NotConfigured => (
+            "Einrichtung unvollständig",
+            "Anbieter, Server-URL und Modell in den Einstellungen festlegen.",
+        ),
+        RefineFailure::Unexpected => (
+            "unerwarteter Fehler",
+            "Erneut versuchen. Details stehen im Log.",
+        ),
+    };
+    Some((format!("{outcome}: {reason}"), hint))
 }
 
 /// German label and hint for a PulseScribe Pro error detail (mirrored in `ui/i18n.js`).
@@ -611,6 +657,9 @@ fn localized_status_label(
 
     if let Some(delivery_label) = de_delivery_status_label(state, effective_detail) {
         return delivery_label.to_owned();
+    }
+    if let Some((label, _)) = de_refine_failure(state, effective_detail) {
+        return label;
     }
     if let Some((pro_label, _)) = de_pro_error(effective_detail) {
         return pro_label.to_owned();
@@ -680,6 +729,9 @@ fn localized_status_hint(
 
     if let Some(delivery_hint) = de_delivery_status_hint(state, effective_detail) {
         return delivery_hint.to_owned();
+    }
+    if let Some((_, hint)) = de_refine_failure(state, effective_detail) {
+        return hint.to_owned();
     }
     if let Some((_, pro_hint)) = de_pro_error(effective_detail) {
         return pro_hint.to_owned();
@@ -894,6 +946,28 @@ mod tests {
                 UiLanguage::En
             ),
             AUDIO_PASTE_FAILED_MACOS
+        );
+    }
+
+    #[test]
+    fn refine_failures_show_outcome_and_reason_in_the_tray() {
+        let transcribed = RefineFailure::Unreachable.transcribed_status();
+        assert_eq!(
+            localized_status_label(AppState::Done, Some(&transcribed), None, UiLanguage::De),
+            "Ohne KI transkribiert: Server nicht erreichbar"
+        );
+        assert_eq!(
+            localized_status_label(AppState::Done, Some(&transcribed), None, UiLanguage::En),
+            transcribed
+        );
+        let copied = RefineFailure::KeyRejected.audio_copied_status();
+        assert_eq!(
+            localized_status_label(AppState::Error, Some(&copied), None, UiLanguage::De),
+            "Audio kopiert: API-Schlüssel abgelehnt"
+        );
+        assert_eq!(
+            localized_status_hint(AppState::Error, Some(&copied), None, UiLanguage::De),
+            "Schlüssel des Nachbearbeitungs-Servers in den Einstellungen prüfen."
         );
     }
 

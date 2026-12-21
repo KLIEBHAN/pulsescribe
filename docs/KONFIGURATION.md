@@ -110,7 +110,7 @@ Entfernt Füllwörter, korrigiert Grammatik und Zeichensetzung und formatiert Ab
 
 ### Aufnahmen ohne Transkription nachbearbeiten
 
-Mit `PULSESCRIBE_RECORDING_MODE=audio_clipboard` (oder dem sekundären Hotkey dafür) und `PULSESCRIBE_AUDIO_REFINE=true` erhält das Modell die Aufnahme zusammen mit dem Prompt der aktiven App. Sein Text wird wie ein Transkript eingefügt und im Verlauf gespeichert. Ein Transkriptions-Provider ist nicht beteiligt.
+Mit `PULSESCRIBE_RECORDING_MODE=audio_clipboard` (oder dem sekundären Hotkey dafür) und `PULSESCRIBE_AUDIO_REFINE=true` erhält das Modell die Aufnahme zusammen mit dem Prompt der aktiven App. Sein Text wird wie ein Transkript eingefügt und im Verlauf gespeichert. Ein Transkriptions-Provider kommt nur als Ausweichlösung zum Einsatz.
 
 ```bash
 PULSESCRIBE_RECORDING_MODE=audio_clipboard
@@ -122,7 +122,8 @@ PULSESCRIBE_REFINE_MODEL=gpt-6.3-astra
 
 - Erfordert `openai_compatible` und ein Modell, das Audio annimmt. Die Aufnahme wird als Ogg Opus im `input_audio`-Teil von `/chat/completions` gesendet.
 - Das Timeout beträgt 30 s plus die halbe Aufnahmedauer, höchstens 5 Minuten.
-- Schlägt die Anfrage fehl, landet die WAV-Datei wie gewohnt in der Zwischenablage, wird aber nicht automatisch eingefügt.
+- Ist der Server nicht innerhalb von 3 s erreichbar oder schlägt die Anfrage fehl, transkribiert der Provider aus `PULSESCRIBE_MODE` die Aufnahme. Sein Text wird ohne Nachbearbeitung eingefügt. Bei einem Cloud-Provider wird die Aufnahme dann dorthin gesendet. Overlay und Menüleiste nennen den Grund.
+- Ist auch dieser Provider nicht eingerichtet (z. B. fehlender Schlüssel oder nicht heruntergeladenes lokales Modell), landet die WAV-Datei in der Zwischenablage, wird aber nicht automatisch eingefügt.
 - Mit `PULSESCRIBE_AUDIO_REFINE=false` kopiert der Audio-Modus nur die Datei und kontaktiert keinen Server.
 
 ### Refine-Modelle nach Provider

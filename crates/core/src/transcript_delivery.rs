@@ -30,8 +30,6 @@ pub const COPY_FAILED: &str = "Copy failed — use Copy Last Transcript";
 pub const AUDIO_COPY_FAILED: &str = "Could not copy audio file";
 /// ERROR payload when capture ended unexpectedly but the audio so far was copied.
 pub const AUDIO_INTERRUPTED: &str = "Recording interrupted — audio copied";
-/// ERROR payload when the refine model could not process a recording, which was copied instead.
-pub const AUDIO_REFINE_FAILED: &str = "Refinement failed — audio copied";
 
 pub const PASTE_FAILED_HINT: &str =
     "Paste manually, or choose Copy Last Transcript to copy it again.";
@@ -41,8 +39,89 @@ pub const COPY_FAILED_HINT: &str = "Choose Copy Last Transcript in the menu to t
 pub const AUDIO_COPY_FAILED_HINT: &str = "Try recording again to copy the audio file.";
 pub const AUDIO_INTERRUPTED_HINT: &str =
     "Everything recorded before the interruption is on the clipboard; paste it manually.";
-pub const AUDIO_REFINE_FAILED_HINT: &str =
-    "The recording is on the clipboard. Check the refinement provider, server URL, and model.";
+
+/// DONE payload prefix, followed by a [`RefineFailure::reason`].
+const TRANSCRIBED_WITHOUT_AI_PREFIX: &str = "Transcribed without AI: ";
+/// ERROR payload prefix, followed by a [`RefineFailure::reason`].
+const AUDIO_COPIED_WITHOUT_AI_PREFIX: &str = "Audio copied: ";
+
+/// Why the refine model returned no text for a recording.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RefineFailure {
+    Unreachable,
+    TimedOut,
+    KeyRejected,
+    LimitReached,
+    RecordingRejected,
+    NoAnswer,
+    NotConfigured,
+    Unexpected,
+}
+
+impl RefineFailure {
+    pub const ALL: [Self; 8] = [
+        Self::Unreachable,
+        Self::TimedOut,
+        Self::KeyRejected,
+        Self::LimitReached,
+        Self::RecordingRejected,
+        Self::NoAnswer,
+        Self::NotConfigured,
+        Self::Unexpected,
+    ];
+
+    /// Short English reason; the UI maps it to other languages (`ui/i18n.js`, `tray.rs`).
+    pub const fn reason(self) -> &'static str {
+        match self {
+            Self::Unreachable => "server unreachable",
+            Self::TimedOut => "server too slow",
+            Self::KeyRejected => "API key rejected",
+            Self::LimitReached => "usage limit reached",
+            Self::RecordingRejected => "model rejected the recording",
+            Self::NoAnswer => "no usable answer",
+            Self::NotConfigured => "setup incomplete",
+            Self::Unexpected => "unexpected error",
+        }
+    }
+
+    /// What the user can do about it.
+    pub const fn hint(self) -> &'static str {
+        match self {
+            Self::Unreachable => "Check the network connection to the refinement server.",
+            Self::TimedOut => "The refinement server took too long. Try again later.",
+            Self::KeyRejected => "Check the refinement server's API key in Settings.",
+            Self::LimitReached => "The AI model's usage limit is reached. Try again later.",
+            Self::RecordingRejected => "Check the server URL and pick a model that accepts audio.",
+            Self::NoAnswer => "The model declined or stopped early. Try recording again.",
+            Self::NotConfigured => "Set refinement provider, server URL, and model in Settings.",
+            Self::Unexpected => "Try again. Details are in the log.",
+        }
+    }
+
+    /// DONE payload when the recording was transcribed by the configured provider instead.
+    pub fn transcribed_status(self) -> String {
+        format!("{TRANSCRIBED_WITHOUT_AI_PREFIX}{}", self.reason())
+    }
+
+    /// ERROR payload when the recording was copied as a file instead.
+    pub fn audio_copied_status(self) -> String {
+        format!("{AUDIO_COPIED_WITHOUT_AI_PREFIX}{}", self.reason())
+    }
+
+    /// Parse a [`Self::transcribed_status`] payload.
+    pub fn from_transcribed_status(status: &str) -> Option<Self> {
+        Self::from_reason(status.strip_prefix(TRANSCRIBED_WITHOUT_AI_PREFIX)?)
+    }
+
+    /// Parse an [`Self::audio_copied_status`] payload.
+    pub fn from_audio_copied_status(status: &str) -> Option<Self> {
+        Self::from_reason(status.strip_prefix(AUDIO_COPIED_WITHOUT_AI_PREFIX)?)
+    }
+
+    fn from_reason(reason: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|f| f.reason() == reason)
+    }
+}
 
 pub const NO_TRANSCRIPT_TO_COPY: &str = "No transcript to copy yet.";
 pub const LAST_TRANSCRIPT_COPIED: &str = "Last transcript copied.";
@@ -78,10 +157,8 @@ pub fn delivery_hint(feedback: &str) -> Option<&'static str> {
         Some(AUDIO_COPY_FAILED_HINT)
     } else if feedback == AUDIO_INTERRUPTED {
         Some(AUDIO_INTERRUPTED_HINT)
-    } else if feedback == AUDIO_REFINE_FAILED {
-        Some(AUDIO_REFINE_FAILED_HINT)
     } else {
-        None
+        RefineFailure::from_audio_copied_status(feedback).map(RefineFailure::hint)
     }
 }
 

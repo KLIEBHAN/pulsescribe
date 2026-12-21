@@ -108,7 +108,7 @@ See [NETWORK.md](NETWORK.md) for required endpoints, firewall rules, proxy behav
 | **Groq** | Transcription / Refine | Check Groq API data retention settings | [groq.com/privacy-policy](https://groq.com/privacy-policy) |
 | **OpenRouter** | Refine | Routes transcript to selected upstream LLM providers | [openrouter.ai/privacy](https://openrouter.ai/privacy) |
 | **Google Gemini** | Refine | Check Gemini API data usage terms | [ai.google.dev/gemini-api/terms](https://ai.google.dev/gemini-api/terms) |
-| **Own server** (`openai_compatible`) | Transcription / Refine | Audio or transcript goes only to the URL you configured (a gateway may forward it to its upstream provider); use HTTPS outside a trusted LAN. With `PULSESCRIBE_AUDIO_REFINE=true`, audio-mode recordings go to `PULSESCRIBE_REFINE_BASE_URL` | Self-hosted |
+| **Own server** (`openai_compatible`) | Transcription / Refine | Audio or transcript goes only to the URL you configured (a gateway may forward it to its upstream provider); use HTTPS outside a trusted LAN. With `PULSESCRIBE_AUDIO_REFINE=true`, audio-mode recordings go to `PULSESCRIBE_REFINE_BASE_URL` and, if that fails, to the provider set in `PULSESCRIBE_MODE` | Self-hosted |
 | **Local** (`PULSESCRIBE_MODE=local`, `PULSESCRIBE_REFINE=false`, `PULSESCRIBE_AUDIO_REFINE=false`) | Transcription | All processing stays on-device | No external transmission |
 
 ## Diagnostics Export

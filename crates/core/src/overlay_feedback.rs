@@ -12,9 +12,9 @@ use crate::daemon_status_feedback::{
 use crate::overlay_style::{OverlayAction, OverlayBarMode, OverlayTone};
 use crate::state::AppState;
 use crate::transcript_delivery::{
-    AUDIO_COPIED, AUDIO_INTERRUPTED, AUDIO_PASTED, AUDIO_PASTE_FAILED_MACOS,
-    AUDIO_PASTE_FAILED_OTHER, AUDIO_REFINE_FAILED, COPIED, COPY_FAILED, PASTED, PASTE_FAILED_MACOS,
-    PASTE_FAILED_OTHER, TEST_COMPLETE,
+    RefineFailure, AUDIO_COPIED, AUDIO_INTERRUPTED, AUDIO_PASTED, AUDIO_PASTE_FAILED_MACOS,
+    AUDIO_PASTE_FAILED_OTHER, COPIED, COPY_FAILED, PASTED, PASTE_FAILED_MACOS, PASTE_FAILED_OTHER,
+    TEST_COMPLETE,
 };
 
 /// How long daemons keep `AppState::Error` before returning to `Idle`.
@@ -207,6 +207,15 @@ fn done_content(detail: &str) -> OverlayContent {
         };
     }
 
+    if RefineFailure::from_transcribed_status(detail).is_some() {
+        return OverlayContent {
+            text: detail.to_string(),
+            badge: "Without AI".to_string(),
+            tone: Some(OverlayTone::Warn),
+            ..Default::default()
+        };
+    }
+
     let Some((feedback, app, seconds)) = parse_done_status(detail) else {
         return OverlayContent {
             badge: PASTED_BADGE.to_string(),
@@ -328,7 +337,7 @@ pub fn describe_overlay_content(
                     ..Default::default()
                 };
             }
-            if detail == AUDIO_REFINE_FAILED {
+            if RefineFailure::from_audio_copied_status(&detail).is_some() {
                 return OverlayContent {
                     text: detail,
                     badge: "Not refined".to_string(),
@@ -442,10 +451,18 @@ mod tests {
         assert_eq!(interrupted.text, AUDIO_INTERRUPTED);
         assert_eq!(interrupted.tone, Some(OverlayTone::Warn));
 
-        let refine_failed =
-            describe_overlay_content(AppState::Error, Some(AUDIO_REFINE_FAILED), 72);
-        assert_eq!(refine_failed.badge, "Not refined");
-        assert_eq!(refine_failed.text, AUDIO_REFINE_FAILED);
+        for failure in RefineFailure::ALL {
+            let copied = failure.audio_copied_status();
+            let content = describe_overlay_content(AppState::Error, Some(&copied), 72);
+            assert_eq!(content.badge, "Not refined");
+            assert_eq!(content.text, copied);
+
+            let transcribed = failure.transcribed_status();
+            let content = describe_overlay_content(AppState::Done, Some(&transcribed), 72);
+            assert_eq!(content.badge, "Without AI");
+            assert_eq!(content.text, transcribed);
+            assert_eq!(content.tone, Some(OverlayTone::Warn));
+        }
 
         let audio_copy_fail = describe_overlay_content(
             AppState::Error,

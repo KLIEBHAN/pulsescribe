@@ -13,6 +13,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use futures_util::{SinkExt, StreamExt};
 use pulsescribe_audio::AudioError;
+use pulsescribe_core::transcript_delivery::RefineFailure;
 use pulsescribe_core::{
     AppState, DaemonErrorCode, DaemonStatusError, FilePasteResult, HistoryStore, PreferencesStore,
     TranscriptClipboardBackend,
@@ -3433,7 +3434,12 @@ struct AudioRefineRun {
     history: Vec<pulsescribe_core::TranscriptEntry>,
 }
 
-async fn run_audio_refine(tag: &str, refine_url: &str) -> AudioRefineRun {
+/// `local` is the configured transcription provider; without it, Deepgram has no key and fails.
+async fn run_audio_refine(
+    tag: &str,
+    refine_url: &str,
+    local: Option<Arc<dyn LocalTranscriber>>,
+) -> AudioRefineRun {
     let dir = TempDir::new(tag);
     let clip_dir = TempDir::new(&format!("{tag}-files"));
     let pasted = Arc::new(Mutex::new(Vec::new()));
@@ -3465,13 +3471,18 @@ async fn run_audio_refine(tag: &str, refine_url: &str) -> AudioRefineRun {
         dir.path(),
         permissions,
         Arc::new(SyntheticAudioFactory::new(16_000, 1600, 2)),
-        None,
+        local.clone(),
         ProviderEndpoints::default(),
     )
     .unwrap();
     backend.set_clipboard_audio_dir(clip_dir.path());
 
     let config = DaemonConfig {
+        mode: if local.is_some() {
+            DaemonMode::Local
+        } else {
+            DaemonMode::Deepgram
+        },
         recording_mode: RecordingMode::AudioClipboard,
         audio_auto_paste: true,
         audio_refine: true,
@@ -3557,7 +3568,7 @@ async fn audio_refine_sends_recording_with_app_prompt_and_pastes_text() {
         r#"{"choices":[{"finish_reason":"stop","message":{"content":"Hallo Welt."}}]}"#,
     )
     .await;
-    let run = run_audio_refine("audio-refine-ok", &url).await;
+    let run = run_audio_refine("audio-refine-ok", &url, None).await;
 
     assert_eq!(run.final_state, AppState::Done);
     assert_eq!(run.pasted, ["Hallo Welt."]);
@@ -3579,14 +3590,14 @@ async fn audio_refine_sends_recording_with_app_prompt_and_pastes_text() {
 }
 
 #[tokio::test]
-async fn audio_refine_copies_recording_when_the_model_rejects_it() {
+async fn audio_refine_copies_recording_when_no_provider_can_transcribe_it() {
     let (url, _req_rx) = spawn_http_mock(r#"{"error":{"message":"audio not supported"}}"#).await;
-    let run = run_audio_refine("audio-refine-err", &url).await;
+    let run = run_audio_refine("audio-refine-err", &url, None).await;
 
     assert_eq!(run.final_state, AppState::Error);
     assert_eq!(
         run.detail.as_deref(),
-        Some(pulsescribe_core::transcript_delivery::AUDIO_REFINE_FAILED)
+        Some(RefineFailure::NoAnswer.audio_copied_status().as_str())
     );
     assert_eq!(run.copied_files.len(), 1);
     assert_eq!(run.temp_files, 1, "the recording stays available");
@@ -3595,4 +3606,89 @@ async fn audio_refine_copies_recording_when_the_model_rejects_it() {
         run.pasted_files.is_empty(),
         "the fallback file must never be pasted automatically"
     );
+}
+
+/// Base URL of a local port nobody listens on.
+async fn unreachable_url() -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    format!("http://{}/v1", listener.local_addr().unwrap())
+}
+
+#[tokio::test]
+async fn audio_refine_transcribes_with_the_configured_provider_when_the_server_is_unreachable() {
+    let seen_sample_counts = Arc::new(Mutex::new(Vec::new()));
+    let local = Arc::new(MockLocalEngine {
+        seen_sample_counts: Arc::clone(&seen_sample_counts),
+        response: "Hallo Welt".to_owned(),
+    });
+    let run = run_audio_refine(
+        "audio-refine-offline",
+        &unreachable_url().await,
+        Some(local),
+    )
+    .await;
+
+    assert_eq!(run.final_state, AppState::Done);
+    assert_eq!(
+        run.detail.as_deref(),
+        Some(RefineFailure::Unreachable.transcribed_status().as_str())
+    );
+    assert_eq!(seen_sample_counts.lock().unwrap().len(), 1);
+    assert_eq!(run.pasted, ["Hallo Welt"]);
+    assert!(run.copied_files.is_empty());
+    assert_eq!(run.temp_files, 0, "the text replaces the recording");
+    assert_eq!(run.history.len(), 1);
+    assert_eq!(run.history[0].mode.as_deref(), Some("local"));
+    assert!(!run.history[0].refined);
+}
+
+#[tokio::test]
+async fn audio_refine_keeps_the_recording_when_the_fallback_hears_nothing() {
+    let local = Arc::new(MockLocalEngine {
+        seen_sample_counts: Arc::default(),
+        response: " ".to_owned(),
+    });
+    let run = run_audio_refine(
+        "audio-refine-empty-fallback",
+        &unreachable_url().await,
+        Some(local),
+    )
+    .await;
+
+    assert_eq!(run.final_state, AppState::Error);
+    assert_eq!(
+        run.detail.as_deref(),
+        Some(RefineFailure::Unreachable.audio_copied_status().as_str())
+    );
+    assert_eq!(run.copied_files.len(), 1);
+    assert!(run.pasted.is_empty());
+}
+
+/// Local engine whose model was never downloaded.
+struct MissingModelEngine;
+
+impl LocalTranscriber for MissingModelEngine {
+    fn transcribe(&self, _request: LocalTranscriptionRequest) -> Result<String, DaemonStatusError> {
+        panic!("a missing model must not be used");
+    }
+
+    fn missing_download_spec(
+        &self,
+        _model: Option<&str>,
+    ) -> Result<Option<&'static ModelSpec>, DaemonStatusError> {
+        Ok(Some(resolve_model_spec(None).unwrap()))
+    }
+}
+
+#[tokio::test]
+async fn audio_refine_fallback_never_downloads_a_missing_local_model() {
+    let run = run_audio_refine(
+        "audio-refine-missing-model",
+        &unreachable_url().await,
+        Some(Arc::new(MissingModelEngine)),
+    )
+    .await;
+
+    assert_eq!(run.final_state, AppState::Error);
+    assert_eq!(run.copied_files.len(), 1);
 }
