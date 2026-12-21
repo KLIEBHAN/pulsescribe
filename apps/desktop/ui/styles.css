@@ -287,7 +287,8 @@ html, body {
   min-height: 52px;
 }
 
-.panel-row + .panel-row { border-top: 1px solid var(--line); }
+.panel-row + .panel-row,
+.panel-row:not([hidden]) + #refine-details > .panel-row:first-child { border-top: 1px solid var(--line); }
 
 .panel-row.stack {
   flex-direction: column;

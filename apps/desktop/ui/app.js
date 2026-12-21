@@ -44,6 +44,19 @@ const ONBOARDING_STEP_IDS = [
 
 const STREAMING_PREVIEW_ENGINE = "sherpa_online_transducer";
 
+function emptyServerModels() {
+  return {
+    seq: 0,
+    lastUrl: null,
+    loading: false,
+    loaded: false,
+    models: [],
+    error: null,
+    customInput: false,
+    debounceTimer: null,
+  };
+}
+
 const state = {
   route: "general",
   navSeq: 0,
@@ -53,16 +66,8 @@ const state = {
   apiKeyDrafts: {},
   apiKeyClears: new Set(),
   hotkeyValidation: { toggle: null, hold: null, secondary_toggle: null, secondary_hold: null },
-  serverModels: {
-    seq: 0,
-    lastUrl: null,
-    loading: false,
-    loaded: false,
-    models: [],
-    error: null,
-    customInput: false,
-    debounceTimer: null,
-  },
+  serverModels: emptyServerModels(),
+  refineModels: emptyServerModels(),
   devices: [],
   autostart: null,
   autostartPending: null,
@@ -335,12 +340,8 @@ async function loadRouteData(route, seq) {
         reconcileDownloadProgress(models);
         state.models = models;
       }
-      if (
-        draftUsesTranscription(state.draft) &&
-        state.draft?.mode === "openai_compatible"
-      ) {
-        requestServerModels();
-      }
+      requestServerModels(TRANSCRIPTION_SERVER);
+      requestServerModels(REFINE_SERVER);
     } else if (route === "models") {
       const [models, settings] = await Promise.all([
         invoke("list_local_models"),
@@ -599,6 +600,15 @@ function draftUsesTranscription(draft) {
   return draft.recording_mode !== "audio_clipboard" || draftHasSecondaryHotkeys(draft);
 }
 
+// The transcription provider also steps in when the AI model fails for a recording.
+function draftUsesTranscriptionProvider(draft) {
+  return draftUsesTranscription(draft) || draftSendsAudioToModel(draft);
+}
+
+function draftSendsAudioToModel(draft) {
+  return Boolean(draft?.audio_refine) && draftUsesAudioClipboard(draft);
+}
+
 function draftUsesAudioClipboard(draft) {
   if (!draft) return false;
   return draft.recording_mode === "audio_clipboard" || draftHasSecondaryHotkeys(draft);
@@ -610,44 +620,48 @@ function syncRefineVisibility() {
   const details = document.getElementById("refine-details");
   if (!d || !details) return;
   details.hidden = !draftUsesRefine(d);
-  document.getElementById("row-refine-base-url").hidden = d.refine_provider !== "openai_compatible";
-  document.getElementById("audio-refine-provider-hint").hidden =
-    !d.audio_refine || d.refine_provider === "openai_compatible";
-  document.getElementById("row-auto-paste").hidden = !draftProducesText(d);
-}
-
-function draftProducesText(draft) {
-  return draftUsesTranscription(draft) || Boolean(draft.audio_refine);
+  const ownServer = d.refine_provider === "openai_compatible";
+  for (const id of ["row-refine-base-url", "row-refine-api-key"]) {
+    document.getElementById(id).hidden = !ownServer;
+  }
+  document.getElementById("audio-refine-provider-hint").hidden = !d.audio_refine || ownServer;
+  updateServerModelRow(REFINE_SERVER);
+  requestServerModels(REFINE_SERVER);
 }
 
 function draftUsesRefine(draft) {
-  return Boolean(
-    (draft.refine && draftUsesTranscription(draft)) ||
-    (draft.audio_refine && draftUsesAudioClipboard(draft)),
-  );
+  return Boolean(draft.refine && draftUsesTranscription(draft)) || draftSendsAudioToModel(draft);
+}
+
+function recordingModeDescription(draft) {
+  if (draft.recording_mode !== "audio_clipboard") return t("general.recordingModeDescTranscribe");
+  return draft.audio_refine
+    ? t("general.recordingModeDescAudioRefine")
+    : t("general.recordingModeDescAudio", { shortcut: state.app?.paste_shortcut || "⌘V" });
 }
 
 function syncRecordingModeVisibility() {
   const d = state.draft;
   if (!d) return;
   const usesAudio = draftUsesAudioClipboard(d);
-  const usesTranscribe = draftUsesTranscription(d);
-  for (const id of ["row-audio-auto-paste", "row-audio-refine"]) {
-    const audioRow = document.getElementById(id);
-    if (audioRow) audioRow.hidden = !usesAudio;
-  }
-  syncRefineVisibility();
-  let becameTranscribeVisible = false;
+  const setHidden = (id, hidden) => {
+    const node = document.getElementById(id);
+    if (node) node.hidden = hidden;
+  };
+  setHidden("row-audio-refine", !usesAudio);
+  // Without effect while recordings go to the model: only files are pasted by this option.
+  setHidden("row-audio-auto-paste", !usesAudio || Boolean(d.audio_refine));
+  setHidden("row-auto-paste", !draftUsesTranscriptionProvider(d));
+  const modeDesc = document.getElementById("recording-mode-desc");
+  if (modeDesc) modeDesc.textContent = recordingModeDescription(d);
   for (const node of document.querySelectorAll("[data-requires-transcribe='1']")) {
-    if (node.hidden && usesTranscribe) becameTranscribeVisible = true;
-    node.hidden = !usesTranscribe;
+    node.hidden = !draftUsesTranscription(d);
   }
-  if (!usesTranscribe && state.serverModels.debounceTimer) {
-    clearTimeout(state.serverModels.debounceTimer);
-    state.serverModels.debounceTimer = null;
-  } else if (becameTranscribeVisible && d.mode === "openai_compatible") {
-    requestServerModels();
+  for (const node of document.querySelectorAll("[data-requires-provider='1']")) {
+    node.hidden = !draftUsesTranscriptionProvider(d);
   }
+  requestServerModels(TRANSCRIPTION_SERVER);
+  syncRefineVisibility();
 }
 
 async function validateSingleHotkey(slot, value, otherProposedList) {
@@ -863,27 +877,71 @@ function applyUiLanguageChange(nextPref) {
 
 const CUSTOM_SERVER_MODEL_SENTINEL = "__pulsescribe_custom_model__";
 
-function renderServerModelRowContent(rowNode) {
+// OpenAI-compatible servers whose models can be listed. Both rows share the code below.
+const TRANSCRIPTION_SERVER = {
+  models: () => state.serverModels,
+  isActive: (d) => draftUsesTranscriptionProvider(d) && d.mode === "openai_compatible",
+  urlField: "openai_compatible_base_url",
+  modelField: "openai_compatible_model",
+  apiKeyEnv: "OPENAI_COMPATIBLE_API_KEY",
+  forRefinement: false,
+  rowId: "openai-compatible-model-row",
+  controlId: "setting-openai-compatible-model",
+  statusId: "server-models-status",
+  refreshId: "btn-refresh-server-models",
+  title: "general.customModelTitle",
+  description: "general.customModelDesc",
+  emptyOption: "general.customModelDefault",
+  loadedOne: "general.customModelLoadedOne",
+  loaded: "general.customModelLoaded",
+  error: "general.customModelError",
+  refresh: "general.customModelRefresh",
+  refreshAria: "general.customModelRefreshAria",
+  placeholder: "whisper-1",
+};
+const REFINE_SERVER = {
+  models: () => state.refineModels,
+  isActive: (d) => draftUsesRefine(d) && d.refine_provider === "openai_compatible",
+  urlField: "refine_base_url",
+  modelField: "refine_model",
+  apiKeyEnv: "PULSESCRIBE_REFINE_API_KEY",
+  forRefinement: true,
+  rowId: "row-refine-model",
+  controlId: "setting-refine-model",
+  statusId: "refine-models-status",
+  refreshId: "btn-test-refine-server",
+  title: "general.refineModelTitle",
+  description: "general.refineServerModelDesc",
+  emptyOption: "general.refineServerModelNone",
+  loadedOne: "general.refineServerConnectedOne",
+  loaded: "general.refineServerConnected",
+  error: "general.refineServerError",
+  refresh: "general.refineServerTest",
+  refreshAria: "general.refineServerTestAria",
+  placeholder: "gpt-6.3-astra",
+};
+
+function renderServerModelRowContent(rowNode, server) {
   const d = state.draft;
   if (!rowNode || !d) return;
-  const sm = state.serverModels;
-  const current = (d.openai_compatible_model || "").trim();
-  const hasUrl = Boolean((d.openai_compatible_base_url || "").trim());
+  const sm = server.models();
+  const current = (d[server.modelField] || "").trim();
+  const hasUrl = Boolean((d[server.urlField] || "").trim());
   const models = sm.models;
   const matchesList = current === "" || models.includes(current);
   const showSelect = models.length > 0 && !sm.customInput && matchesList;
 
-  let statusText = t("general.customModelDesc");
+  let statusText = t(server.description);
   let statusClass = "row-sub";
   if (sm.loading) {
     statusText = t("general.customModelLoading");
   } else if (sm.error) {
-    statusText = t("general.customModelError", { error: sm.error });
+    statusText = t(server.error, { error: sm.error });
     statusClass = "row-sub row-sub-error";
   } else if (sm.loaded && models.length > 0) {
     statusText = models.length === 1
-      ? t("general.customModelLoadedOne")
-      : t("general.customModelLoaded", { count: models.length });
+      ? t(server.loadedOne)
+      : t(server.loaded, { count: models.length });
   } else if (sm.loaded && models.length === 0) {
     statusText = t("general.customModelEmpty");
   }
@@ -891,11 +949,7 @@ function renderServerModelRowContent(rowNode) {
   const ctrlChildren = [];
   if (showSelect) {
     const options = [
-      el("option", {
-        value: "",
-        text: t("general.customModelDefault"),
-        selected: current === "",
-      }),
+      el("option", { value: "", text: t(server.emptyOption), selected: current === "" }),
       ...models.map((id) => el("option", { value: id, text: id, selected: current === id })),
       el("option", {
         value: CUSTOM_SERVER_MODEL_SENTINEL,
@@ -905,16 +959,16 @@ function renderServerModelRowContent(rowNode) {
     ctrlChildren.push(
       el("select", {
         className: "select",
-        id: "setting-openai-compatible-model",
-        "aria-label": t("general.customModelTitle"),
+        id: server.controlId,
+        "aria-label": t(server.title),
         onChange: (e) => {
           if (e.target.value === CUSTOM_SERVER_MODEL_SENTINEL) {
-            state.serverModels.customInput = true;
-            updateServerModelRow();
-            document.getElementById("setting-openai-compatible-model-input")?.focus();
+            sm.customInput = true;
+            updateServerModelRow(server);
+            document.getElementById(`${server.controlId}-input`)?.focus();
             return;
           }
-          setDraftField("openai_compatible_model", e.target.value);
+          setDraftField(server.modelField, e.target.value);
         },
       }, options),
     );
@@ -922,28 +976,30 @@ function renderServerModelRowContent(rowNode) {
     ctrlChildren.push(
       el("input", {
         className: "input",
-        id: "setting-openai-compatible-model-input",
+        id: `${server.controlId}-input`,
         type: "text",
-        "aria-label": t("general.customModelTitle"),
-        value: d.openai_compatible_model,
-        placeholder: "whisper-1",
-        onInput: (e) => setDraftField("openai_compatible_model", e.target.value),
+        "aria-label": t(server.title),
+        value: d[server.modelField],
+        placeholder: server.placeholder,
+        onInput: (e) => setDraftField(server.modelField, e.target.value),
       }),
     );
     if (models.length > 0) {
       ctrlChildren.push(
         el("button", {
           type: "button",
-          id: "btn-server-models-list",
+          id: `${server.controlId}-list`,
           className: "btn",
           text: t("general.customModelPickList", { count: models.length }),
           onClick: () => {
-            state.serverModels.customInput = false;
-            const latest = (state.draft?.openai_compatible_model || "").trim();
-            if (latest && !models.includes(latest)) {
-              setDraftField("openai_compatible_model", models[0]);
-            }
-            updateServerModelRow();
+            sm.customInput = false;
+            const latest = (state.draft?.[server.modelField] || "").trim();
+            // Back to the empty option, so no model is picked on the user's behalf.
+            if (latest && !models.includes(latest)) setDraftField(server.modelField, "");
+            // A focused text field would keep manual input open.
+            document.activeElement?.blur();
+            updateServerModelRow(server);
+            document.getElementById(server.controlId)?.focus();
           },
         }),
       );
@@ -953,39 +1009,71 @@ function renderServerModelRowContent(rowNode) {
   ctrlChildren.push(
     el("button", {
       type: "button",
-      id: "btn-refresh-server-models",
+      id: server.refreshId,
       className: "btn",
       disabled: sm.loading || !hasUrl,
-      "aria-label": t("general.customModelRefreshAria"),
-      title: t("general.customModelRefreshAria"),
-      onClick: () => requestServerModels({ force: true }),
-    }, [icon("ic-refresh", "ic ic-sm"), el("span", { text: t("general.customModelRefresh") })]),
+      "aria-label": t(server.refreshAria),
+      title: t(server.refreshAria),
+      onClick: () => requestServerModels(server, { force: true }),
+    }, [icon("ic-refresh", "ic ic-sm"), el("span", { text: t(server.refresh) })]),
   );
 
   rowNode.replaceChildren(
     el("div", { className: "row-copy" }, [
-      el("div", { className: "row-title", text: t("general.customModelTitle") }),
-      el("div", { className: statusClass, id: "server-models-status", text: statusText }),
+      el("div", { className: "row-title", text: t(server.title) }),
+      el("div", {
+        className: statusClass,
+        id: server.statusId,
+        role: "status",
+        text: statusText,
+      }),
     ]),
     el("div", { className: "row-ctrl" }, ctrlChildren),
   );
 }
 
-function updateServerModelRow() {
-  const rowNode = document.getElementById("openai-compatible-model-row");
+// Providers other than the user's own server have a default model and no list.
+function renderRefineModelRowContent(rowNode) {
+  const d = state.draft;
+  if (d.refine_provider === "openai_compatible") {
+    renderServerModelRowContent(rowNode, REFINE_SERVER);
+    return;
+  }
+  rowNode.replaceChildren(
+    el("div", { className: "row-copy" }, [
+      el("div", { className: "row-title", text: t("general.refineModelTitle") }),
+      el("div", { className: "row-sub", text: t("general.refineModelDesc") }),
+    ]),
+    el("div", { className: "row-ctrl" }, [
+      el("input", {
+        className: "input",
+        type: "text",
+        "aria-label": t("general.refineModelTitle"),
+        value: d.refine_model,
+        placeholder: t("general.refineModelPlaceholder"),
+        onInput: (e) => setDraftField("refine_model", e.target.value),
+      }),
+    ]),
+  );
+}
+
+function updateServerModelRow(server) {
+  const rowNode = document.getElementById(server.rowId);
   if (!rowNode) return;
+  const inputId = `${server.controlId}-input`;
   const active = document.activeElement;
-  const inputFocused = active?.id === "setting-openai-compatible-model-input";
+  const inputFocused = active?.id === inputId;
   const selectionStart = inputFocused ? active.selectionStart : null;
   const selectionEnd = inputFocused ? active.selectionEnd : null;
   if (inputFocused) {
     // Keep manual input open while the user is actively typing so a late /models response
     // never swaps the focused text field out from under their cursor.
-    state.serverModels.customInput = true;
+    server.models().customInput = true;
   }
-  renderServerModelRowContent(rowNode);
+  if (server === REFINE_SERVER) renderRefineModelRowContent(rowNode);
+  else renderServerModelRowContent(rowNode, server);
   if (inputFocused) {
-    const nextInput = document.getElementById("setting-openai-compatible-model-input");
+    const nextInput = document.getElementById(inputId);
     if (nextInput) {
       nextInput.focus();
       if (selectionStart !== null && selectionEnd !== null) {
@@ -997,25 +1085,21 @@ function updateServerModelRow() {
   }
 }
 
-function requestServerModels({ force = false, debounceMs = 0 } = {}) {
-  const sm = state.serverModels;
+function requestServerModels(server, { force = false, debounceMs = 0 } = {}) {
+  const sm = server.models();
   if (sm.debounceTimer) {
     clearTimeout(sm.debounceTimer);
     sm.debounceTimer = null;
   }
   const d = state.draft;
-  if (!d || !draftUsesTranscription(d) || d.mode !== "openai_compatible") return;
+  if (!d || !server.isActive(d)) return;
 
-  const url = (d.openai_compatible_base_url || "").trim();
+  const url = (d[server.urlField] || "").trim();
   if (!url) {
-    sm.seq += 1;
-    sm.lastUrl = null;
-    sm.loading = false;
-    sm.loaded = false;
-    sm.models = [];
-    sm.error = null;
-    sm.customInput = false;
-    updateServerModelRow();
+    // Nothing to reset: also ends the render -> request -> render cycle.
+    if (sm.lastUrl === null && !sm.loading) return;
+    Object.assign(sm, emptyServerModels(), { seq: sm.seq + 1 });
+    updateServerModelRow(server);
     return;
   }
 
@@ -1026,7 +1110,7 @@ function requestServerModels({ force = false, debounceMs = 0 } = {}) {
   if (debounceMs > 0) {
     sm.debounceTimer = setTimeout(() => {
       sm.debounceTimer = null;
-      requestServerModels({ force, debounceMs: 0 });
+      requestServerModels(server, { force });
     }, debounceMs);
     return;
   }
@@ -1035,35 +1119,105 @@ function requestServerModels({ force = false, debounceMs = 0 } = {}) {
   sm.lastUrl = url;
   sm.loading = true;
   sm.error = null;
-  updateServerModelRow();
-
-  const apiKeyDraft = (state.apiKeyDrafts.OPENAI_COMPATIBLE_API_KEY || "").trim();
-  const clearSavedApiKey = state.apiKeyClears.has("OPENAI_COMPATIBLE_API_KEY");
+  updateServerModelRow(server);
 
   invoke("list_openai_compatible_models", {
     baseUrl: url,
-    apiKeyOverride: apiKeyDraft || null,
-    clearSavedApiKey,
+    apiKeyOverride: (state.apiKeyDrafts[server.apiKeyEnv] || "").trim() || null,
+    clearSavedApiKey: state.apiKeyClears.has(server.apiKeyEnv),
+    forRefinement: server.forRefinement,
   })
     .then((models) => {
-      if (reqSeq !== state.serverModels.seq) return;
-      state.serverModels.loading = false;
-      state.serverModels.loaded = true;
-      state.serverModels.models = Array.isArray(models) ? models : [];
-      state.serverModels.error = null;
-      if (state.serverModels.models.length === 0) {
-        state.serverModels.customInput = false;
-      }
-      updateServerModelRow();
+      if (reqSeq !== sm.seq) return;
+      sm.loading = false;
+      sm.loaded = true;
+      sm.models = Array.isArray(models) ? models : [];
+      sm.error = null;
+      if (sm.models.length === 0) sm.customInput = false;
+      updateServerModelRow(server);
     })
     .catch((err) => {
-      if (reqSeq !== state.serverModels.seq) return;
-      state.serverModels.loading = false;
-      state.serverModels.loaded = false;
-      state.serverModels.models = [];
-      state.serverModels.error = String(err?.message || err);
-      updateServerModelRow();
+      if (reqSeq !== sm.seq) return;
+      sm.loading = false;
+      sm.loaded = false;
+      sm.models = [];
+      sm.error = String(err?.message || err);
+      updateServerModelRow(server);
     });
+}
+
+// `onCommit` runs when the user finished editing or removed the key.
+function renderApiKeyRow(envKey, { id, hidden = false, onCommit } = {}) {
+  const d = state.draft;
+  const label = t(`apiKey.${envKey}`);
+  const configured = Boolean(d.api_keys_configured?.[envKey]);
+  const masked = d.api_keys_masked?.[envKey];
+  const markedForClear = state.apiKeyClears.has(envKey);
+  const badgeNode = el("span", {
+    className: `badge ${markedForClear ? "badge-warning" : configured ? "badge-success" : "badge-neutral"}`,
+    text: markedForClear
+      ? t("apiKey.pendingRemoval")
+      : configured
+      ? t("apiKey.saved", { masked: masked || "••••" })
+      : t("apiKey.notConfigured"),
+  });
+
+  const inputNode = el("input", {
+    className: "input input-sm mono",
+    type: "password",
+    autocomplete: "off",
+    "aria-label": label,
+    value: state.apiKeyDrafts[envKey] || "",
+    placeholder: configured ? t("apiKey.placeholderNew") : t("apiKey.placeholderPaste"),
+    onInput: (e) => {
+      const val = e.target.value;
+      state.settingsRev += 1;
+      if (val.trim()) {
+        state.apiKeyDrafts[envKey] = val;
+        state.apiKeyClears.delete(envKey);
+        badgeNode.className = "badge badge-warning";
+        badgeNode.textContent = t("apiKey.pendingUpdate");
+        state.dirtySettings = true;
+      } else {
+        delete state.apiKeyDrafts[envKey];
+        badgeNode.className = `badge ${state.apiKeyClears.has(envKey) ? "badge-warning" : configured ? "badge-success" : "badge-neutral"}`;
+        badgeNode.textContent = state.apiKeyClears.has(envKey)
+          ? t("apiKey.pendingRemoval")
+          : configured
+          ? t("apiKey.saved", { masked: masked || "••••" })
+          : t("apiKey.notConfigured");
+      }
+      updateDirtyBar();
+    },
+    onChange: onCommit,
+  });
+
+  return el("div", { className: "panel-row", id, hidden }, [
+    el("div", { className: "row-copy" }, [
+      el("div", { className: "row-title", text: label }),
+      el("div", { className: "row-sub" }, [badgeNode]),
+    ]),
+    el("div", { className: "row-ctrl" }, [
+      inputNode,
+      configured ? el("button", {
+        type: "button",
+        className: "btn btn-sm btn-danger-ghost",
+        text: t("common.clear"),
+        onClick: () => {
+          state.settingsRev += 1;
+          delete state.apiKeyDrafts[envKey];
+          state.apiKeyClears.add(envKey);
+          inputNode.value = "";
+          badgeNode.className = "badge badge-warning";
+          badgeNode.textContent = t("apiKey.pendingRemoval");
+          state.dirtySettings = true;
+          updateDirtyBar();
+          showToast(t("apiKey.markedForRemoval", { label }));
+          onCommit?.();
+        },
+      }) : null,
+    ]),
+  ]);
 }
 
 function renderGeneralView() {
@@ -1075,6 +1229,7 @@ function renderGeneralView() {
   const isAudioClipboard = recordingMode === "audio_clipboard";
   const usesAudioClipboard = draftUsesAudioClipboard(d);
   const usesTranscribe = draftUsesTranscription(d);
+  const usesProvider = draftUsesTranscriptionProvider(d);
   const alternateMode = isAudioClipboard ? "transcribe" : "audio_clipboard";
   const alternateModeShort = t(`recordingMode.short.${alternateMode}`);
   const pasteShortcut = state.app?.paste_shortcut || "⌘V";
@@ -1082,6 +1237,11 @@ function renderGeneralView() {
   const markTranscribeOnly = (node) => {
     node.dataset.requiresTranscribe = "1";
     node.hidden = !usesTranscribe;
+    return node;
+  };
+  const markUsesProvider = (node) => {
+    node.dataset.requiresProvider = "1";
+    node.hidden = !usesProvider;
     return node;
   };
 
@@ -1095,7 +1255,7 @@ function renderGeneralView() {
   const audioAutoPasteRow = el("div", {
     className: "panel-row",
     id: "row-audio-auto-paste",
-    hidden: !usesAudioClipboard,
+    hidden: !usesAudioClipboard || Boolean(d.audio_refine),
   }, [
     el("div", { className: "row-copy" }, [
       el("div", { className: "row-title", text: t("general.audioAutoPasteTitle") }),
@@ -1107,15 +1267,41 @@ function renderGeneralView() {
     el("div", { className: "row-ctrl" }, [audioAutoPasteSwitch]),
   ]);
 
+  const audioRefineSwitch = makeSwitch(
+    Boolean(d.audio_refine),
+    t("general.audioRefineTitle"),
+    (v) => {
+      setDraftField("audio_refine", v);
+      syncRecordingModeVisibility();
+    },
+  );
+  audioRefineSwitch.id = "switch-audio-refine";
+  const audioRefineRow = el("div", {
+    className: "panel-row",
+    id: "row-audio-refine",
+    hidden: !usesAudioClipboard,
+  }, [
+    el("div", { className: "row-copy" }, [
+      el("div", { className: "row-title", text: t("general.audioRefineTitle") }),
+      el("div", { className: "row-sub", text: t("general.audioRefineDesc") }),
+      el("div", {
+        className: "row-sub row-sub-error",
+        id: "audio-refine-provider-hint",
+        hidden: !d.audio_refine || d.refine_provider === "openai_compatible",
+        text: t("general.audioRefineProviderHint", { provider: t("provider.openai_compatible") }),
+      }),
+    ]),
+    el("div", { className: "row-ctrl" }, [audioRefineSwitch]),
+  ]);
+
   const providerPanel = el("div", { className: "panel" }, [
     el("div", { className: "panel-row" }, [
       el("div", { className: "row-copy" }, [
         el("div", { className: "row-title", text: t("general.recordingModeTitle") }),
         el("div", {
           className: "row-sub",
-          text: isAudioClipboard
-            ? t("general.recordingModeDescAudio", { shortcut: pasteShortcut })
-            : t("general.recordingModeDescTranscribe"),
+          id: "recording-mode-desc",
+          text: recordingModeDescription(d),
         }),
       ]),
       el("div", { className: "row-ctrl" }, [
@@ -1125,14 +1311,9 @@ function renderGeneralView() {
           "aria-label": t("general.recordingModeTitle"),
           onChange: (e) => {
             setDraftField("recording_mode", e.target.value);
-            if (!draftUsesTranscription(state.draft) && state.serverModels.debounceTimer) {
-              clearTimeout(state.serverModels.debounceTimer);
-              state.serverModels.debounceTimer = null;
-            }
             render();
-            if (draftUsesTranscription(state.draft) && state.draft?.mode === "openai_compatible") {
-              requestServerModels();
-            }
+            requestServerModels(TRANSCRIPTION_SERVER);
+            requestServerModels(REFINE_SERVER);
           },
         }, [
           el("option", {
@@ -1148,8 +1329,9 @@ function renderGeneralView() {
         ]),
       ]),
     ]),
+    audioRefineRow,
     audioAutoPasteRow,
-    markTranscribeOnly(
+    markUsesProvider(
       el("div", { className: "panel-row" }, [
         el("div", { className: "row-copy" }, [
           el("div", { className: "row-title", text: t("general.providerTitle") }),
@@ -1162,14 +1344,8 @@ function renderGeneralView() {
             "aria-label": t("general.providerTitle"),
             onChange: (e) => {
               setDraftField("mode", e.target.value);
-              if (e.target.value !== "openai_compatible" && state.serverModels.debounceTimer) {
-                clearTimeout(state.serverModels.debounceTimer);
-                state.serverModels.debounceTimer = null;
-              }
               render();
-              if (draftUsesTranscription(state.draft) && e.target.value === "openai_compatible") {
-                requestServerModels();
-              }
+              requestServerModels(TRANSCRIPTION_SERVER);
             },
           }, PROVIDER_IDS.map((id) => el("option", { value: id, text: t(`provider.${id}`), selected: d.mode === id }))),
         ]),
@@ -1211,7 +1387,7 @@ function renderGeneralView() {
     const formatLocalModelOption = (m) => `${m.display_name || m.id}${m.installed ? t("general.installedSuffix") : ""}`;
     const selectedLocalModel = modelOptions.find((m) => m.id === d.local_model) || modelOptions[0];
     providerPanel.append(
-      markTranscribeOnly(
+      markUsesProvider(
         el("div", { className: "panel-row" }, [
           el("div", { className: "row-copy" }, [
             el("div", { className: "row-title", text: t("general.localModelTitle") }),
@@ -1272,12 +1448,12 @@ function renderGeneralView() {
       ),
     );
   } else if (d.mode === "openai_compatible") {
-    const modelRow = markTranscribeOnly(
+    const modelRow = markUsesProvider(
       el("div", { className: "panel-row", id: "openai-compatible-model-row" }),
     );
-    renderServerModelRowContent(modelRow);
+    renderServerModelRowContent(modelRow, TRANSCRIPTION_SERVER);
     providerPanel.append(
-      markTranscribeOnly(
+      markUsesProvider(
         el("div", { className: "panel-row" }, [
           el("div", { className: "row-copy" }, [
             el("div", { className: "row-title", text: t("general.endpointUrlTitle") }),
@@ -1297,9 +1473,9 @@ function renderGeneralView() {
                 if (refreshBtn) {
                   refreshBtn.disabled = state.serverModels.loading || !e.target.value.trim();
                 }
-                requestServerModels({ debounceMs: 450 });
+                requestServerModels(TRANSCRIPTION_SERVER, { debounceMs: 450 });
               },
-              onBlur: () => requestServerModels(),
+              onBlur: () => requestServerModels(TRANSCRIPTION_SERVER),
             }),
           ]),
         ]),
@@ -1308,7 +1484,7 @@ function renderGeneralView() {
     );
   } else {
     providerPanel.append(
-      markTranscribeOnly(
+      markUsesProvider(
         el("div", { className: "panel-row" }, [
           el("div", { className: "row-copy" }, [
             el("div", { className: "row-title", text: t("general.cloudModelTitle") }),
@@ -1357,7 +1533,7 @@ function renderGeneralView() {
   }
 
   providerPanel.append(
-    markTranscribeOnly(
+    markUsesProvider(
       el("div", { className: "panel-row" }, [
         el("div", { className: "row-copy" }, [
           el("div", { className: "row-title", text: t("general.dictationLangTitle") }),
@@ -1382,7 +1558,107 @@ function renderGeneralView() {
     ]),
   );
 
-  // 2. Hotkeys & Audio
+  // 2. LLM Refinement (toggles dependent block in place without destroying switch focus)
+  const refineKeyRow = renderApiKeyRow("PULSESCRIBE_REFINE_API_KEY", {
+    id: "row-refine-api-key",
+    hidden: d.refine_provider !== "openai_compatible",
+    onCommit: () => requestServerModels(REFINE_SERVER, { force: true }),
+  });
+  const refineModelRow = el("div", { className: "panel-row", id: "row-refine-model" });
+  renderRefineModelRowContent(refineModelRow);
+  const refineDetails = el("div", { id: "refine-details", hidden: !draftUsesRefine(d) }, [
+    el("div", { className: "panel-row" }, [
+      el("div", { className: "row-copy" }, [
+        el("div", { className: "row-title", text: t("general.refineProviderTitle") }),
+      ]),
+      el("div", { className: "row-ctrl" }, [
+        el("select", {
+          className: "select",
+          "aria-label": t("general.refineProviderTitle"),
+          id: "setting-refine-provider",
+          onChange: (e) => {
+            setDraftField("refine_provider", e.target.value);
+            syncRefineVisibility();
+          },
+        }, [
+          ["", t("general.refineProviderDefault")],
+          ["groq", "Groq"],
+          ["openrouter", "OpenRouter"],
+          ["openai", "OpenAI"],
+          ["gemini", "Google Gemini"],
+          ["openai_compatible", t("provider.openai_compatible")],
+        ].map(([v, l]) => el("option", { value: v, text: l, selected: d.refine_provider === v }))),
+      ]),
+    ]),
+    el("div", {
+      className: "panel-row",
+      id: "row-refine-base-url",
+      hidden: d.refine_provider !== "openai_compatible",
+    }, [
+      el("div", { className: "row-copy" }, [
+        el("div", { className: "row-title", text: t("general.refineBaseUrlTitle") }),
+        el("div", { className: "row-sub", text: t("general.refineBaseUrlDesc") }),
+      ]),
+      el("div", { className: "row-ctrl" }, [
+        el("input", {
+          className: "input",
+          type: "url",
+          id: "setting-refine-base-url",
+          "aria-label": t("general.refineBaseUrlTitle"),
+          value: d.refine_base_url || "",
+          placeholder: "http://localhost:8317/v1",
+          onInput: (e) => {
+            setDraftField("refine_base_url", e.target.value);
+            const testBtn = document.getElementById(REFINE_SERVER.refreshId);
+            if (testBtn) testBtn.disabled = state.refineModels.loading || !e.target.value.trim();
+          },
+          // Only once the address is complete: the request carries the API key.
+          onChange: () => requestServerModels(REFINE_SERVER),
+        }),
+      ]),
+    ]),
+    refineKeyRow,
+    refineModelRow,
+    el("div", { className: "panel-row" }, [
+      el("div", { className: "row-copy" }, [
+        el("div", { className: "row-title", text: t("general.voiceCommandsTitle") }),
+        el("div", { className: "row-sub", text: t("general.voiceCommandsDesc") }),
+      ]),
+      el("div", { className: "row-ctrl" }, [
+        makeSwitch(d.voice_commands, t("general.voiceCommandsTitle"), (v) => setDraftField("voice_commands", v)),
+      ]),
+    ]),
+  ]);
+
+  const refinePanel = el("div", { className: "panel" }, [
+    markTranscribeOnly(
+      el("div", { className: "panel-row" }, [
+        el("div", { className: "row-copy" }, [
+          el("div", { className: "row-title", text: t("general.refineToggleTitle") }),
+          el("div", { className: "row-sub", text: t("general.refineToggleDesc") }),
+        ]),
+        el("div", { className: "row-ctrl" }, [
+          makeSwitch(d.refine, t("general.refineToggleTitle"), (v) => {
+            setDraftField("refine", v);
+            syncRefineVisibility();
+          }),
+        ]),
+      ]),
+    ),
+    refineDetails,
+  ]);
+
+  stack.append(
+    markUsesProvider(
+      el("section", { className: "section" }, [
+        el("h2", { className: "section-title", text: t("general.refineSectionTitle") }),
+        el("p", { className: "section-desc", text: t("general.refineSectionDesc") }),
+        refinePanel,
+      ]),
+    ),
+  );
+
+  // 3. Hotkeys & Audio
   const makeHotkeyNoteHost = (slot) => {
     const v = state.hotkeyValidation[slot];
     const badge = v && v.message
@@ -1402,6 +1678,14 @@ function renderGeneralView() {
       selected: d.input_device === dev.name,
     })),
   ];
+  // The system default is used until a saved but missing device is connected again.
+  if (d.input_device && !state.devices.some((dev) => dev.name === d.input_device)) {
+    deviceOptions.push(el("option", {
+      value: d.input_device,
+      text: `${d.input_device}${t("general.disconnectedSuffix")}`,
+      selected: true,
+    }));
+  }
 
   stack.append(
     el("section", { className: "section" }, [
@@ -1536,7 +1820,7 @@ function renderGeneralView() {
         el("div", {
           className: "panel-row",
           id: "row-auto-paste",
-          hidden: !draftProducesText(d),
+          hidden: !usesProvider,
         }, [
           el("div", { className: "row-copy" }, [
             el("div", { className: "row-title", text: t("general.autoPasteTitle") }),
@@ -1601,7 +1885,7 @@ function renderGeneralView() {
     ]),
   );
 
-  // 3. Interface Language (applies immediately without dirty save bar)
+  // 4. Interface Language (applies immediately without dirty save bar)
   const uiPref = getUiLanguagePref();
   const sysLangName = detectSystemLanguage() === "de" ? t("general.uiLangNameDe") : t("general.uiLangNameEn");
   stack.append(
@@ -1631,198 +1915,10 @@ function renderGeneralView() {
     ]),
   );
 
-  // 4. LLM Refinement (toggles dependent block in place without destroying switch focus)
-  const refineDetails = el("div", { id: "refine-details", hidden: !draftUsesRefine(d) }, [
-    el("div", { className: "panel-row" }, [
-      el("div", { className: "row-copy" }, [
-        el("div", { className: "row-title", text: t("general.refineProviderTitle") }),
-      ]),
-      el("div", { className: "row-ctrl" }, [
-        el("select", {
-          className: "select",
-          "aria-label": t("general.refineProviderTitle"),
-          id: "setting-refine-provider",
-          onChange: (e) => {
-            setDraftField("refine_provider", e.target.value);
-            syncRefineVisibility();
-          },
-        }, [
-          ["", t("general.refineProviderDefault")],
-          ["groq", "Groq"],
-          ["openrouter", "OpenRouter"],
-          ["openai", "OpenAI"],
-          ["gemini", "Google Gemini"],
-          ["openai_compatible", t("provider.openai_compatible")],
-        ].map(([v, l]) => el("option", { value: v, text: l, selected: d.refine_provider === v }))),
-      ]),
-    ]),
-    el("div", {
-      className: "panel-row",
-      id: "row-refine-base-url",
-      hidden: d.refine_provider !== "openai_compatible",
-    }, [
-      el("div", { className: "row-copy" }, [
-        el("div", { className: "row-title", text: t("general.refineBaseUrlTitle") }),
-        el("div", { className: "row-sub", text: t("general.refineBaseUrlDesc") }),
-      ]),
-      el("div", { className: "row-ctrl" }, [
-        el("input", {
-          className: "input",
-          type: "url",
-          id: "setting-refine-base-url",
-          "aria-label": t("general.refineBaseUrlTitle"),
-          value: d.refine_base_url || "",
-          placeholder: "http://localhost:8317/v1",
-          onInput: (e) => setDraftField("refine_base_url", e.target.value),
-        }),
-      ]),
-    ]),
-    el("div", { className: "panel-row" }, [
-      el("div", { className: "row-copy" }, [
-        el("div", { className: "row-title", text: t("general.refineModelTitle") }),
-        el("div", { className: "row-sub", text: t("general.refineModelDesc") }),
-      ]),
-      el("div", { className: "row-ctrl" }, [
-        el("input", {
-          className: "input",
-          type: "text",
-          "aria-label": t("general.refineModelTitle"),
-          value: d.refine_model,
-          placeholder: t("general.refineModelPlaceholder"),
-          onInput: (e) => setDraftField("refine_model", e.target.value),
-        }),
-      ]),
-    ]),
-    el("div", { className: "panel-row" }, [
-      el("div", { className: "row-copy" }, [
-        el("div", { className: "row-title", text: t("general.voiceCommandsTitle") }),
-        el("div", { className: "row-sub", text: t("general.voiceCommandsDesc") }),
-      ]),
-      el("div", { className: "row-ctrl" }, [
-        makeSwitch(d.voice_commands, t("general.voiceCommandsTitle"), (v) => setDraftField("voice_commands", v)),
-      ]),
-    ]),
-  ]);
-
-  const audioRefineSwitch = makeSwitch(
-    Boolean(d.audio_refine),
-    t("general.audioRefineTitle"),
-    (v) => {
-      setDraftField("audio_refine", v);
-      syncRefineVisibility();
-    },
-  );
-  audioRefineSwitch.id = "switch-audio-refine";
-
-  const refinePanel = el("div", { className: "panel" }, [
-    markTranscribeOnly(
-      el("div", { className: "panel-row" }, [
-        el("div", { className: "row-copy" }, [
-          el("div", { className: "row-title", text: t("general.refineToggleTitle") }),
-          el("div", { className: "row-sub", text: t("general.refineToggleDesc") }),
-        ]),
-        el("div", { className: "row-ctrl" }, [
-          makeSwitch(d.refine, t("general.refineToggleTitle"), (v) => {
-            setDraftField("refine", v);
-            syncRefineVisibility();
-          }),
-        ]),
-      ]),
-    ),
-    el("div", { className: "panel-row", id: "row-audio-refine", hidden: !usesAudioClipboard }, [
-      el("div", { className: "row-copy" }, [
-        el("div", { className: "row-title", text: t("general.audioRefineTitle") }),
-        el("div", { className: "row-sub", text: t("general.audioRefineDesc") }),
-        el("div", {
-          className: "row-sub row-sub-error",
-          id: "audio-refine-provider-hint",
-          hidden: !d.audio_refine || d.refine_provider === "openai_compatible",
-          text: t("general.audioRefineProviderHint", { provider: t("provider.openai_compatible") }),
-        }),
-      ]),
-      el("div", { className: "row-ctrl" }, [audioRefineSwitch]),
-    ]),
-    refineDetails,
-  ]);
-
-  stack.append(
-    el("section", { className: "section" }, [
-      el("h2", { className: "section-title", text: t("general.refineSectionTitle") }),
-      el("p", { className: "section-desc", text: t("general.refineSectionDesc") }),
-      refinePanel,
-    ]),
-  );
-
   // 5. API Keys (typing & clearing back to empty never deletes an existing key — only explicit Clear does!)
-  const keyRows = API_KEY_ENV_KEYS.map((envKey) => {
-    const label = t(`apiKey.${envKey}`);
-    const configured = Boolean(d.api_keys_configured?.[envKey]);
-    const masked = d.api_keys_masked?.[envKey];
-    const markedForClear = state.apiKeyClears.has(envKey);
-    const badgeNode = el("span", {
-      className: `badge ${markedForClear ? "badge-warning" : configured ? "badge-success" : "badge-neutral"}`,
-      text: markedForClear
-        ? t("apiKey.pendingRemoval")
-        : configured
-        ? t("apiKey.saved", { masked: masked || "••••" })
-        : t("apiKey.notConfigured"),
-    });
-
-    const inputNode = el("input", {
-      className: "input input-sm mono",
-      type: "password",
-      autocomplete: "off",
-      "aria-label": label,
-      value: state.apiKeyDrafts[envKey] || "",
-      placeholder: configured ? t("apiKey.placeholderNew") : t("apiKey.placeholderPaste"),
-      onInput: (e) => {
-        const val = e.target.value;
-        state.settingsRev += 1;
-        if (val.trim()) {
-          state.apiKeyDrafts[envKey] = val;
-          state.apiKeyClears.delete(envKey);
-          badgeNode.className = "badge badge-warning";
-          badgeNode.textContent = t("apiKey.pendingUpdate");
-          state.dirtySettings = true;
-        } else {
-          delete state.apiKeyDrafts[envKey];
-          badgeNode.className = `badge ${state.apiKeyClears.has(envKey) ? "badge-warning" : configured ? "badge-success" : "badge-neutral"}`;
-          badgeNode.textContent = state.apiKeyClears.has(envKey)
-            ? t("apiKey.pendingRemoval")
-            : configured
-            ? t("apiKey.saved", { masked: masked || "••••" })
-            : t("apiKey.notConfigured");
-        }
-        updateDirtyBar();
-      },
-    });
-
-    return el("div", { className: "panel-row" }, [
-      el("div", { className: "row-copy" }, [
-        el("div", { className: "row-title", text: label }),
-        el("div", { className: "row-sub" }, [badgeNode]),
-      ]),
-      el("div", { className: "row-ctrl" }, [
-        inputNode,
-        configured ? el("button", {
-          type: "button",
-          className: "btn btn-sm btn-danger-ghost",
-          text: t("common.clear"),
-          onClick: () => {
-            state.settingsRev += 1;
-            delete state.apiKeyDrafts[envKey];
-            state.apiKeyClears.add(envKey);
-            inputNode.value = "";
-            badgeNode.className = "badge badge-warning";
-            badgeNode.textContent = t("apiKey.pendingRemoval");
-            state.dirtySettings = true;
-            updateDirtyBar();
-            showToast(t("apiKey.markedForRemoval", { label }));
-          },
-        }) : null,
-      ]),
-    ]);
-  });
+  const keyRows = API_KEY_ENV_KEYS
+    .filter((envKey) => envKey !== "PULSESCRIBE_REFINE_API_KEY") // Shown next to its server URL.
+    .map((envKey) => renderApiKeyRow(envKey));
 
   stack.append(
     el("section", { className: "section" }, [
@@ -3161,15 +3257,12 @@ async function bootstrap() {
     state.apiKeyClears.clear();
     state.hotkeyValidation = emptyHotkeyValidation();
     state.serverModels.customInput = false;
+    state.refineModels.customInput = false;
     state.dirtySettings = false;
     updateDirtyBar();
     render();
-    if (
-      draftUsesTranscription(state.draft) &&
-      state.draft?.mode === "openai_compatible"
-    ) {
-      requestServerModels();
-    }
+    requestServerModels(TRANSCRIPTION_SERVER);
+    requestServerModels(REFINE_SERVER);
   });
 
   for (const btn of document.querySelectorAll("[data-theme-choice]")) {
