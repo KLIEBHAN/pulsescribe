@@ -9,9 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- **Unsaved changes are never lost silently** – Prompts and Vocabulary use the same save bar as the
-  settings, and the sidebar marks pages with unsaved changes. Closing the window or installing an
-  update asks whether to save them.
+- **Reminder about unsaved changes** – Prompts and Vocabulary use the same save bar as the settings, and
+  the sidebar marks pages with unsaved changes. Closing the window or installing an update asks
+  whether to save them. Quitting from the menu bar does not ask.
 
 ### Changed
 

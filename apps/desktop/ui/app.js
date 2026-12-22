@@ -326,7 +326,10 @@ async function saveAllPages() {
     await EDITABLE_PAGES[route].save();
     if (EDITABLE_PAGES[route].isDirty()) return false;
   }
-  return true;
+  // Another page may have been edited meanwhile.
+  const [remaining] = dirtyRoutes();
+  if (remaining && remaining !== state.route) await navigate(remaining);
+  return !remaining;
 }
 
 // Offers to save before an action that would lose edits. Resolves to false if it must not go on.
@@ -744,7 +747,7 @@ async function validateSingleHotkey(slot, value, otherProposedList) {
     : [state.settings?.hold_hotkey ?? "", state.settings?.secondary_hold_hotkey ?? ""];
   const ownedCurrent = ownedPeers.find((p) => p.trim().toLowerCase() === normalized)
     ?? (state.settings?.[`${slot}_hotkey`] ?? "");
-  const res = await invoke("validate_hotkey", {
+  return invoke("validate_hotkey", {
     kind,
     value: trimmed,
     toggleCurrent: kind === "toggle" ? ownedCurrent : "",
@@ -752,7 +755,6 @@ async function validateSingleHotkey(slot, value, otherProposedList) {
     replaceOther: true,
     otherHotkeys: otherProposedList,
   });
-  return { ...res, message: localizeHotkeyMessage(res.message) };
 }
 
 async function validateAllHotkeys(draft) {
@@ -898,7 +900,7 @@ function updateHotkeyNoteNode(slot) {
     return;
   }
   const cls = v.level === "error" ? "badge-error" : v.level === "warning" ? "badge-warning" : "badge-success";
-  host.replaceChildren(el("span", { className: `badge ${cls}`, text: v.message }));
+  host.replaceChildren(el("span", { className: `badge ${cls}`, text: localizeHotkeyMessage(v.message) }));
 }
 
 async function validateHotkeyField(slot, value) {
@@ -1895,7 +1897,7 @@ function renderGeneralView() {
     const badge = v && v.message
       ? el("span", {
           className: `badge ${v.level === "error" ? "badge-error" : v.level === "warning" ? "badge-warning" : "badge-success"}`,
-          text: v.message,
+          text: localizeHotkeyMessage(v.message),
         })
       : null;
     return el(
@@ -2415,6 +2417,7 @@ async function savePromptsAction() {
       render();
     } else {
       state.dirtyPrompts = true;
+      updateDirtyBar();
       showToast(t("prompts.savedPartialToast"));
     }
   });
@@ -2554,6 +2557,7 @@ async function saveVocabularyAction() {
       render();
     } else {
       state.dirtyVocab = true;
+      updateDirtyBar();
       showToast(t("vocab.savedPartialToast"));
     }
   });
@@ -2703,27 +2707,27 @@ function renderHistoryList(container) {
         : entry.mode;
       const metaParts = [formatTimeOnly(entry.timestamp), mode, entry.language, entry.app].filter(Boolean);
       const key = `${entry.timestamp}|${entry.text}`;
-      // A match further down would otherwise stay invisible.
-      const matchAt = q ? (entry.text || "").toLowerCase().indexOf(q) : -1;
-      const expanded = state.expandedHistory.has(key) || matchAt > 150;
       const textNode = el("div", {
-        className: `history-text${expanded ? "" : " clamped"}`,
+        className: "history-text",
         text: entry.text,
+        dataset: { matchAt: q ? (entry.text || "").toLowerCase().indexOf(q) : -1 },
       });
-      const toggle = el("button", {
-        type: "button",
-        className: "link-btn history-toggle",
-        hidden: !expanded,
-        "aria-expanded": expanded ? "true" : "false",
-        text: expanded ? t("history.showLess") : t("history.showMore"),
-        onClick: () => {
-          const open = !textNode.classList.toggle("clamped");
-          if (open) state.expandedHistory.add(key);
-          else state.expandedHistory.delete(key);
-          toggle.setAttribute("aria-expanded", open ? "true" : "false");
-          toggle.textContent = open ? t("history.showLess") : t("history.showMore");
-        },
+      const toggle = el("button", { type: "button", className: "link-btn history-toggle", hidden: true });
+      const setExpanded = (expanded) => {
+        textNode.classList.toggle("clamped", !expanded);
+        toggle.setAttribute("aria-expanded", expanded ? "true" : "false");
+        toggle.textContent = expanded ? t("history.showLess") : t("history.showMore");
+        if (expanded) toggle.hidden = false;
+      };
+      setExpanded(state.expandedHistory.has(key));
+      toggle.addEventListener("click", () => {
+        const expanded = textNode.classList.contains("clamped");
+        if (expanded) state.expandedHistory.add(key);
+        else state.expandedHistory.delete(key);
+        delete textNode.dataset.matchAt; // The user decides from here on.
+        setExpanded(expanded);
       });
+      textNode.expand = () => setExpanded(true);
       return el("div", { className: "panel-row history-row" }, [
         el("div", { className: "row-copy" }, [
           textNode,
@@ -2779,13 +2783,23 @@ function renderHistoryList(container) {
   syncHistoryToggles(container);
 }
 
-// Offers "Show more" only where text is cut off. Reads all sizes first to lay out once.
+// Offers "Show more" only where text is cut off, and expands entries whose search match is hidden.
+// Reads all sizes first to lay out once.
 function syncHistoryToggles(container) {
   if (!container.isConnected) return;
-  const cut = [...container.querySelectorAll(".history-text.clamped")]
-    .map((node) => [node, node.scrollHeight > node.clientHeight + 1]);
-  for (const [node, isCut] of cut) {
-    node.parentElement.querySelector(".history-toggle").hidden = !isCut;
+  const measured = [...container.querySelectorAll(".history-text.clamped")].map((node) => {
+    const cut = node.scrollHeight > node.clientHeight + 1;
+    const matchAt = Number(node.dataset.matchAt ?? -1);
+    if (!cut || matchAt < 0) return { node, cut, matchHidden: false };
+    const range = document.createRange();
+    range.setStart(node.firstChild, matchAt);
+    range.setEnd(node.firstChild, matchAt + 1);
+    const matchTop = range.getBoundingClientRect().top;
+    return { node, cut, matchHidden: matchTop >= node.getBoundingClientRect().bottom - 1 };
+  });
+  for (const { node, cut, matchHidden } of measured) {
+    if (matchHidden) node.expand();
+    else node.parentElement.querySelector(".history-toggle").hidden = !cut;
   }
 }
 
@@ -2939,7 +2953,7 @@ function renderOnboardingView() {
     const wizBadge = (res) => {
       if (!res || !res.message) return null;
       const cls = res.level === "error" ? "badge-error" : res.level === "warning" ? "badge-warning" : "badge-success";
-      return el("span", { className: `badge ${cls}`, text: res.message });
+      return el("span", { className: `badge ${cls}`, text: localizeHotkeyMessage(res.message) });
     };
     panel.append(
       el("div", { className: "panel-row stack" }, [

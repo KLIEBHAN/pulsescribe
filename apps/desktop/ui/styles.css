@@ -686,7 +686,6 @@ html, body {
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 3;
   overflow: hidden;
-  white-space: normal; /* Paragraphs would use up the three lines. */
 }
 .history-row { align-items: flex-start; }
 .history-toggle { margin-left: 8px; }
