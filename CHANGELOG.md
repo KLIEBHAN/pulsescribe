@@ -7,11 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.10.0] - 2026-12-22
+
 ### Added
 
 - **Reasoning effort for your own refinement server (`PULSESCRIBE_REFINE_REASONING_EFFORT`)** –
   Settings → General lets you choose how long the model thinks, from "Low" to "Maximum". The default
-  leaves it to the model.
+  leaves it to the model (#298).
 
 ## [2.9.0] - 2026-12-22
 
