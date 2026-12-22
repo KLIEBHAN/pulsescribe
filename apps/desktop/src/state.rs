@@ -92,6 +92,7 @@ pub struct DesktopState {
     status_cache: Mutex<CachedDaemonStatus>,
     pending_route: Mutex<String>,
     quitting: AtomicBool,
+    unsaved_changes: AtomicBool,
 }
 
 impl DesktopState {
@@ -136,7 +137,17 @@ impl DesktopState {
             }),
             pending_route: Mutex::new("general".to_owned()),
             quitting: AtomicBool::new(false),
+            unsaved_changes: AtomicBool::new(false),
         }
+    }
+
+    /// Reported by the settings window; closing it then asks first instead of losing edits.
+    pub fn set_unsaved_changes(&self, unsaved: bool) {
+        self.unsaved_changes.store(unsaved, Ordering::Release);
+    }
+
+    pub fn has_unsaved_changes(&self) -> bool {
+        self.unsaved_changes.load(Ordering::Acquire)
     }
 
     pub fn set_quitting(&self) {

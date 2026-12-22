@@ -16,6 +16,9 @@ pub const TRANSCRIBE_WINDOW_LABEL: &str = "transcribe";
 /// Event name pushed to the lazy WebView when an already-open window should switch views.
 pub const NAVIGATE_EVENT: &str = "pulsescribe://navigate";
 
+/// Asks the WebView to confirm closing, because it reported unsaved changes.
+pub const CONFIRM_CLOSE_EVENT: &str = "pulsescribe://confirm-close";
+
 /// Event name pushed to the lazy WebView for live daemon status/transcript/audio updates.
 pub const DAEMON_EVENT: &str = "pulsescribe://daemon-event";
 

@@ -331,6 +331,7 @@ html, body {
 .row-ctrl > .btn { flex: 0 0 auto; }
 .row-note { margin-top: 6px; }
 .row-note:empty { display: none; }
+.row-note .badge { height: auto; min-height: 22px; padding: 2px 8px; white-space: normal; }
 
 /* Settings: fields share one width, so their edges line up. */
 .settings { gap: 16px; }
@@ -680,6 +681,26 @@ html, body {
   white-space: pre-wrap;
   word-break: break-word;
 }
+.history-text.clamped {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
+  white-space: normal; /* Paragraphs would use up the three lines. */
+}
+.history-row { align-items: flex-start; }
+.history-toggle { margin-left: 8px; }
+
+.link-btn {
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--fg);
+  font: inherit;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
 
 /* === Prompt Tabs === */
 .tab-bar {
@@ -901,6 +922,14 @@ details.panel-details > summary.changelog-summary {
 
 .sticky-save-info { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 500; }
 .sticky-save-actions { display: flex; align-items: center; gap: 8px; }
+.nav-item.has-unsaved::after {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--warning-fg);
+  flex: 0 0 auto;
+}
 .unsaved-dot { width: 8px; height: 8px; border-radius: 999px; background: var(--warning-fg); }
 
 /* === Empty State === */

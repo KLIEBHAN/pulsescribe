@@ -59,8 +59,8 @@ use crate::tray::{
 use crate::updates::UpdateStateSnapshot;
 use crate::window::{
     emit_to_main_if_open, emit_to_transcribe_if_open, FILE_TRANSCRIPTION_PROGRESS_EVENT,
-    MODEL_DOWNLOAD_FINISHED_EVENT, MODEL_DOWNLOAD_PROGRESS_EVENT, TRANSCRIBE_CONTEXT_CHANGED_EVENT,
-    TRANSCRIBE_WINDOW_LABEL,
+    MAIN_WINDOW_LABEL, MODEL_DOWNLOAD_FINISHED_EVENT, MODEL_DOWNLOAD_PROGRESS_EVENT,
+    TRANSCRIBE_CONTEXT_CHANGED_EVENT, TRANSCRIBE_WINDOW_LABEL,
 };
 use crate::{make_update_listener, publish_update_state};
 
@@ -1418,6 +1418,22 @@ pub async fn save_ui_language(
     }
     emit_to_transcribe_if_open(&app, TRANSCRIBE_CONTEXT_CHANGED_EVENT, &());
     Ok(payload)
+}
+
+/// The settings window reports whether closing it would lose edits.
+#[tauri::command]
+pub fn set_unsaved_changes(state: State<'_, DesktopState>, unsaved: bool) {
+    state.set_unsaved_changes(unsaved);
+}
+
+/// Close the settings window after the user confirmed it.
+#[tauri::command]
+pub fn close_main_window(app: AppHandle, state: State<'_, DesktopState>) -> Result<(), String> {
+    state.set_unsaved_changes(false);
+    match app.get_webview_window(MAIN_WINDOW_LABEL) {
+        Some(window) => window.close().map_err(|err| err.to_string()),
+        None => Ok(()),
+    }
 }
 
 /// Strictly validate that a release URL points to this repository on `https://github.com`.

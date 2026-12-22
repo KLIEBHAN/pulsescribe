@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Unsaved changes are never lost silently** – Prompts and Vocabulary use the same save bar as the
+  settings, and the sidebar marks pages with unsaved changes. Closing the window or installing an
+  update asks whether to save them.
+
+### Changed
+
+- **Shorter history entries** – Long dictations show three lines with "Show more". Copy and delete sit
+  at the top of each entry.
+
+### Fixed
+
+- **Hotkey errors in German** – Messages about invalid hotkeys are translated and appear once, next to
+  the field.
+- **Prompt status while typing** – The "Default" and "Custom" labels update immediately.
+
 ## [2.11.0] - 2026-12-22
 
 ### Changed

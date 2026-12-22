@@ -319,6 +319,8 @@ pub fn run() -> i32 {
             commands::get_theme_preference,
             commands::save_theme_preference,
             commands::save_ui_language,
+            commands::set_unsaved_changes,
+            commands::close_main_window,
             commands::open_config_dir,
             commands::open_release_url,
             commands::get_changelog,
@@ -470,11 +472,25 @@ pub fn run() -> i32 {
         }
         RunEvent::WindowEvent {
             label,
+            event: tauri::WindowEvent::CloseRequested { api, .. },
+            ..
+        } if label == window::MAIN_WINDOW_LABEL => {
+            let unsaved = app_handle
+                .try_state::<DesktopState>()
+                .is_some_and(|s| s.has_unsaved_changes() && !s.is_quitting());
+            if unsaved {
+                api.prevent_close();
+                window::emit_to_main_if_open(app_handle, window::CONFIRM_CLOSE_EVENT, &());
+            }
+        }
+        RunEvent::WindowEvent {
+            label,
             event: tauri::WindowEvent::Destroyed,
             ..
         } if label == window::MAIN_WINDOW_LABEL => {
             // Ensure closing onboarding/settings never leaves hotkeys stuck in test mode.
             if let Some(state) = app_handle.try_state::<DesktopState>() {
+                state.set_unsaved_changes(false);
                 state.daemon.set_test_hotkey_mode(false);
             }
         }

@@ -4,6 +4,7 @@ import {
   detectSystemLanguage,
   getUiLanguagePref,
   localizeDaemonStatus,
+  localizeHotkeyMessage,
   localizePromptContext,
   setUiLanguagePref,
   t,
@@ -93,6 +94,7 @@ const state = {
   history: [],
   historyQuery: "",
   historyFilter: "all",
+  expandedHistory: new Set(),
   diagnostics: null,
   changelog: null,
   updateState: null,
@@ -128,6 +130,7 @@ const dom = {
   confirmMessage: document.getElementById("confirm-message"),
   confirmCancel: document.getElementById("confirm-cancel"),
   confirmOk: document.getElementById("confirm-ok"),
+  confirmDiscard: document.getElementById("confirm-discard"),
   btnToggleSidebar: document.getElementById("btn-toggle-sidebar"),
   btnExpandSidebar: document.getElementById("btn-expand-sidebar"),
 };
@@ -194,28 +197,43 @@ async function runSafe(fn) {
   }
 }
 
-function confirmAction({ title, message, confirmLabel = t("common.confirm"), destructive = false }) {
+// Resolves to true, false, or "discard" when the optional third button was used.
+function confirmAction({
+  title,
+  message,
+  confirmLabel = t("common.confirm"),
+  discardLabel = null,
+  destructive = false,
+}) {
   return new Promise((resolve) => {
     dom.confirmTitle.textContent = title;
     dom.confirmMessage.textContent = message;
     dom.confirmOk.textContent = confirmLabel;
     dom.confirmOk.className = destructive ? "btn btn-danger" : "btn btn-primary";
+    dom.confirmDiscard.hidden = !discardLabel;
+    dom.confirmDiscard.textContent = discardLabel ?? "";
 
     const cleanup = (accepted) => {
       dom.confirmDialog.removeEventListener("close", onClose);
       dom.confirmDialog.removeEventListener("cancel", onDialogCancel);
       dom.confirmOk.removeEventListener("click", onOk);
       dom.confirmCancel.removeEventListener("click", onCancel);
+      dom.confirmDiscard.removeEventListener("click", onDiscard);
       resolve(accepted);
     };
     const onOk = () => dom.confirmDialog.close("ok");
     const onCancel = () => dom.confirmDialog.close("cancel");
+    const onDiscard = () => dom.confirmDialog.close("discard");
     const onDialogCancel = () => { dom.confirmDialog.returnValue = "cancel"; };
-    const onClose = () => cleanup(dom.confirmDialog.returnValue === "ok");
+    const onClose = () => {
+      const { returnValue } = dom.confirmDialog;
+      cleanup(returnValue === "discard" ? "discard" : returnValue === "ok");
+    };
 
     dom.confirmDialog.returnValue = "cancel";
     dom.confirmOk.addEventListener("click", onOk);
     dom.confirmCancel.addEventListener("click", onCancel);
+    dom.confirmDiscard.addEventListener("click", onDiscard);
     dom.confirmDialog.addEventListener("cancel", onDialogCancel);
     dom.confirmDialog.addEventListener("close", onClose);
     dom.confirmDialog.showModal();
@@ -268,13 +286,62 @@ function updateDaemonBadge() {
   );
 }
 
+// Pages with edits that need saving. All of them share the save bar.
+const EDITABLE_PAGES = {
+  general: { isDirty: () => state.dirtySettings, save: saveSettingsAction, discard: discardSettings },
+  prompts: { isDirty: () => state.dirtyPrompts, save: savePromptsAction, discard: discardPrompts },
+  vocabulary: { isDirty: () => state.dirtyVocab, save: saveVocabularyAction, discard: discardVocabulary },
+};
+
+const dirtyRoutes = () =>
+  Object.keys(EDITABLE_PAGES).filter((route) => EDITABLE_PAGES[route].isDirty());
+
+let reportedUnsaved = false;
+
 function updateDirtyBar() {
-  const show = state.route === "general" && state.dirtySettings;
-  dom.stickySaveBar.hidden = !show;
-  const hasKeyChanges = Object.keys(state.apiKeyDrafts).length > 0 || state.apiKeyClears.size > 0;
+  const dirty = dirtyRoutes();
+  dom.stickySaveBar.hidden = !dirty.includes(state.route);
+  const hasKeyChanges = state.route === "general" &&
+    (Object.keys(state.apiKeyDrafts).length > 0 || state.apiKeyClears.size > 0);
   dom.stickySaveLabel.textContent = hasKeyChanges
     ? t("common.unsavedWithKeys")
     : t("common.unsavedChanges");
+  for (const item of document.querySelectorAll(".nav-item[data-route]")) {
+    const elsewhere = item.dataset.route !== state.route && dirty.includes(item.dataset.route);
+    item.classList.toggle("has-unsaved", elsewhere);
+    if (elsewhere) item.title = t("common.unsavedChanges");
+    else item.removeAttribute("title");
+  }
+  const unsaved = dirty.length > 0;
+  if (unsaved !== reportedUnsaved) {
+    reportedUnsaved = unsaved;
+    invoke("set_unsaved_changes", { unsaved }).catch(() => {});
+  }
+}
+
+// Returns whether everything is saved. Stops at the first page that could not be saved.
+async function saveAllPages() {
+  for (const route of dirtyRoutes()) {
+    if (state.route !== route) await navigate(route);
+    await EDITABLE_PAGES[route].save();
+    if (EDITABLE_PAGES[route].isDirty()) return false;
+  }
+  return true;
+}
+
+// Offers to save before an action that would lose edits. Resolves to false if it must not go on.
+async function confirmUnsavedChanges() {
+  const dirty = dirtyRoutes();
+  if (dirty.length === 0) return true;
+  if (dom.confirmDialog.open) return false;
+  const choice = await confirmAction({
+    title: t("unsaved.title"),
+    message: t("unsaved.message", { pages: dirty.map((route) => t(`route.${route}`)).join(", ") }),
+    confirmLabel: t("common.save"),
+    discardLabel: t("common.discard"),
+  });
+  if (choice === "discard") return true;
+  return choice === true && saveAllPages();
 }
 
 function formatBytes(bytes) {
@@ -514,19 +581,6 @@ function renderTopbarActions() {
           render();
         }),
       }, [el("span", { text: t("action.resetDefaults") })]),
-      el("button", {
-        type: "button",
-        className: "btn btn-primary",
-        onClick: savePromptsAction,
-      }, [icon("ic-check", "ic ic-sm"), el("span", { text: t("action.savePrompts") })]),
-    );
-  } else if (state.route === "vocabulary") {
-    dom.topbarActions.append(
-      el("button", {
-        type: "button",
-        className: "btn btn-primary",
-        onClick: saveVocabularyAction,
-      }, [icon("ic-check", "ic ic-sm"), el("span", { text: t("action.saveVocabulary") })]),
     );
   } else if (state.route === "history") {
     if (state.history.length > 0) {
@@ -690,7 +744,7 @@ async function validateSingleHotkey(slot, value, otherProposedList) {
     : [state.settings?.hold_hotkey ?? "", state.settings?.secondary_hold_hotkey ?? ""];
   const ownedCurrent = ownedPeers.find((p) => p.trim().toLowerCase() === normalized)
     ?? (state.settings?.[`${slot}_hotkey`] ?? "");
-  return invoke("validate_hotkey", {
+  const res = await invoke("validate_hotkey", {
     kind,
     value: trimmed,
     toggleCurrent: kind === "toggle" ? ownedCurrent : "",
@@ -698,6 +752,7 @@ async function validateSingleHotkey(slot, value, otherProposedList) {
     replaceOther: true,
     otherHotkeys: otherProposedList,
   });
+  return { ...res, message: localizeHotkeyMessage(res.message) };
 }
 
 async function validateAllHotkeys(draft) {
@@ -714,6 +769,18 @@ async function validateAllHotkeys(draft) {
     }),
   );
   return Object.fromEntries(HOTKEY_SLOTS.map((slot, idx) => [slot, results[idx]]));
+}
+
+function discardSettings() {
+  state.settingsRev += 1;
+  state.draft = structuredClone(state.settings);
+  state.apiKeyDrafts = {};
+  state.apiKeyClears.clear();
+  state.hotkeyValidation = emptyHotkeyValidation();
+  // Results obtained with discarded addresses or keys say nothing about the saved ones.
+  resetServerModels(state.serverModels);
+  resetServerModels(state.refineModels);
+  state.dirtySettings = false;
 }
 
 async function saveSettingsAction() {
@@ -749,7 +816,6 @@ async function saveSettingsAction() {
   if (invalidSlot) {
     selectGeneralTab("hotkeys");
     document.getElementById(`input-${invalidSlot.replace("_", "-")}-hotkey`)?.focus();
-    showError(validation[invalidSlot].message || t("settings.fixHotkey"));
     return;
   }
 
@@ -1832,7 +1898,11 @@ function renderGeneralView() {
           text: v.message,
         })
       : null;
-    return el("div", { className: "row-note", id: `hotkey-note-${slot}` }, badge ? [badge] : []);
+    return el(
+      "div",
+      { className: "row-note", id: `hotkey-note-${slot}`, role: "alert" },
+      badge ? [badge] : [],
+    );
   };
 
   const hotkeyPanel = el("div", { className: "panel" }, [
@@ -2318,6 +2388,19 @@ function renderModelsView() {
   return stack;
 }
 
+function setPromptDraft(key, value) {
+  state.promptDrafts[key] = value;
+  state.promptsRev += 1;
+  state.dirtyPrompts = true;
+  updateDirtyBar();
+}
+
+function discardPrompts() {
+  state.promptDrafts = { ...state.prompts.drafts };
+  state.promptsRev += 1;
+  state.dirtyPrompts = false;
+}
+
 async function savePromptsAction() {
   clearError();
   const saveRev = state.promptsRev;
@@ -2371,9 +2454,8 @@ function renderPromptsView() {
 
   const currentCtx = data.contexts.find((c) => c.key === state.activePromptTab) || data.contexts[0];
   const currentLoc = localizePromptContext(currentCtx);
-  const currentVal = state.promptDrafts[currentCtx.key] ?? "";
   const defaultVal = data.defaults[currentCtx.key] ?? "";
-  const isModified = currentVal !== defaultVal;
+  const isModified = (key) => (state.promptDrafts[key] ?? "") !== (data.defaults[key] ?? "");
 
   const switchPromptTab = (key) => {
     state.activePromptTab = key;
@@ -2381,22 +2463,40 @@ function renderPromptsView() {
     document.getElementById(`prompt-tab-${key}`)?.focus();
   };
 
+  const renderTabs = () => renderTabBar({
+    idPrefix: "prompt-tab",
+    ariaLabel: t("prompts.contextsAria"),
+    selected: currentCtx.key,
+    panelId: () => "prompt-tabpanel",
+    onSelect: switchPromptTab,
+    items: data.contexts.map((ctx) => ({
+      id: ctx.key,
+      label: localizePromptContext(ctx).label,
+      badge: isModified(ctx.key)
+        ? el("span", { className: "badge badge-warning", text: t("common.custom") })
+        : null,
+    })),
+  });
+  const renderHeadStatus = () => isModified(currentCtx.key)
+    ? el("button", {
+        type: "button",
+        className: "btn btn-sm btn-ghost",
+        id: "prompt-head-status",
+        text: t("prompts.revertSection"),
+        onClick: () => {
+          setPromptDraft(currentCtx.key, defaultVal);
+          render();
+        },
+      })
+    : el("span", {
+        className: "badge badge-neutral",
+        id: "prompt-head-status",
+        text: t("common.default"),
+      });
+
   return el("div", { className: "page-stack fill-page" }, [
     el("section", { className: "section" }, [
-      renderTabBar({
-        idPrefix: "prompt-tab",
-        ariaLabel: t("prompts.contextsAria"),
-        selected: currentCtx.key,
-        panelId: () => "prompt-tabpanel",
-        onSelect: switchPromptTab,
-        items: data.contexts.map((ctx) => ({
-          id: ctx.key,
-          label: localizePromptContext(ctx).label,
-          badge: (state.promptDrafts[ctx.key] ?? "") !== (data.defaults[ctx.key] ?? "")
-            ? el("span", { className: "badge badge-warning", text: t("common.custom") })
-            : null,
-        })),
-      }),
+      renderTabs(),
       el("div", {
         className: "panel",
         id: "prompt-tabpanel",
@@ -2406,34 +2506,38 @@ function renderPromptsView() {
         el("div", { className: "panel-row stack" }, [
           el("div", { className: "section-head" }, [
             el("div", { className: "row-title", text: currentLoc.label }),
-            isModified ? el("button", {
-              type: "button",
-              className: "btn btn-sm btn-ghost",
-              text: t("prompts.revertSection"),
-              onClick: () => {
-                state.promptDrafts[currentCtx.key] = defaultVal;
-                state.promptsRev += 1;
-                state.dirtyPrompts = true;
-                render();
-              },
-            }) : el("span", { className: "badge badge-neutral", text: t("common.default") }),
+            renderHeadStatus(),
           ]),
           el("p", { className: "section-desc", text: currentLoc.description }),
           el("textarea", {
             className: "textarea",
             id: "prompt-editor",
             "aria-label": t("prompts.editorAria", { label: currentLoc.label }),
-            value: currentVal,
+            value: state.promptDrafts[currentCtx.key] ?? "",
             onInput: (e) => {
-              state.promptDrafts[currentCtx.key] = e.target.value;
-              state.promptsRev += 1;
-              state.dirtyPrompts = true;
+              const wasModified = isModified(currentCtx.key);
+              setPromptDraft(currentCtx.key, e.target.value);
+              if (isModified(currentCtx.key) === wasModified) return;
+              document.querySelector(".tab-bar")?.replaceWith(renderTabs());
+              document.getElementById("prompt-head-status")?.replaceWith(renderHeadStatus());
             },
           }),
         ]),
       ]),
     ]),
   ]);
+}
+
+function markVocabularyChanged() {
+  state.vocabRev += 1;
+  state.dirtyVocab = true;
+  updateDirtyBar();
+}
+
+function discardVocabulary() {
+  state.vocabKeywords = [...state.vocabulary.keywords];
+  state.vocabRev += 1;
+  state.dirtyVocab = false;
 }
 
 async function saveVocabularyAction() {
@@ -2492,8 +2596,7 @@ function renderVocabularyView() {
               "aria-label": t("vocab.removeAria", { term: kw }),
               onClick: () => {
                 state.vocabKeywords.splice(idx, 1);
-                state.vocabRev += 1;
-                state.dirtyVocab = true;
+                markVocabularyChanged();
                 refreshVocabDom();
               },
             }, [icon("ic-x", "ic ic-sm")]),
@@ -2530,10 +2633,7 @@ function renderVocabularyView() {
         changed = true;
       }
     }
-    if (changed) {
-      state.vocabRev += 1;
-      state.dirtyVocab = true;
-    }
+    if (changed) markVocabularyChanged();
     addInput.value = "";
     refreshVocabDom();
     addInput.focus();
@@ -2602,13 +2702,36 @@ function renderHistoryList(container) {
         ? t("recordingMode.short.audio_clipboard")
         : entry.mode;
       const metaParts = [formatTimeOnly(entry.timestamp), mode, entry.language, entry.app].filter(Boolean);
-      return el("div", { className: "panel-row" }, [
+      const key = `${entry.timestamp}|${entry.text}`;
+      // A match further down would otherwise stay invisible.
+      const matchAt = q ? (entry.text || "").toLowerCase().indexOf(q) : -1;
+      const expanded = state.expandedHistory.has(key) || matchAt > 150;
+      const textNode = el("div", {
+        className: `history-text${expanded ? "" : " clamped"}`,
+        text: entry.text,
+      });
+      const toggle = el("button", {
+        type: "button",
+        className: "link-btn history-toggle",
+        hidden: !expanded,
+        "aria-expanded": expanded ? "true" : "false",
+        text: expanded ? t("history.showLess") : t("history.showMore"),
+        onClick: () => {
+          const open = !textNode.classList.toggle("clamped");
+          if (open) state.expandedHistory.add(key);
+          else state.expandedHistory.delete(key);
+          toggle.setAttribute("aria-expanded", open ? "true" : "false");
+          toggle.textContent = open ? t("history.showLess") : t("history.showMore");
+        },
+      });
+      return el("div", { className: "panel-row history-row" }, [
         el("div", { className: "row-copy" }, [
-          el("div", { className: "history-text", text: entry.text }),
+          textNode,
           el("div", { className: "row-sub tabular" }, [
             el("span", { text: metaParts.join(" · ") }),
             entry.refined ? " " : null,
             entry.refined ? el("span", { className: "badge badge-neutral", text: t("history.refinedBadge") }) : null,
+            toggle,
           ]),
         ]),
         el("div", { className: "row-ctrl" }, [
@@ -2653,6 +2776,17 @@ function renderHistoryList(container) {
     );
   }
   container.replaceChildren(...sections);
+  syncHistoryToggles(container);
+}
+
+// Offers "Show more" only where text is cut off. Reads all sizes first to lay out once.
+function syncHistoryToggles(container) {
+  if (!container.isConnected) return;
+  const cut = [...container.querySelectorAll(".history-text.clamped")]
+    .map((node) => [node, node.scrollHeight > node.clientHeight + 1]);
+  for (const [node, isCut] of cut) {
+    node.parentElement.querySelector(".history-toggle").hidden = !isCut;
+  }
 }
 
 function renderHistoryView() {
@@ -2705,6 +2839,8 @@ function renderHistoryView() {
   );
 
   renderHistoryList(listContainer);
+  // Runs once the list is on the page, and again when the window width changes.
+  new ResizeObserver(() => syncHistoryToggles(listContainer)).observe(listContainer);
   return stack;
 }
 
@@ -3066,6 +3202,7 @@ function renderDiagnosticsView() {
         text: upd.automatic ? t("diag.restartAndInstall") : t("diag.openInstaller"),
         onClick: () => runSafe(async () => {
           clearError();
+          if (!(await confirmUnsavedChanges())) return; // The restart would lose them.
           const wasAuto = Boolean(state.updateState?.automatic);
           const next = await invoke("install_update");
           state.updateState = next;
@@ -3389,6 +3526,7 @@ function render() {
   }
   dom.viewRoot.replaceChildren(view);
   updateApiKeysTabBadge();
+  updateDirtyBar();
 }
 
 async function bootstrap() {
@@ -3406,18 +3544,10 @@ async function bootstrap() {
   dom.btnExpandSidebar?.addEventListener("click", toggleSidebar);
 
   document.getElementById("btn-dismiss-error")?.addEventListener("click", clearError);
-  document.getElementById("btn-save-changes")?.addEventListener("click", saveSettingsAction);
+  document.getElementById("btn-save-changes")?.addEventListener("click", () =>
+    EDITABLE_PAGES[state.route]?.save());
   document.getElementById("btn-discard-changes")?.addEventListener("click", () => {
-    state.settingsRev += 1;
-    state.draft = structuredClone(state.settings);
-    state.apiKeyDrafts = {};
-    state.apiKeyClears.clear();
-    state.hotkeyValidation = emptyHotkeyValidation();
-    // Results obtained with discarded addresses or keys say nothing about the saved ones.
-    resetServerModels(state.serverModels);
-    resetServerModels(state.refineModels);
-    state.dirtySettings = false;
-    updateDirtyBar();
+    EDITABLE_PAGES[state.route]?.discard();
     render();
     requestServerModels(TRANSCRIPTION_SERVER);
     requestServerModels(REFINE_SERVER);
@@ -3437,6 +3567,12 @@ async function bootstrap() {
       try { await invoke("save_theme_preference", next); } catch { /* ignore */ }
     });
   }
+
+  // A reloaded window starts without edits.
+  invoke("set_unsaved_changes", { unsaved: false }).catch(() => {});
+  await listen("pulsescribe://confirm-close", async () => {
+    if (await confirmUnsavedChanges()) await invoke("close_main_window");
+  });
 
   await listen("pulsescribe://navigate", (ev) => {
     if (typeof ev.payload === "string") navigate(ev.payload);
