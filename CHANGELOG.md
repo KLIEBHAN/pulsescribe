@@ -7,11 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.12.1] - 2026-12-22
+
 ### Fixed
 
 - **Hotkeys from AutoHotkey and similar tools on Windows** – Keys simulated by other programs trigger
   hotkeys again, as they did before the native app. PulseScribe only ignores the keystrokes it sends
-  itself (#303).
+  itself (#303, #306).
 
 ## [2.12.0] - 2026-12-22
 

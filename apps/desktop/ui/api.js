@@ -1,7 +1,7 @@
 // Thin Tauri v2 IPC client with a deterministic in-memory browser preview fallback
 // so the UI works identically inside Tauri WebView and in headless/browser verification.
 
-export const FALLBACK_APP_VERSION = "2.12.0";
+export const FALLBACK_APP_VERSION = "2.12.1";
 
 const hasTauri = () => Boolean(window.__TAURI__?.core?.invoke);
 
@@ -559,10 +559,10 @@ function createPreviewStore() {
         return {
           current_version: FALLBACK_APP_VERSION,
           status: "ready",
-          latest_version: "2.12.0",
-          release_url: "https://github.com/KLIEBHAN/pulsescribe/releases/tag/v2.12.0",
+          latest_version: "2.12.1",
+          release_url: "https://github.com/KLIEBHAN/pulsescribe/releases/tag/v2.12.1",
           release_notes: "Automatic updates preview.",
-          asset_name: "PulseScribe-2.12.0-macOS-arm64-Full.dmg",
+          asset_name: "PulseScribe-2.12.1-macOS-arm64-Full.dmg",
           percent: 100,
           automatic: true,
           can_install_in_app: true,
@@ -575,10 +575,10 @@ function createPreviewStore() {
         return {
           current_version: FALLBACK_APP_VERSION,
           status: "ready",
-          latest_version: "2.12.0",
-          release_url: "https://github.com/KLIEBHAN/pulsescribe/releases/tag/v2.12.0",
+          latest_version: "2.12.1",
+          release_url: "https://github.com/KLIEBHAN/pulsescribe/releases/tag/v2.12.1",
           release_notes: "Automatic updates preview.",
-          asset_name: "PulseScribe-2.12.0-macOS-arm64-Full.dmg",
+          asset_name: "PulseScribe-2.12.1-macOS-arm64-Full.dmg",
           percent: 100,
           automatic: true,
           can_install_in_app: true,
@@ -589,6 +589,19 @@ function createPreviewStore() {
         };
       case "get_changelog":
         return [
+          {
+            version: "2.12.1",
+            date: "2026-12-22",
+            summary: "Hotkeys from AutoHotkey and similar tools on Windows",
+            changes: [
+              {
+                title: "Simulated keys trigger hotkeys again",
+                body: "On Windows, keys sent by other programs such as AutoHotkey or Stream Deck count like physical keys. PulseScribe only ignores its own keystrokes.",
+              },
+            ],
+            note: null,
+            release_url: "https://github.com/KLIEBHAN/pulsescribe/releases/tag/v2.12.1",
+          },
           {
             version: "2.12.0",
             date: "2026-12-22",
