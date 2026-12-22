@@ -44,7 +44,7 @@ use pulsescribe_platform::{
 use pulsescribe_providers::openai_compatible::API_KEY_ENV_VAR as OPENAI_COMPATIBLE_API_KEY_ENV_VAR;
 use pulsescribe_providers::{
     list_server_models, DEFAULT_LIST_MODELS_TIMEOUT, REFINE_API_KEY_ENV_VAR,
-    REFINE_BASE_URL_ENV_VAR,
+    REFINE_BASE_URL_ENV_VAR, REFINE_REASONING_EFFORT_ENV_VAR,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -117,6 +117,7 @@ pub struct SettingsPayload {
     pub refine_provider: String,
     pub refine_model: String,
     pub refine_base_url: String,
+    pub refine_reasoning_effort: String,
     pub audio_refine: bool,
     pub context: String,
     pub voice_commands: bool,
@@ -154,6 +155,7 @@ pub struct SaveSettingsInput {
     pub refine_provider: Option<String>,
     pub refine_model: Option<String>,
     pub refine_base_url: Option<String>,
+    pub refine_reasoning_effort: Option<String>,
     pub audio_refine: Option<bool>,
     pub context: Option<String>,
     pub voice_commands: Option<bool>,
@@ -396,6 +398,11 @@ pub fn build_settings_payload(store: &PreferencesStore, cfg: &DaemonConfig) -> S
             .get(REFINE_BASE_URL_ENV_VAR)
             .unwrap_or_default()
             .to_owned(),
+        refine_reasoning_effort: cfg
+            .provider_env
+            .get(REFINE_REASONING_EFFORT_ENV_VAR)
+            .unwrap_or_default()
+            .to_owned(),
         audio_refine: cfg.audio_refine,
         context: cfg.context.clone().unwrap_or_default(),
         voice_commands,
@@ -490,6 +497,9 @@ pub fn build_env_updates(
     }
     if let Some(ref val) = patch.refine_base_url {
         push_opt(&mut updates, REFINE_BASE_URL_ENV_VAR, val);
+    }
+    if let Some(ref val) = patch.refine_reasoning_effort {
+        push_opt(&mut updates, REFINE_REASONING_EFFORT_ENV_VAR, val);
     }
     if let Some(val) = patch.audio_refine {
         push_bool(&mut updates, "PULSESCRIBE_AUDIO_REFINE", val);
@@ -2126,6 +2136,7 @@ mod tests {
             audio_auto_paste: Some(true),
             audio_refine: Some(true),
             refine_base_url: Some(" http://localhost:8317/v1 ".to_owned()),
+            refine_reasoning_effort: Some("low".to_owned()),
             secondary_toggle_hotkey: Some(" F18 ".to_owned()),
             secondary_hold_hotkey: Some("".to_owned()),
             ..SaveSettingsInput::default()
@@ -2140,6 +2151,10 @@ mod tests {
                 (
                     "PULSESCRIBE_REFINE_BASE_URL".to_owned(),
                     Some("http://localhost:8317/v1".to_owned())
+                ),
+                (
+                    "PULSESCRIBE_REFINE_REASONING_EFFORT".to_owned(),
+                    Some("low".to_owned())
                 ),
                 (
                     "PULSESCRIBE_AUDIO_REFINE".to_owned(),

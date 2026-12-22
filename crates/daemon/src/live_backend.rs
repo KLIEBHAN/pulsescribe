@@ -43,7 +43,7 @@ use pulsescribe_providers::{
     TranscriptionRequest, DEEPGRAM_API_BASE_URL, DEEPGRAM_WS_URL, DEFAULT_DEEPGRAM_MODEL,
     DEFAULT_GROQ_MODEL, DEFAULT_OPENAI_COMPATIBLE_MODEL, DEFAULT_OPENAI_MODEL,
     DEFAULT_REFINE_PROVIDER, DEFAULT_REFINE_TIMEOUT, GROQ_API_BASE_URL, OPENAI_API_BASE_URL,
-    REFINE_BASE_URL_ENV_VAR,
+    REFINE_BASE_URL_ENV_VAR, REFINE_REASONING_EFFORT_ENV_VAR,
 };
 use reqwest::Client;
 use serde::Serialize;
@@ -3965,6 +3965,10 @@ fn build_refine_provider(
         provider = provider.with_default_model(model)?;
     }
 
+    if kind == RefineProviderKind::OpenAiCompatible {
+        let effort = config.provider_env.get(REFINE_REASONING_EFFORT_ENV_VAR);
+        provider = provider.with_reasoning_effort(effort);
+    }
     if kind == RefineProviderKind::OpenRouter {
         if let Some(raw_order) = config.provider_env.get("OPENROUTER_PROVIDER_ORDER") {
             let allow_fallbacks = config

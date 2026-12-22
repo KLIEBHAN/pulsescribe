@@ -91,7 +91,9 @@ impl RefineFailure {
             Self::TimedOut => "The refinement server took too long. Try again later.",
             Self::KeyRejected => "Check the refinement server's API key in Settings.",
             Self::LimitReached => "The AI model's usage limit is reached. Try again later.",
-            Self::RecordingRejected => "Check the server URL and pick a model that accepts audio.",
+            Self::RecordingRejected => {
+                "Pick a model that accepts audio, or check server URL and reasoning effort."
+            }
             Self::NoAnswer => "The model declined or stopped early. Try recording again.",
             Self::NotConfigured => "Set refinement provider, server URL, and model in Settings.",
             Self::Unexpected => "Try again. Details are in the log.",

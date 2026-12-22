@@ -37,6 +37,7 @@ function createPreviewStore() {
     refine_provider: "openrouter",
     refine_model: "openai/gpt-4.1-nano",
     refine_base_url: "",
+    refine_reasoning_effort: "",
     audio_refine: false,
     context: "",
     voice_commands: true,
