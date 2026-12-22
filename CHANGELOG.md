@@ -7,24 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.11.0] - 2026-12-22
+
 ### Changed
 
 - **Settings → General in tabs** – The long page is split into Dictation, Refinement, Hotkeys, App, and
-  API Keys. The microphone and auto-paste options moved to Dictation, and fields share one width.
+  API Keys. The microphone and auto-paste options moved to Dictation, and fields share one width (#301).
 - **Only the API keys you need** – Keys in use and saved keys come first; other providers are one click
-  away. The API Keys tab shows "Missing" when your current settings need a key you have not saved.
-- **Invalid hotkeys are easier to find** – Saving opens the Hotkeys tab and focuses the affected field.
+  away. The API Keys tab shows "Missing" when your current settings need a key you have not saved (#301).
+- **Invalid hotkeys are easier to find** – Saving opens the Hotkeys tab and focuses the affected field (#301).
 - **Calmer pages** – Download buttons under Local Models and the "Refined" badge in the history are
-  neutral now, and the prompt editor uses the full height of the window.
+  neutral now, and the prompt editor uses the full height of the window (#300).
 - **Plainer descriptions** – Settings explain what an option does instead of naming the technology
-  behind it.
+  behind it (#300).
 
 ### Fixed
 
-- **Diagnostics** – The recording mode was cut off and used an outdated name.
+- **Diagnostics** – The recording mode was cut off and used an outdated name (#300).
 - **History** – The list is as wide as the search bar again, and AI recordings show "Audio" instead of
-  an internal name.
-- **Overlay on macOS** – Badge texts and times are vertically centered.
+  an internal name (#300).
+- **Overlay on macOS** – Badge texts and times are vertically centered (#300).
 
 ## [2.10.0] - 2026-12-22
 

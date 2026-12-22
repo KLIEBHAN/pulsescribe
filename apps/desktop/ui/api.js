@@ -1,7 +1,7 @@
 // Thin Tauri v2 IPC client with a deterministic in-memory browser preview fallback
 // so the UI works identically inside Tauri WebView and in headless/browser verification.
 
-export const FALLBACK_APP_VERSION = "2.10.0";
+export const FALLBACK_APP_VERSION = "2.11.0";
 
 const hasTauri = () => Boolean(window.__TAURI__?.core?.invoke);
 
@@ -553,10 +553,10 @@ function createPreviewStore() {
         return {
           current_version: FALLBACK_APP_VERSION,
           status: "ready",
-          latest_version: "2.10.0",
-          release_url: "https://github.com/KLIEBHAN/pulsescribe/releases/tag/v2.10.0",
+          latest_version: "2.11.0",
+          release_url: "https://github.com/KLIEBHAN/pulsescribe/releases/tag/v2.11.0",
           release_notes: "Automatic updates preview.",
-          asset_name: "PulseScribe-2.10.0-macOS-arm64-Full.dmg",
+          asset_name: "PulseScribe-2.11.0-macOS-arm64-Full.dmg",
           percent: 100,
           automatic: true,
           can_install_in_app: true,
@@ -569,10 +569,10 @@ function createPreviewStore() {
         return {
           current_version: FALLBACK_APP_VERSION,
           status: "ready",
-          latest_version: "2.10.0",
-          release_url: "https://github.com/KLIEBHAN/pulsescribe/releases/tag/v2.10.0",
+          latest_version: "2.11.0",
+          release_url: "https://github.com/KLIEBHAN/pulsescribe/releases/tag/v2.11.0",
           release_notes: "Automatic updates preview.",
-          asset_name: "PulseScribe-2.10.0-macOS-arm64-Full.dmg",
+          asset_name: "PulseScribe-2.11.0-macOS-arm64-Full.dmg",
           percent: 100,
           automatic: true,
           can_install_in_app: true,
@@ -583,6 +583,27 @@ function createPreviewStore() {
         };
       case "get_changelog":
         return [
+          {
+            version: "2.11.0",
+            date: "2026-12-22",
+            summary: "Clearer settings",
+            changes: [
+              {
+                title: "General settings in tabs",
+                body: "The long page is split into Dictation, Refinement, Hotkeys, App, and API Keys. Unsaved input stays when you switch tabs.",
+              },
+              {
+                title: "Only the API keys you need",
+                body: "Keys in use and saved keys come first. The tab shows when your current settings need a key you have not saved.",
+              },
+              {
+                title: "Calmer design",
+                body: "Neutral download buttons, a taller prompt editor, plainer descriptions, and centered texts in the macOS overlay.",
+              },
+            ],
+            note: null,
+            release_url: "https://github.com/KLIEBHAN/pulsescribe/releases/tag/v2.11.0",
+          },
           {
             version: "2.10.0",
             date: "2026-12-22",
