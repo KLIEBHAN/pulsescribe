@@ -2792,8 +2792,10 @@ function syncHistoryToggles(container) {
     const matchAt = Number(node.dataset.matchAt ?? -1);
     if (!cut || matchAt < 0) return { node, cut, matchHidden: false };
     const range = document.createRange();
-    range.setStart(node.firstChild, matchAt);
-    range.setEnd(node.firstChild, matchAt + 1);
+    // Lowercasing can lengthen text ("İ"), so the offset may lie past the end.
+    const offset = Math.min(matchAt, node.firstChild.length - 1);
+    range.setStart(node.firstChild, offset);
+    range.setEnd(node.firstChild, offset + 1);
     const matchTop = range.getBoundingClientRect().top;
     return { node, cut, matchHidden: matchTop >= node.getBoundingClientRect().bottom - 1 };
   });
