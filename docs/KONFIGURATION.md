@@ -105,6 +105,7 @@ Entfernt Füllwörter, korrigiert Grammatik und Zeichensetzung und formatiert Ab
 | `PULSESCRIBE_REFINE_MODEL`    | Provider-spezifisch                      | Provider-Default | Standardmodell des Refine-Providers überschreiben                                 |
 | `PULSESCRIBE_REFINE_BASE_URL` | URL inklusive `/v1` | ungesetzt | Server für `openai_compatible`: beliebige OpenAI-kompatible Chat-API, z. B. `http://localhost:8317/v1`. Dieser Provider benötigt `PULSESCRIBE_REFINE_MODEL` |
 | `PULSESCRIBE_REFINE_API_KEY` | – | ungesetzt | Optionaler Key für diesen Server. Getrennt von `OPENAI_COMPATIBLE_API_KEY`, der zum Transkriptions-Server gehört |
+| `PULSESCRIBE_REFINE_REASONING_EFFORT` | z. B. `low`, `medium`, `high`, `xhigh`, `max` | ungesetzt (Standard des Modells) | Reasoning Effort für `openai_compatible`, wird als `reasoning_effort` gesendet. Höhere Stufen dauern länger. Kennt das Modell die Stufe nicht, schlägt die Anfrage fehl |
 | `PULSESCRIBE_AUDIO_REFINE` | `true`, `false` | `false` | Im Modus `audio_clipboard`: Aufnahme direkt an das Refine-Modell senden, siehe [unten](#aufnahmen-ohne-transkription-nachbearbeiten) |
 | `PULSESCRIBE_VOICE_COMMANDS`  | `true`, `false`                          | `true`           | Desktop/Daemon: Anweisungen für gesprochene Satzzeichen- und Absatzbefehle voranstellen |
 

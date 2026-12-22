@@ -40,6 +40,8 @@ pub const REFINE_MODEL_ENV_VAR: &str = "PULSESCRIBE_REFINE_MODEL";
 /// separate from `OPENAI_COMPATIBLE_*`, so the transcription key never reaches another host.
 pub const REFINE_BASE_URL_ENV_VAR: &str = "PULSESCRIBE_REFINE_BASE_URL";
 pub const REFINE_API_KEY_ENV_VAR: &str = "PULSESCRIBE_REFINE_API_KEY";
+/// Optional `reasoning_effort` for that server, e.g. `low` or `high`. Unset leaves it to the model.
+pub const REFINE_REASONING_EFFORT_ENV_VAR: &str = "PULSESCRIBE_REFINE_REASONING_EFFORT";
 pub const OPENROUTER_API_KEY_ENV_VAR: &str = "OPENROUTER_API_KEY";
 pub const GEMINI_API_KEY_ENV_VAR: &str = "GEMINI_API_KEY";
 pub const OPENROUTER_PROVIDER_ORDER_ENV_VAR: &str = "OPENROUTER_PROVIDER_ORDER";
@@ -235,6 +237,7 @@ pub struct LlmRefineProvider {
     default_model: String,
     timeout: Duration,
     openrouter_routing: Option<OpenRouterRouting>,
+    reasoning_effort: Option<String>,
 }
 
 impl fmt::Debug for LlmRefineProvider {
@@ -246,6 +249,7 @@ impl fmt::Debug for LlmRefineProvider {
             .field("default_model", &self.default_model)
             .field("timeout", &self.timeout)
             .field("openrouter_routing", &self.openrouter_routing)
+            .field("reasoning_effort", &self.reasoning_effort)
             .finish_non_exhaustive()
     }
 }
@@ -297,6 +301,7 @@ impl LlmRefineProvider {
             default_model: kind.default_model().to_string(),
             timeout: DEFAULT_REFINE_TIMEOUT,
             openrouter_routing: None,
+            reasoning_effort: None,
         })
     }
 
@@ -338,6 +343,10 @@ impl LlmRefineProvider {
         if kind == RefineProviderKind::OpenRouter {
             provider.openrouter_routing = OpenRouterRouting::from_env();
         }
+        if kind == RefineProviderKind::OpenAiCompatible {
+            let effort = read_env_non_empty(REFINE_REASONING_EFFORT_ENV_VAR);
+            provider = provider.with_reasoning_effort(effort.as_deref());
+        }
         Ok(provider)
     }
 
@@ -362,6 +371,17 @@ impl LlmRefineProvider {
 
     pub fn with_timeout(mut self, timeout: Duration) -> Self {
         self.timeout = timeout;
+        self
+    }
+
+    /// Send `effort` as `reasoning_effort` with chat completions. Blank values are ignored.
+    ///
+    /// The value is not checked, because the supported levels differ per server and model.
+    pub fn with_reasoning_effort(mut self, effort: Option<&str>) -> Self {
+        self.reasoning_effort = effort
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned);
         self
     }
 
@@ -471,6 +491,7 @@ impl LlmRefineProvider {
         tracing::info!(
             provider = self.kind.as_str(),
             model,
+            reasoning_effort = self.reasoning_effort.as_deref().unwrap_or("default"),
             input_bytes = ogg_opus.len(),
             "starting LLM audio refinement"
         );
@@ -516,6 +537,9 @@ impl LlmRefineProvider {
                 "order": routing.order,
                 "allow_fallbacks": routing.allow_fallbacks,
             });
+        }
+        if let Some(effort) = &self.reasoning_effort {
+            payload["reasoning_effort"] = json!(effort);
         }
 
         let response = self

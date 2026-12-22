@@ -627,7 +627,7 @@ function syncRefineVisibility() {
   if (!d || !details) return;
   details.hidden = !draftUsesRefine(d);
   const ownServer = d.refine_provider === "openai_compatible";
-  for (const id of ["row-refine-base-url", "row-refine-api-key"]) {
+  for (const id of ["row-refine-base-url", "row-refine-api-key", "row-refine-effort"]) {
     document.getElementById(id).hidden = !ownServer;
   }
   document.getElementById("audio-refine-provider-hint").hidden = !d.audio_refine || ownServer;
@@ -758,6 +758,7 @@ async function saveSettingsAction() {
     refine_provider: submittedDraft.refine_provider,
     refine_model: submittedDraft.refine_model,
     refine_base_url: submittedDraft.refine_base_url ?? "",
+    refine_reasoning_effort: submittedDraft.refine_reasoning_effort ?? "",
     audio_refine: Boolean(submittedDraft.audio_refine),
     context: submittedDraft.context,
     voice_commands: submittedDraft.voice_commands,
@@ -883,6 +884,7 @@ function applyUiLanguageChange(nextPref) {
   return enqueueUiLanguageSave({ pref, resolved, silent: false });
 }
 
+const REASONING_EFFORTS = ["low", "medium", "high", "xhigh", "max"];
 const CUSTOM_SERVER_MODEL_SENTINEL = "__pulsescribe_custom_model__";
 
 // OpenAI-compatible servers whose models can be listed. Both rows share the code below.
@@ -1587,6 +1589,36 @@ function renderGeneralView() {
   });
   const refineModelRow = el("div", { className: "panel-row", id: "row-refine-model" });
   renderRefineModelRowContent(refineModelRow);
+  const effort = d.refine_reasoning_effort || "";
+  const refineEffortRow = el("div", {
+    className: "panel-row",
+    id: "row-refine-effort",
+    hidden: d.refine_provider !== "openai_compatible",
+  }, [
+    el("div", { className: "row-copy" }, [
+      el("div", { className: "row-title", text: t("general.refineEffortTitle") }),
+      el("div", { className: "row-sub", text: t("general.refineEffortDesc") }),
+    ]),
+    el("div", { className: "row-ctrl" }, [
+      el("select", {
+        className: "select",
+        id: "setting-refine-effort",
+        "aria-label": t("general.refineEffortTitle"),
+        onChange: (e) => setDraftField("refine_reasoning_effort", e.target.value),
+      }, [
+        el("option", { value: "", text: t("general.refineEffortDefault"), selected: !effort }),
+        ...REASONING_EFFORTS.map((id) => el("option", {
+          value: id,
+          text: t(`general.refineEffort.${id}`),
+          selected: effort === id,
+        })),
+        // Servers may know other levels, which can be set in `.env`.
+        effort && !REASONING_EFFORTS.includes(effort)
+          ? el("option", { value: effort, text: effort, selected: true })
+          : null,
+      ]),
+    ]),
+  ]);
   const refineDetails = el("div", { id: "refine-details", hidden: !draftUsesRefine(d) }, [
     el("div", { className: "panel-row" }, [
       el("div", { className: "row-copy" }, [
@@ -1639,6 +1671,7 @@ function renderGeneralView() {
     ]),
     refineKeyRow,
     refineModelRow,
+    refineEffortRow,
     el("div", { className: "panel-row" }, [
       el("div", { className: "row-copy" }, [
         el("div", { className: "row-title", text: t("general.voiceCommandsTitle") }),

@@ -105,6 +105,7 @@ Removes filler words, fixes grammar and punctuation, and formats paragraphs (30 
 | `PULSESCRIBE_REFINE_MODEL`    | Provider-specific                        | Provider default  | Override provider's default refine model                                      |
 | `PULSESCRIBE_REFINE_BASE_URL` | URL including `/v1` | unset | Server for `openai_compatible`: any OpenAI-compatible chat API, e.g. `http://localhost:8317/v1`. This provider requires `PULSESCRIBE_REFINE_MODEL` |
 | `PULSESCRIBE_REFINE_API_KEY` | – | unset | Optional key for that server. Kept separate from `OPENAI_COMPATIBLE_API_KEY`, which belongs to the transcription server |
+| `PULSESCRIBE_REFINE_REASONING_EFFORT` | e.g. `low`, `medium`, `high`, `xhigh`, `max` | unset (model default) | Reasoning effort for `openai_compatible`, sent as `reasoning_effort`. Higher levels take longer. A level the model does not support makes the request fail |
 | `PULSESCRIBE_AUDIO_REFINE` | `true`, `false` | `false` | In `audio_clipboard` mode: send the recording straight to the refine model, see [below](#refining-recordings-without-transcription) |
 | `PULSESCRIBE_VOICE_COMMANDS`  | `true`, `false`                          | `true`            | Desktop/daemon: prepend spoken punctuation and paragraph command instructions |
 

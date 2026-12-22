@@ -336,7 +336,8 @@ async fn openai_compatible_refines_audio_and_text_on_own_server() {
     )
     .unwrap()
     .with_default_model("audio-model")
-    .unwrap();
+    .unwrap()
+    .with_reasoning_effort(Some(" low "));
 
     let text = provider.refine_audio(b"OggS", "Bitte glätten").await;
     assert_eq!(text.unwrap(), "Hallo Welt.");
@@ -349,6 +350,7 @@ async fn openai_compatible_refines_audio_and_text_on_own_server() {
     );
     let body: Value = serde_json::from_str(&captured.body).unwrap();
     assert_eq!(body["model"], "audio-model");
+    assert_eq!(body["reasoning_effort"], "low");
     let content = &body["messages"][0]["content"];
     assert!(content[0]["text"]
         .as_str()

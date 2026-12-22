@@ -3490,7 +3490,8 @@ async fn run_audio_refine(
         refine_model: Some("audio-model".to_owned()),
         ..DaemonConfig::default()
     }
-    .with_provider_env("PULSESCRIBE_REFINE_BASE_URL", refine_url);
+    .with_provider_env("PULSESCRIBE_REFINE_BASE_URL", refine_url)
+    .with_provider_env("PULSESCRIBE_REFINE_REASONING_EFFORT", "low");
     let runtime = DaemonRuntime::spawn(
         Arc::new(PreferencesStore::new(dir.path())),
         config,
@@ -3585,6 +3586,7 @@ async fn audio_refine_sends_recording_with_app_prompt_and_pastes_text() {
         request.contains("E-Mail"),
         "frontmost Mail selects the email prompt"
     );
+    assert!(request.contains(r#""reasoning_effort":"low""#));
     // "OggS" + version byte, base64-encoded.
     assert!(request.contains(r#""format":"ogg""#) && request.contains("T2dnUw"));
 }
