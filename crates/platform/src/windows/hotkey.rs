@@ -7,6 +7,7 @@
 //! - Verifies carried-over tracked keys against live `GetAsyncKeyState` before starting a new
 //!   shortcut cycle, and schedules a Win32 timer only while a hold is active so a release lost on
 //!   a UAC secure desktop still emits `HoldUp` once the user returns to the interactive desktop.
+//! - Ignores only the keystrokes PulseScribe sends itself, so remapping tools can trigger hotkeys.
 
 use std::cell::RefCell;
 use std::collections::HashSet;
@@ -37,6 +38,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_TIMER,
 };
 
+use super::OWN_INPUT_TAG;
 use crate::{
     HotkeyBackend, HotkeyBinding, HotkeyCallback, HotkeyEvent, HotkeyRegistration, HotkeySource,
     PlatformError,
@@ -490,6 +492,13 @@ thread_local! {
     static HOOK_STATE: RefCell<Option<HookThreadState>> = const { RefCell::new(None) };
 }
 
+/// Keystrokes PulseScribe sent itself. Keys simulated by other programs (AutoHotkey, Stream Deck,
+/// remote control) are injected too, but count like physical ones.
+fn is_own_input(kb: &KBDLLHOOKSTRUCT) -> bool {
+    let _ = OWN_INPUT_TAG; // Old behavior, to reproduce #303 in CI.
+    kb.flags.contains(LLKHF_INJECTED)
+}
+
 #[allow(unsafe_code)]
 unsafe extern "system" fn low_level_keyboard_proc(
     code: i32,
@@ -500,7 +509,7 @@ unsafe extern "system" fn low_level_keyboard_proc(
         // SAFETY: For `WH_KEYBOARD_LL` with `code == HC_ACTION`, `lparam` points to a valid
         // `KBDLLHOOKSTRUCT` for the duration of this hook callback.
         let kb = unsafe { &*(lparam.0 as *const KBDLLHOOKSTRUCT) };
-        if !kb.flags.contains(LLKHF_INJECTED) {
+        if !is_own_input(kb) {
             let msg = wparam.0 as u32;
             let vk = kb.vkCode as u16;
             let _ = catch_unwind(AssertUnwindSafe(|| {
@@ -919,6 +928,65 @@ mod tests {
                 source: HotkeySource::WindowsHook
             }]
         );
+    }
+
+    /// Runs real `SendInput` events through the installed hook.
+    #[test]
+    fn simulated_keys_trigger_hotkeys_unless_pulsescribe_sent_them() {
+        use super::super::clipboard::keyboard_input;
+        use std::time::Duration;
+        use windows::Win32::UI::Input::KeyboardAndMouse::{
+            SendInput, INPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP, VK_F23,
+        };
+
+        let press_and_release = |extra_info: Option<usize>| {
+            // One call, so no key stays down if an assertion fails.
+            let keys = [VK_LCONTROL, VK_LSHIFT, VK_F23];
+            let downs = keys.iter().map(|&vk| (vk, KEYBD_EVENT_FLAGS(0)));
+            let ups = keys.iter().rev().map(|&vk| (vk, KEYEVENTF_KEYUP));
+            let inputs: Vec<INPUT> = downs
+                .chain(ups)
+                .map(|(vk, flags)| {
+                    let mut input = keyboard_input(vk, flags);
+                    if let Some(extra_info) = extra_info {
+                        input.Anonymous.ki.dwExtraInfo = extra_info;
+                    }
+                    input
+                })
+                .collect();
+            #[allow(unsafe_code)]
+            // SAFETY: `inputs` is a valid slice of `INPUT` structs sized by `size_of::<INPUT>()`.
+            let sent = unsafe { SendInput(&inputs, std::mem::size_of::<INPUT>() as i32) };
+            assert_eq!(
+                sent as usize,
+                inputs.len(),
+                "SendInput must reach the desktop"
+            );
+        };
+
+        let (tx, rx) = mpsc::channel();
+        let binding = HotkeyBinding::new(None, Some("ctrl+shift+f23".into()));
+        let mut registration = WindowsHotkeyBackend
+            .register(
+                &binding,
+                Arc::new(move |event| {
+                    let _ = tx.send(event);
+                }),
+            )
+            .expect("hook must install");
+
+        // Own keystrokes first: if they counted, a second hold would follow below.
+        press_and_release(None);
+        press_and_release(Some(0));
+        let source = HotkeySource::WindowsHook;
+        for expected in [
+            HotkeyEvent::HoldDown { source },
+            HotkeyEvent::HoldUp { source },
+        ] {
+            assert_eq!(rx.recv_timeout(Duration::from_secs(5)), Ok(expected));
+        }
+        assert!(rx.recv_timeout(Duration::from_millis(300)).is_err());
+        registration.unregister().unwrap();
     }
 
     #[test]
