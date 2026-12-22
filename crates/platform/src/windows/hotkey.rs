@@ -974,8 +974,13 @@ mod tests {
             )
             .expect("hook must install");
 
-        // Own keystrokes first: if they counted, a second hold would follow below.
+        let silence = Duration::from_millis(300);
         press_and_release(None);
+        assert!(
+            rx.recv_timeout(silence).is_err(),
+            "own keystrokes must not trigger"
+        );
+
         press_and_release(Some(0));
         let source = HotkeySource::WindowsHook;
         for expected in [
@@ -984,7 +989,7 @@ mod tests {
         ] {
             assert_eq!(rx.recv_timeout(Duration::from_secs(5)), Ok(expected));
         }
-        assert!(rx.recv_timeout(Duration::from_millis(300)).is_err());
+        assert!(rx.recv_timeout(silence).is_err());
         registration.unregister().unwrap();
     }
 
