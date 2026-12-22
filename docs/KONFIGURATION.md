@@ -198,6 +198,7 @@ Wird nur ausgewertet, wenn weder `PULSESCRIBE_TOGGLE_HOTKEY` noch `PULSESCRIBE_H
 - **Defaults** (wenn kein Hotkey gesetzt ist):
   - **macOS:** Toggle: *(keiner)* · Hold: `fn` (Globe-Taste)
   - **Windows / Linux:** Toggle: `ctrl+alt+r` · Hold: `ctrl+win`
+- **Tasten-Programme (Windows):** Tasten, die andere Programme wie AutoHotkey oder Stream Deck simulieren, lösen Hotkeys wie echte Tasten aus.
 
 ---
 

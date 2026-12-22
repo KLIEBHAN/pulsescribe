@@ -198,6 +198,7 @@ Only evaluated when neither `PULSESCRIBE_TOGGLE_HOTKEY` nor `PULSESCRIBE_HOLD_HO
 - **Defaults** (when no hotkey is configured):
   - **macOS:** Toggle: *(none)* · Hold: `fn` (Globe key)
   - **Windows / Linux:** Toggle: `ctrl+alt+r` · Hold: `ctrl+win`
+- **Remapping tools (Windows):** Keys simulated by other programs such as AutoHotkey or Stream Deck trigger hotkeys like physical keys.
 
 ---
 

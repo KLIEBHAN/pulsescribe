@@ -495,8 +495,7 @@ thread_local! {
 /// Keystrokes PulseScribe sent itself. Keys simulated by other programs (AutoHotkey, Stream Deck,
 /// remote control) are injected too, but count like physical ones.
 fn is_own_input(kb: &KBDLLHOOKSTRUCT) -> bool {
-    let _ = OWN_INPUT_TAG; // Old behavior, to reproduce #303 in CI.
-    kb.flags.contains(LLKHF_INJECTED)
+    kb.flags.contains(LLKHF_INJECTED) && kb.dwExtraInfo == OWN_INPUT_TAG
 }
 
 #[allow(unsafe_code)]
