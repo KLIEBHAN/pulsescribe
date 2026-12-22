@@ -257,7 +257,7 @@ pub(crate) const fn refine_failure_text(failure: RefineFailure) -> (&'static str
         ),
         RefineFailure::RecordingRejected => (
             "Modell lehnt Aufnahme ab",
-            "Das Modell muss Audio und den Reasoning Effort unterstützen. Server-URL prüfen.",
+            "Modell wählen, das Audio annimmt, oder Server-URL und Reasoning Effort prüfen.",
         ),
         RefineFailure::NoAnswer => (
             "keine brauchbare Antwort",

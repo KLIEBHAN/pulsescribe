@@ -92,7 +92,7 @@ impl RefineFailure {
             Self::KeyRejected => "Check the refinement server's API key in Settings.",
             Self::LimitReached => "The AI model's usage limit is reached. Try again later.",
             Self::RecordingRejected => {
-                "The model must support audio and the reasoning effort. Check the server URL."
+                "Pick a model that accepts audio, or check server URL and reasoning effort."
             }
             Self::NoAnswer => "The model declined or stopped early. Try recording again.",
             Self::NotConfigured => "Set refinement provider, server URL, and model in Settings.",

@@ -1015,7 +1015,7 @@ const DE_REFINE_FAILURES = new Map([
   }],
   ["model rejected the recording", {
     reason: "Modell lehnt Aufnahme ab",
-    hint: "Das Modell muss Audio und den Reasoning Effort unterstützen. Server-URL prüfen.",
+    hint: "Modell wählen, das Audio annimmt, oder Server-URL und Reasoning Effort prüfen.",
   }],
   ["no usable answer", {
     reason: "keine brauchbare Antwort",
