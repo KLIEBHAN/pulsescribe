@@ -7,22 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.12.0] - 2026-12-22
+
 ### Added
 
 - **Reminder about unsaved changes** – Prompts and Vocabulary use the same save bar as the settings, and
   the sidebar marks pages with unsaved changes. Closing the window or installing an update asks
-  whether to save them. Quitting from the menu bar does not ask.
+  whether to save them. Quitting from the menu bar does not ask (#304).
 
 ### Changed
 
 - **Shorter history entries** – Long dictations show three lines with "Show more". Copy and delete sit
-  at the top of each entry.
+  at the top of each entry (#304).
 
 ### Fixed
 
 - **Hotkey errors in German** – Messages about invalid hotkeys are translated and appear once, next to
-  the field.
-- **Prompt status while typing** – The "Default" and "Custom" labels update immediately.
+  the field (#304).
+- **Prompt status while typing** – The "Default" and "Custom" labels update immediately (#304).
 
 ## [2.11.0] - 2026-12-22
 
