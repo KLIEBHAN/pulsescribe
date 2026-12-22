@@ -1,7 +1,7 @@
 // Thin Tauri v2 IPC client with a deterministic in-memory browser preview fallback
 // so the UI works identically inside Tauri WebView and in headless/browser verification.
 
-export const FALLBACK_APP_VERSION = "2.11.0";
+export const FALLBACK_APP_VERSION = "2.12.0";
 
 const hasTauri = () => Boolean(window.__TAURI__?.core?.invoke);
 
@@ -559,10 +559,10 @@ function createPreviewStore() {
         return {
           current_version: FALLBACK_APP_VERSION,
           status: "ready",
-          latest_version: "2.11.0",
-          release_url: "https://github.com/KLIEBHAN/pulsescribe/releases/tag/v2.11.0",
+          latest_version: "2.12.0",
+          release_url: "https://github.com/KLIEBHAN/pulsescribe/releases/tag/v2.12.0",
           release_notes: "Automatic updates preview.",
-          asset_name: "PulseScribe-2.11.0-macOS-arm64-Full.dmg",
+          asset_name: "PulseScribe-2.12.0-macOS-arm64-Full.dmg",
           percent: 100,
           automatic: true,
           can_install_in_app: true,
@@ -575,10 +575,10 @@ function createPreviewStore() {
         return {
           current_version: FALLBACK_APP_VERSION,
           status: "ready",
-          latest_version: "2.11.0",
-          release_url: "https://github.com/KLIEBHAN/pulsescribe/releases/tag/v2.11.0",
+          latest_version: "2.12.0",
+          release_url: "https://github.com/KLIEBHAN/pulsescribe/releases/tag/v2.12.0",
           release_notes: "Automatic updates preview.",
-          asset_name: "PulseScribe-2.11.0-macOS-arm64-Full.dmg",
+          asset_name: "PulseScribe-2.12.0-macOS-arm64-Full.dmg",
           percent: 100,
           automatic: true,
           can_install_in_app: true,
@@ -589,6 +589,27 @@ function createPreviewStore() {
         };
       case "get_changelog":
         return [
+          {
+            version: "2.12.0",
+            date: "2026-12-22",
+            summary: "Reminder about unsaved changes and a tidier history",
+            changes: [
+              {
+                title: "Reminder about unsaved changes",
+                body: "Prompts and Vocabulary use the same save bar as the settings. Closing the window asks whether to save.",
+              },
+              {
+                title: "Shorter history entries",
+                body: "Long dictations show three lines with Show more. Copy and delete sit at the top.",
+              },
+              {
+                title: "Clearer hotkey messages",
+                body: "Messages about invalid hotkeys are translated to German and appear next to the field.",
+              },
+            ],
+            note: null,
+            release_url: "https://github.com/KLIEBHAN/pulsescribe/releases/tag/v2.12.0",
+          },
           {
             version: "2.11.0",
             date: "2026-12-22",
