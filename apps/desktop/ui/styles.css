@@ -330,6 +330,23 @@ html, body {
 }
 .row-ctrl > .btn { flex: 0 0 auto; }
 .row-note { margin-top: 6px; }
+.row-note:empty { display: none; }
+
+/* Settings: fields share one width, so their edges line up. */
+.settings { gap: 16px; }
+.settings .row-ctrl:has(> .select, > .input) { flex: 0 0 20rem; max-width: none; }
+.settings .row-ctrl-wide:has(> .select, > .input) { flex-basis: 25rem; }
+.settings .row-ctrl > .select,
+.settings .row-ctrl > .input { flex: 1 1 0; }
+.settings .panel-row > .btn-ghost { margin-left: -10px; } /* text aligns with the rows above */
+@media (max-width: 860px) {
+  .settings .row-ctrl:has(> .select, > .input) { flex-basis: 17rem; }
+  .settings .panel-row:has(> .row-ctrl-wide) { flex-direction: column; align-items: stretch; gap: 8px; }
+  .settings .panel-row:has(> .row-ctrl-wide) > * { flex: 0 0 auto; }
+}
+@media (max-width: 639px) {
+  .settings .row-ctrl:has(> .select, > .input) { flex: 0 0 auto; }
+}
 
 /* === Controls === */
 .btn, .icon-btn, .input, .select {
@@ -421,8 +438,11 @@ html, body {
   line-height: 1.5;
   resize: vertical;
 }
-/* Fills the page: the rest is topbar, tabs, panel head and paddings. */
-#prompt-editor { min-height: max(180px, calc(100dvh - 268px)); }
+/* The prompt editor takes the height that tabs and panel head leave. */
+.fill-page { min-height: 100%; }
+.fill-page > .section, .fill-page .panel, .fill-page .panel-row { flex: 1 1 auto; }
+.fill-page .panel { display: flex; flex-direction: column; }
+.fill-page .textarea { flex: 1 1 180px; }
 
 .field-grid {
   display: grid;

@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Settings → General in tabs** – The long page is split into Dictation, Refinement, Hotkeys, App, and
+  API Keys. The microphone and auto-paste options moved to Dictation, and fields share one width.
+- **Only the API keys you need** – Keys in use and saved keys come first; other providers are one click
+  away. The API Keys tab shows "Missing" when your current settings need a key you have not saved.
+- **Invalid hotkeys are easier to find** – Saving opens the Hotkeys tab and focuses the affected field.
 - **Calmer pages** – Download buttons under Local Models and the "Refined" badge in the history are
   neutral now, and the prompt editor uses the full height of the window.
 - **Plainer descriptions** – Settings explain what an option does instead of naming the technology
