@@ -27,6 +27,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WINDOW_EX_STYLE, WINDOW_STYLE,
 };
 
+use super::OWN_INPUT_TAG;
 use crate::clipboard::{decode_windows_cf_hdrop_first_path, encode_windows_cf_hdrop};
 use crate::{ClipboardBackend, ClipboardChangeToken, PasteKeySender, PlatformError};
 
@@ -374,7 +375,8 @@ fn resolve_paste_vk() -> VIRTUAL_KEY {
     }
 }
 
-fn keyboard_input(vk: VIRTUAL_KEY, flags: KEYBD_EVENT_FLAGS) -> INPUT {
+/// Keyboard event for `SendInput`, marked as PulseScribe's own.
+pub(super) fn keyboard_input(vk: VIRTUAL_KEY, flags: KEYBD_EVENT_FLAGS) -> INPUT {
     INPUT {
         r#type: INPUT_KEYBOARD,
         Anonymous: INPUT_0 {
@@ -383,7 +385,7 @@ fn keyboard_input(vk: VIRTUAL_KEY, flags: KEYBD_EVENT_FLAGS) -> INPUT {
                 wScan: 0,
                 dwFlags: flags,
                 time: 0,
-                dwExtraInfo: 0,
+                dwExtraInfo: OWN_INPUT_TAG,
             },
         },
     }
