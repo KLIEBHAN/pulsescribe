@@ -74,6 +74,8 @@ const state = {
   hotkeyValidation: { toggle: null, hold: null, secondary_toggle: null, secondary_hold: null },
   serverModels: emptyServerModels(),
   refineModels: emptyServerModels(),
+  generalTab: "dictation",
+  showAllApiKeys: false,
   devices: [],
   autostart: null,
   autostartPending: null,
@@ -633,6 +635,9 @@ function syncRefineVisibility() {
   document.getElementById("audio-refine-provider-hint").hidden = !d.audio_refine || ownServer;
   updateServerModelRow(REFINE_SERVER);
   requestServerModels(REFINE_SERVER);
+  const keyList = document.getElementById("api-key-list");
+  if (keyList) renderApiKeyList(keyList);
+  updateApiKeysTabBadge();
 }
 
 function draftUsesRefine(draft) {
@@ -740,11 +745,11 @@ async function saveSettingsAction() {
   if (!validation) return;
   state.hotkeyValidation = validation;
   for (const slot of HOTKEY_SLOTS) updateHotkeyNoteNode(slot);
-  const invalidHotkey = HOTKEY_SLOTS
-    .map((slot) => validation[slot])
-    .find((res) => res?.level === "error") || null;
-  if (invalidHotkey) {
-    showError(invalidHotkey.message || t("settings.fixHotkey"));
+  const invalidSlot = HOTKEY_SLOTS.find((slot) => validation[slot]?.level === "error");
+  if (invalidSlot) {
+    selectGeneralTab("hotkeys");
+    document.getElementById(`input-${invalidSlot.replace("_", "-")}-hotkey`)?.focus();
+    showError(validation[invalidSlot].message || t("settings.fixHotkey"));
     return;
   }
 
@@ -1038,7 +1043,7 @@ function renderServerModelRowContent(rowNode, server) {
         text: statusText,
       }),
     ]),
-    el("div", { className: "row-ctrl" }, ctrlChildren),
+    el("div", { className: "row-ctrl row-ctrl-wide" }, ctrlChildren),
   );
 }
 
@@ -1169,21 +1174,109 @@ function requestServerModels(server, { force = false, explicit = false, debounce
     });
 }
 
+const GENERAL_TABS = ["dictation", "refine", "hotkeys", "app", "keys"];
+
+// Toggles the panels in place, so unsaved input and focus in other tabs survive.
+function selectGeneralTab(id) {
+  state.generalTab = id;
+  for (const tab of GENERAL_TABS) {
+    const btn = document.getElementById(`general-tab-${tab}`);
+    const panel = document.getElementById(`general-panel-${tab}`);
+    if (!btn || !panel) return;
+    const selected = tab === id;
+    btn.classList.toggle("active", selected);
+    btn.setAttribute("aria-selected", selected ? "true" : "false");
+    btn.tabIndex = selected ? 0 : -1;
+    if (selected) btn.focus();
+    panel.hidden = !selected;
+  }
+  dom.viewRoot.scrollTop = 0;
+}
+
+const PROVIDER_API_KEYS = {
+  deepgram: "DEEPGRAM_API_KEY",
+  openai: "OPENAI_API_KEY",
+  groq: "GROQ_API_KEY",
+  openrouter: "OPENROUTER_API_KEY",
+  gemini: "GEMINI_API_KEY",
+};
+
+// Keys the current draft cannot work without. Own servers may run without one.
+function requiredApiKeys(draft) {
+  const keys = new Set();
+  if (draftUsesTranscriptionProvider(draft)) keys.add(PROVIDER_API_KEYS[draft.mode]);
+  if (draftUsesRefine(draft)) keys.add(PROVIDER_API_KEYS[draft.refine_provider || "groq"]);
+  keys.delete(undefined);
+  return keys;
+}
+
+function updateApiKeysTabBadge() {
+  const badge = document.getElementById("general-keys-missing");
+  if (!badge || !state.draft) return;
+  badge.hidden = ![...requiredApiKeys(state.draft)].some((envKey) =>
+    !state.apiKeyDrafts[envKey] &&
+    (state.apiKeyClears.has(envKey) || !state.draft.api_keys_configured?.[envKey]));
+}
+
+// Keys in use come first. Unused providers without a key stay behind a button.
+function renderApiKeyList(panel) {
+  const d = state.draft;
+  const required = requiredApiKeys(d);
+  const inUse = (envKey) => required.has(envKey) ||
+    (envKey === TRANSCRIPTION_SERVER.apiKeyEnv && TRANSCRIPTION_SERVER.isActive(d));
+  const known = (envKey) => Boolean(d.api_keys_configured?.[envKey]) ||
+    Boolean(state.apiKeyDrafts[envKey]) || state.apiKeyClears.has(envKey);
+  // Shown next to its server URL.
+  const all = API_KEY_ENV_KEYS.filter((envKey) => envKey !== REFINE_SERVER.apiKeyEnv);
+  const first = [...all.filter(inUse), ...all.filter((k) => !inUse(k) && known(k))];
+  const rest = all.filter((k) => !first.includes(k));
+  const visible = state.showAllApiKeys ? [...first, ...rest] : first;
+  const rows = visible.map((k) => renderApiKeyRow(k, { required: required.has(k) }));
+  if (rows.length === 0) {
+    rows.push(el("div", { className: "panel-row" }, [
+      el("div", { className: "row-sub", text: t("apiKey.noneNeeded") }),
+    ]));
+  }
+  if (!state.showAllApiKeys && rest.length > 0) {
+    rows.push(el("div", { className: "panel-row" }, [
+      el("button", {
+        type: "button",
+        id: "btn-more-api-keys",
+        className: "btn btn-sm btn-ghost",
+        text: t("apiKey.showMore", { count: rest.length }),
+        onClick: () => {
+          state.showAllApiKeys = true;
+          renderApiKeyList(panel);
+          panel.querySelectorAll("input")[first.length]?.focus();
+        },
+      }),
+    ]));
+  }
+  panel.replaceChildren(...rows);
+}
+
 // `onCommit` runs when the user finished editing or removed the key.
-function renderApiKeyRow(envKey, { id, hidden = false, onCommit } = {}) {
+function renderApiKeyRow(envKey, { id, hidden = false, required = false, onCommit } = {}) {
   const d = state.draft;
   const label = t(`apiKey.${envKey}`);
   const configured = Boolean(d.api_keys_configured?.[envKey]);
   const masked = d.api_keys_masked?.[envKey];
-  const markedForClear = state.apiKeyClears.has(envKey);
-  const badgeNode = el("span", {
-    className: `badge ${markedForClear ? "badge-warning" : configured ? "badge-success" : "badge-neutral"}`,
-    text: markedForClear
-      ? t("apiKey.pendingRemoval")
+  const badgeNode = el("span");
+  const updateBadge = () => {
+    const [cls, text] = state.apiKeyDrafts[envKey]
+      ? ["badge-warning", t("apiKey.pendingUpdate")]
+      : state.apiKeyClears.has(envKey)
+      ? ["badge-warning", t("apiKey.pendingRemoval")]
       : configured
-      ? t("apiKey.saved", { masked: masked || "••••" })
-      : t("apiKey.notConfigured"),
-  });
+      ? ["badge-success", t("apiKey.saved", { masked: masked || "••••" })]
+      : required
+      ? ["badge-warning", t("apiKey.required")]
+      : ["badge-neutral", t("apiKey.notConfigured")];
+    badgeNode.className = `badge ${cls}`;
+    badgeNode.textContent = text;
+    updateApiKeysTabBadge();
+  };
+  updateBadge();
 
   const inputNode = el("input", {
     className: "input input-sm mono",
@@ -1198,18 +1291,11 @@ function renderApiKeyRow(envKey, { id, hidden = false, onCommit } = {}) {
       if (val.trim()) {
         state.apiKeyDrafts[envKey] = val;
         state.apiKeyClears.delete(envKey);
-        badgeNode.className = "badge badge-warning";
-        badgeNode.textContent = t("apiKey.pendingUpdate");
         state.dirtySettings = true;
       } else {
         delete state.apiKeyDrafts[envKey];
-        badgeNode.className = `badge ${state.apiKeyClears.has(envKey) ? "badge-warning" : configured ? "badge-success" : "badge-neutral"}`;
-        badgeNode.textContent = state.apiKeyClears.has(envKey)
-          ? t("apiKey.pendingRemoval")
-          : configured
-          ? t("apiKey.saved", { masked: masked || "••••" })
-          : t("apiKey.notConfigured");
       }
+      updateBadge();
       updateDirtyBar();
     },
     onChange: onCommit,
@@ -1220,7 +1306,7 @@ function renderApiKeyRow(envKey, { id, hidden = false, onCommit } = {}) {
       el("div", { className: "row-title", text: label }),
       el("div", { className: "row-sub" }, [badgeNode]),
     ]),
-    el("div", { className: "row-ctrl" }, [
+    el("div", { className: "row-ctrl row-ctrl-wide" }, [
       inputNode,
       configured ? el("button", {
         type: "button",
@@ -1231,8 +1317,7 @@ function renderApiKeyRow(envKey, { id, hidden = false, onCommit } = {}) {
           delete state.apiKeyDrafts[envKey];
           state.apiKeyClears.add(envKey);
           inputNode.value = "";
-          badgeNode.className = "badge badge-warning";
-          badgeNode.textContent = t("apiKey.pendingRemoval");
+          updateBadge();
           state.dirtySettings = true;
           updateDirtyBar();
           showToast(t("apiKey.markedForRemoval", { label }));
@@ -1247,7 +1332,6 @@ function renderGeneralView() {
   const d = state.draft;
   if (!d) return el("p", { className: "muted", text: t("general.loading") });
 
-  const stack = el("div", { className: "page-stack" });
   const recordingMode = d.recording_mode === "audio_clipboard" ? "audio_clipboard" : "transcribe";
   const isAudioClipboard = recordingMode === "audio_clipboard";
   const usesAudioClipboard = draftUsesAudioClipboard(d);
@@ -1268,7 +1352,7 @@ function renderGeneralView() {
     return node;
   };
 
-  // 1. Dictation & Recording Mode
+  // Dictation: recording mode, microphone, transcription provider
   const audioAutoPasteSwitch = makeSwitch(
     Boolean(d.audio_auto_paste),
     t("general.audioAutoPasteTitle"),
@@ -1317,6 +1401,23 @@ function renderGeneralView() {
     el("div", { className: "row-ctrl" }, [audioRefineSwitch]),
   ]);
 
+  const deviceOptions = [
+    el("option", { value: "", text: t("general.systemDefault"), selected: !d.input_device }),
+    ...state.devices.map((dev) => el("option", {
+      value: dev.name,
+      text: `${dev.name}${dev.is_default ? t("general.defaultSuffix") : ""}`,
+      selected: d.input_device === dev.name,
+    })),
+  ];
+  // The system default is used until a saved but missing device is connected again.
+  if (d.input_device && !state.devices.some((dev) => dev.name === d.input_device)) {
+    deviceOptions.push(el("option", {
+      value: d.input_device,
+      text: `${d.input_device}${t("general.disconnectedSuffix")}`,
+      selected: true,
+    }));
+  }
+
   const providerPanel = el("div", { className: "panel" }, [
     el("div", { className: "panel-row" }, [
       el("div", { className: "row-copy" }, [
@@ -1354,6 +1455,19 @@ function renderGeneralView() {
     ]),
     audioRefineRow,
     audioAutoPasteRow,
+    el("div", { className: "panel-row" }, [
+      el("div", { className: "row-copy" }, [
+        el("div", { className: "row-title", text: t("general.micTitle") }),
+        el("div", { className: "row-sub", text: t("general.micDesc") }),
+      ]),
+      el("div", { className: "row-ctrl" }, [
+        el("select", {
+          className: "select",
+          "aria-label": t("general.micTitle"),
+          onChange: (e) => setDraftField("input_device", e.target.value),
+        }, deviceOptions),
+      ]),
+    ]),
     markUsesProvider(
       el("div", { className: "panel-row" }, [
         el("div", { className: "row-copy" }, [
@@ -1416,7 +1530,7 @@ function renderGeneralView() {
             el("div", { className: "row-title", text: t("general.localModelTitle") }),
             el("div", { className: "row-sub", text: t("general.localModelDesc") }),
           ]),
-          el("div", { className: "row-ctrl" }, [
+          el("div", { className: "row-ctrl row-ctrl-wide" }, [
             el("select", {
               className: "select",
               id: "setting-local-model",
@@ -1573,15 +1687,23 @@ function renderGeneralView() {
     ),
   );
 
-  stack.append(
-    el("section", { className: "section" }, [
-      el("h2", { className: "section-title", text: t("general.dictationTitle") }),
-      el("p", { className: "section-desc", text: t("general.dictationDesc") }),
-      providerPanel,
+  providerPanel.append(
+    el("div", {
+      className: "panel-row",
+      id: "row-auto-paste",
+      hidden: !usesProvider,
+    }, [
+      el("div", { className: "row-copy" }, [
+        el("div", { className: "row-title", text: t("general.autoPasteTitle") }),
+        el("div", { className: "row-sub", text: t("general.autoPasteDesc", { shortcut: pasteShortcut }) }),
+      ]),
+      el("div", { className: "row-ctrl" }, [
+        makeSwitch(d.auto_paste, t("general.autoPasteTitle"), (v) => setDraftField("auto_paste", v)),
+      ]),
     ]),
   );
 
-  // 2. LLM Refinement (toggles dependent block in place without destroying switch focus)
+  // Refinement (toggles dependent block in place without destroying switch focus)
   const refineKeyRow = renderApiKeyRow("PULSESCRIBE_REFINE_API_KEY", {
     id: "row-refine-api-key",
     hidden: d.refine_provider !== "openai_compatible",
@@ -1701,17 +1823,7 @@ function renderGeneralView() {
     refineDetails,
   ]);
 
-  stack.append(
-    markUsesProvider(
-      el("section", { className: "section" }, [
-        el("h2", { className: "section-title", text: t("general.refineSectionTitle") }),
-        el("p", { className: "section-desc", text: t("general.refineSectionDesc") }),
-        refinePanel,
-      ]),
-    ),
-  );
-
-  // 3. Hotkeys & Audio
+  // Hotkeys
   const makeHotkeyNoteHost = (slot) => {
     const v = state.hotkeyValidation[slot];
     const badge = v && v.message
@@ -1723,265 +1835,242 @@ function renderGeneralView() {
     return el("div", { className: "row-note", id: `hotkey-note-${slot}` }, badge ? [badge] : []);
   };
 
-  const deviceOptions = [
-    el("option", { value: "", text: t("general.systemDefault"), selected: !d.input_device }),
-    ...state.devices.map((dev) => el("option", {
-      value: dev.name,
-      text: `${dev.name}${dev.is_default ? t("general.defaultSuffix") : ""}`,
-      selected: d.input_device === dev.name,
-    })),
-  ];
-  // The system default is used until a saved but missing device is connected again.
-  if (d.input_device && !state.devices.some((dev) => dev.name === d.input_device)) {
-    deviceOptions.push(el("option", {
-      value: d.input_device,
-      text: `${d.input_device}${t("general.disconnectedSuffix")}`,
-      selected: true,
-    }));
-  }
-
-  stack.append(
-    el("section", { className: "section" }, [
-      el("h2", { className: "section-title", text: t("general.hotkeysTitle") }),
-      el("p", { className: "section-desc", text: t("general.hotkeysDesc") }),
-      el("div", { className: "panel" }, [
-        el("div", { className: "panel-row" }, [
-          el("div", { className: "row-copy" }, [
-            el("div", { className: "row-title", text: t("general.toggleHotkeyTitle") }),
-            el("div", { className: "row-sub", text: t("general.toggleHotkeyDesc") }),
-            makeHotkeyNoteHost("toggle"),
-          ]),
-          el("div", { className: "row-ctrl" }, [
-            el("input", {
-              className: "input input-sm mono",
-              id: "input-toggle-hotkey",
-              type: "text",
-              "aria-label": t("general.toggleHotkeyTitle"),
-              value: d.toggle_hotkey,
-              placeholder: state.app?.platform === "windows" ? "ctrl+alt+r" : "f19",
-              onInput: (e) => setDraftField("toggle_hotkey", e.target.value),
-              onBlur: (e) => validateHotkeyField("toggle", e.target.value),
-            }),
-          ]),
-        ]),
-        el("div", { className: "panel-row" }, [
-          el("div", { className: "row-copy" }, [
-            el("div", { className: "row-title", text: t("general.holdHotkeyTitle") }),
-            el("div", { className: "row-sub", text: t("general.holdHotkeyDesc") }),
-            makeHotkeyNoteHost("hold"),
-          ]),
-          el("div", { className: "row-ctrl" }, [
-            el("input", {
-              className: "input input-sm mono",
-              id: "input-hold-hotkey",
-              type: "text",
-              "aria-label": t("general.holdHotkeyTitle"),
-              value: d.hold_hotkey,
-              placeholder: state.app?.platform === "windows" ? "ctrl+win" : "fn",
-              onInput: (e) => setDraftField("hold_hotkey", e.target.value),
-              onBlur: (e) => validateHotkeyField("hold", e.target.value),
-            }),
-          ]),
-        ]),
-        el("div", { className: "panel-row" }, [
-          el("div", { className: "row-copy" }, [
-            el("div", {
-              className: "row-title",
-              text: t("general.secondaryToggleHotkeyTitle", { mode: alternateModeShort }),
-            }),
-            el("div", {
-              className: "row-sub",
-              text: t("general.secondaryToggleHotkeyDesc", { mode: alternateModeShort }),
-            }),
-            makeHotkeyNoteHost("secondary_toggle"),
-          ]),
-          el("div", { className: "row-ctrl" }, [
-            el("input", {
-              className: "input input-sm mono",
-              id: "input-secondary-toggle-hotkey",
-              type: "text",
-              "aria-label": t("general.secondaryToggleHotkeyTitle", { mode: alternateModeShort }),
-              value: d.secondary_toggle_hotkey || "",
-              placeholder: t("common.optional"),
-              onInput: (e) => {
-                setDraftField("secondary_toggle_hotkey", e.target.value);
-                syncRecordingModeVisibility();
-              },
-              onBlur: (e) => validateHotkeyField("secondary_toggle", e.target.value),
-            }),
-          ]),
-        ]),
-        el("div", { className: "panel-row" }, [
-          el("div", { className: "row-copy" }, [
-            el("div", {
-              className: "row-title",
-              text: t("general.secondaryHoldHotkeyTitle", { mode: alternateModeShort }),
-            }),
-            el("div", {
-              className: "row-sub",
-              text: t("general.secondaryHoldHotkeyDesc", { mode: alternateModeShort }),
-            }),
-            makeHotkeyNoteHost("secondary_hold"),
-          ]),
-          el("div", { className: "row-ctrl" }, [
-            el("input", {
-              className: "input input-sm mono",
-              id: "input-secondary-hold-hotkey",
-              type: "text",
-              "aria-label": t("general.secondaryHoldHotkeyTitle", { mode: alternateModeShort }),
-              value: d.secondary_hold_hotkey || "",
-              placeholder: t("common.optional"),
-              onInput: (e) => {
-                setDraftField("secondary_hold_hotkey", e.target.value);
-                syncRecordingModeVisibility();
-              },
-              onBlur: (e) => validateHotkeyField("secondary_hold", e.target.value),
-            }),
-          ]),
-        ]),
-        el("div", { className: "panel-row" }, [
-          el("div", { className: "row-copy" }, [
-            el("div", { className: "row-title", text: t("general.micTitle") }),
-            el("div", { className: "row-sub", text: t("general.micDesc") }),
-          ]),
-          el("div", { className: "row-ctrl" }, [
-            el("select", {
-              className: "select",
-              "aria-label": t("general.micTitle"),
-              onChange: (e) => setDraftField("input_device", e.target.value),
-            }, deviceOptions),
-          ]),
-        ]),
-        el("div", { className: "panel-row" }, [
-          el("div", { className: "row-copy" }, [
-            el("div", { className: "row-title", text: t("general.overlayTitle") }),
-            el("div", { className: "row-sub", text: t("general.overlayDesc") }),
-          ]),
-          el("div", { className: "row-ctrl" }, [
-            makeSwitch(d.overlay_enabled, t("general.overlayTitle"), (v) => setDraftField("overlay_enabled", v)),
-          ]),
-        ]),
-        el("div", { className: "panel-row" }, [
-          el("div", { className: "row-copy" }, [
-            el("div", { className: "row-title", text: t("general.soundTitle") }),
-            el("div", { className: "row-sub", text: t("general.soundDesc") }),
-          ]),
-          el("div", { className: "row-ctrl" }, [
-            makeSwitch(d.sound_enabled, t("general.soundTitle"), (v) => setDraftField("sound_enabled", v)),
-          ]),
-        ]),
-        el("div", {
-          className: "panel-row",
-          id: "row-auto-paste",
-          hidden: !usesProvider,
-        }, [
-          el("div", { className: "row-copy" }, [
-            el("div", { className: "row-title", text: t("general.autoPasteTitle") }),
-            el("div", { className: "row-sub", text: t("general.autoPasteDesc", { shortcut: pasteShortcut }) }),
-          ]),
-          el("div", { className: "row-ctrl" }, [
-            makeSwitch(d.auto_paste, t("general.autoPasteTitle"), (v) => setDraftField("auto_paste", v)),
-          ]),
-        ]),
-        markTranscribeOnly(
-          el("div", { className: "panel-row" }, [
-            el("div", { className: "row-copy" }, [
-              el("div", { className: "row-title", text: t("general.showRtfTitle") }),
-              el("div", { className: "row-sub", text: t("general.showRtfDesc") }),
-            ]),
-            el("div", { className: "row-ctrl" }, [
-              makeSwitch(d.show_rtf, t("general.showRtfTitle"), (v) => setDraftField("show_rtf", v)),
-            ]),
-          ]),
-        ),
-        state.autostart?.supported
-          ? el("div", { className: "panel-row" }, [
-              el("div", { className: "row-copy" }, [
-                el("div", { className: "row-title", text: t("general.autostartTitle") }),
-                el("div", {
-                  className: "row-sub",
-                  text: t("general.autostartDesc"),
-                }),
-              ]),
-              el("div", { className: "row-ctrl" }, [
-                (() => {
-                  const isPending = state.autostartPending !== null;
-                  const checked = isPending ? state.autostartPending : Boolean(state.autostart.enabled);
-                  const sw = makeSwitch(checked, t("general.autostartTitle"), async (next) => {
-                    if (state.autostartPending !== null) return;
-                    state.autostartPending = next;
-                    sw.disabled = true;
-                    clearError();
-                    try {
-                      state.autostart = await invoke("set_autostart", { enabled: next });
-                      showToast(state.autostart.enabled ? t("general.autostartEnabled") : t("general.autostartDisabled"));
-                    } catch (err) {
-                      showError(err);
-                      state.autostart = await invoke("get_autostart").catch(() => state.autostart);
-                    } finally {
-                      state.autostartPending = null;
-                      const currentSw = document.getElementById("autostart-switch");
-                      if (currentSw) {
-                        currentSw.setAttribute("aria-checked", state.autostart?.enabled ? "true" : "false");
-                        currentSw.disabled = false;
-                      }
-                    }
-                  });
-                  sw.id = "autostart-switch";
-                  sw.disabled = isPending;
-                  return sw;
-                })(),
-              ]),
-            ])
-          : null,
+  const hotkeyPanel = el("div", { className: "panel" }, [
+    el("div", { className: "panel-row" }, [
+      el("div", { className: "row-copy" }, [
+        el("div", { className: "row-title", text: t("general.toggleHotkeyTitle") }),
+        el("div", { className: "row-sub", text: t("general.toggleHotkeyDesc") }),
+        makeHotkeyNoteHost("toggle"),
+      ]),
+      el("div", { className: "row-ctrl" }, [
+        el("input", {
+          className: "input input-sm mono",
+          id: "input-toggle-hotkey",
+          type: "text",
+          "aria-label": t("general.toggleHotkeyTitle"),
+          value: d.toggle_hotkey,
+          placeholder: state.app?.platform === "windows" ? "ctrl+alt+r" : "f19",
+          onInput: (e) => setDraftField("toggle_hotkey", e.target.value),
+          onBlur: (e) => validateHotkeyField("toggle", e.target.value),
+        }),
       ]),
     ]),
-  );
+    el("div", { className: "panel-row" }, [
+      el("div", { className: "row-copy" }, [
+        el("div", { className: "row-title", text: t("general.holdHotkeyTitle") }),
+        el("div", { className: "row-sub", text: t("general.holdHotkeyDesc") }),
+        makeHotkeyNoteHost("hold"),
+      ]),
+      el("div", { className: "row-ctrl" }, [
+        el("input", {
+          className: "input input-sm mono",
+          id: "input-hold-hotkey",
+          type: "text",
+          "aria-label": t("general.holdHotkeyTitle"),
+          value: d.hold_hotkey,
+          placeholder: state.app?.platform === "windows" ? "ctrl+win" : "fn",
+          onInput: (e) => setDraftField("hold_hotkey", e.target.value),
+          onBlur: (e) => validateHotkeyField("hold", e.target.value),
+        }),
+      ]),
+    ]),
+    el("div", { className: "panel-row" }, [
+      el("div", { className: "row-copy" }, [
+        el("div", {
+          className: "row-title",
+          text: t("general.secondaryToggleHotkeyTitle", { mode: alternateModeShort }),
+        }),
+        el("div", {
+          className: "row-sub",
+          text: t("general.secondaryToggleHotkeyDesc", { mode: alternateModeShort }),
+        }),
+        makeHotkeyNoteHost("secondary_toggle"),
+      ]),
+      el("div", { className: "row-ctrl" }, [
+        el("input", {
+          className: "input input-sm mono",
+          id: "input-secondary-toggle-hotkey",
+          type: "text",
+          "aria-label": t("general.secondaryToggleHotkeyTitle", { mode: alternateModeShort }),
+          value: d.secondary_toggle_hotkey || "",
+          placeholder: t("common.optional"),
+          onInput: (e) => {
+            setDraftField("secondary_toggle_hotkey", e.target.value);
+            syncRecordingModeVisibility();
+          },
+          onBlur: (e) => validateHotkeyField("secondary_toggle", e.target.value),
+        }),
+      ]),
+    ]),
+    el("div", { className: "panel-row" }, [
+      el("div", { className: "row-copy" }, [
+        el("div", {
+          className: "row-title",
+          text: t("general.secondaryHoldHotkeyTitle", { mode: alternateModeShort }),
+        }),
+        el("div", {
+          className: "row-sub",
+          text: t("general.secondaryHoldHotkeyDesc", { mode: alternateModeShort }),
+        }),
+        makeHotkeyNoteHost("secondary_hold"),
+      ]),
+      el("div", { className: "row-ctrl" }, [
+        el("input", {
+          className: "input input-sm mono",
+          id: "input-secondary-hold-hotkey",
+          type: "text",
+          "aria-label": t("general.secondaryHoldHotkeyTitle", { mode: alternateModeShort }),
+          value: d.secondary_hold_hotkey || "",
+          placeholder: t("common.optional"),
+          onInput: (e) => {
+            setDraftField("secondary_hold_hotkey", e.target.value);
+            syncRecordingModeVisibility();
+          },
+          onBlur: (e) => validateHotkeyField("secondary_hold", e.target.value),
+        }),
+      ]),
+    ]),
+  ]);
 
-  // 4. Interface Language (applies immediately without dirty save bar)
+  // App: overlay, sound, startup, language (the last two apply without saving)
   const uiPref = getUiLanguagePref();
   const sysLangName = detectSystemLanguage() === "de" ? t("general.uiLangNameDe") : t("general.uiLangNameEn");
-  stack.append(
-    el("section", { className: "section" }, [
-      el("h2", { className: "section-title", text: t("general.interfaceTitle") }),
-      el("p", { className: "section-desc", text: t("general.interfaceDesc") }),
-      el("div", { className: "panel" }, [
-        el("div", { className: "panel-row" }, [
+  const appPanel = el("div", { className: "panel" }, [
+    el("div", { className: "panel-row" }, [
+      el("div", { className: "row-copy" }, [
+        el("div", { className: "row-title", text: t("general.overlayTitle") }),
+        el("div", { className: "row-sub", text: t("general.overlayDesc") }),
+      ]),
+      el("div", { className: "row-ctrl" }, [
+        makeSwitch(d.overlay_enabled, t("general.overlayTitle"), (v) => setDraftField("overlay_enabled", v)),
+      ]),
+    ]),
+    el("div", { className: "panel-row" }, [
+      el("div", { className: "row-copy" }, [
+        el("div", { className: "row-title", text: t("general.soundTitle") }),
+        el("div", { className: "row-sub", text: t("general.soundDesc") }),
+      ]),
+      el("div", { className: "row-ctrl" }, [
+        makeSwitch(d.sound_enabled, t("general.soundTitle"), (v) => setDraftField("sound_enabled", v)),
+      ]),
+    ]),
+    markUsesProvider(
+      el("div", { className: "panel-row" }, [
+        el("div", { className: "row-copy" }, [
+          el("div", { className: "row-title", text: t("general.showRtfTitle") }),
+          el("div", { className: "row-sub", text: t("general.showRtfDesc") }),
+        ]),
+        el("div", { className: "row-ctrl" }, [
+          makeSwitch(d.show_rtf, t("general.showRtfTitle"), (v) => setDraftField("show_rtf", v)),
+        ]),
+      ]),
+    ),
+    state.autostart?.supported
+      ? el("div", { className: "panel-row" }, [
           el("div", { className: "row-copy" }, [
-            el("div", { className: "row-title", text: t("general.uiLangTitle") }),
-            el("div", { className: "row-sub", text: t("general.uiLangDesc") }),
+            el("div", { className: "row-title", text: t("general.autostartTitle") }),
+            el("div", {
+              className: "row-sub",
+              text: t("general.autostartDesc"),
+            }),
           ]),
           el("div", { className: "row-ctrl" }, [
-            el("select", {
-              className: "select",
-              id: "setting-ui-language",
-              "aria-label": t("general.uiLangTitle"),
-              onChange: (e) => applyUiLanguageChange(e.target.value),
-            }, [
-              el("option", { value: "system", text: t("general.uiLangSystem", { lang: sysLangName }), selected: uiPref === "system" }),
-              el("option", { value: "en", text: t("general.uiLangNameEn"), selected: uiPref === "en" }),
-              el("option", { value: "de", text: t("general.uiLangNameDe"), selected: uiPref === "de" }),
-            ]),
+            (() => {
+              const isPending = state.autostartPending !== null;
+              const checked = isPending ? state.autostartPending : Boolean(state.autostart.enabled);
+              const sw = makeSwitch(checked, t("general.autostartTitle"), async (next) => {
+                if (state.autostartPending !== null) return;
+                state.autostartPending = next;
+                sw.disabled = true;
+                clearError();
+                try {
+                  state.autostart = await invoke("set_autostart", { enabled: next });
+                  showToast(state.autostart.enabled ? t("general.autostartEnabled") : t("general.autostartDisabled"));
+                } catch (err) {
+                  showError(err);
+                  state.autostart = await invoke("get_autostart").catch(() => state.autostart);
+                } finally {
+                  state.autostartPending = null;
+                  const currentSw = document.getElementById("autostart-switch");
+                  if (currentSw) {
+                    currentSw.setAttribute("aria-checked", state.autostart?.enabled ? "true" : "false");
+                    currentSw.disabled = false;
+                  }
+                }
+              });
+              sw.id = "autostart-switch";
+              sw.disabled = isPending;
+              return sw;
+            })(),
           ]),
+        ])
+      : null,
+    el("div", { className: "panel-row" }, [
+      el("div", { className: "row-copy" }, [
+        el("div", { className: "row-title", text: t("general.uiLangTitle") }),
+        el("div", { className: "row-sub", text: t("general.uiLangDesc") }),
+      ]),
+      el("div", { className: "row-ctrl" }, [
+        el("select", {
+          className: "select",
+          id: "setting-ui-language",
+          "aria-label": t("general.uiLangTitle"),
+          onChange: (e) => applyUiLanguageChange(e.target.value),
+        }, [
+          el("option", { value: "system", text: t("general.uiLangSystem", { lang: sysLangName }), selected: uiPref === "system" }),
+          el("option", { value: "en", text: t("general.uiLangNameEn"), selected: uiPref === "en" }),
+          el("option", { value: "de", text: t("general.uiLangNameDe"), selected: uiPref === "de" }),
         ]),
       ]),
     ]),
-  );
+  ]);
 
-  // 5. API Keys (typing & clearing back to empty never deletes an existing key — only explicit Clear does!)
-  const keyRows = API_KEY_ENV_KEYS
-    .filter((envKey) => envKey !== "PULSESCRIBE_REFINE_API_KEY") // Shown next to its server URL.
-    .map((envKey) => renderApiKeyRow(envKey));
+  const apiKeyPanel = el("div", { className: "panel", id: "api-key-list" });
+  renderApiKeyList(apiKeyPanel);
 
-  stack.append(
-    el("section", { className: "section" }, [
-      el("h2", { className: "section-title", text: t("general.apiKeysTitle") }),
-      el("p", { className: "section-desc", text: t("general.apiKeysDesc") }),
-      el("div", { className: "panel" }, keyRows),
-    ]),
-  );
-
-  return stack;
+  const panels = {
+    dictation: providerPanel,
+    refine: refinePanel,
+    hotkeys: hotkeyPanel,
+    app: appPanel,
+    keys: apiKeyPanel,
+  };
+  // The refinement tab disappears when recordings are only copied as files.
+  if (state.generalTab === "refine" && !usesProvider) state.generalTab = "dictation";
+  return el("div", { className: "page-stack settings" }, [
+    renderTabBar({
+      idPrefix: "general-tab",
+      ariaLabel: t("general.tabsAria"),
+      selected: state.generalTab,
+      panelId: (id) => `general-panel-${id}`,
+      onSelect: selectGeneralTab,
+      items: GENERAL_TABS.map((id) => ({
+        id,
+        label: t(`general.tab.${id}`),
+        badge: id === "keys"
+          ? el("span", {
+              className: "badge badge-warning",
+              id: "general-keys-missing",
+              hidden: true,
+              text: t("apiKey.missing"),
+            })
+          : null,
+        attrs: id === "refine"
+          ? { hidden: !usesProvider, dataset: { requiresProvider: "1" } }
+          : {},
+      })),
+    }),
+    ...GENERAL_TABS.map((id) => el("section", {
+      className: "section",
+      id: `general-panel-${id}`,
+      role: "tabpanel",
+      "aria-labelledby": `general-tab-${id}`,
+      hidden: id !== state.generalTab,
+    }, [
+      el("p", { className: "section-desc", text: t(`general.tabDesc.${id}`) }),
+      panels[id],
+    ])),
+  ]);
 }
 
 function reconcileDownloadProgress(modelsPayload) {
@@ -2248,6 +2337,34 @@ async function savePromptsAction() {
   });
 }
 
+// Tab buttons with arrow-key navigation. `items`: `{ id, label, badge?, attrs? }`.
+function renderTabBar({ idPrefix, ariaLabel, items, selected, panelId, onSelect }) {
+  const bar = el("div", {
+    className: "tab-bar",
+    role: "tablist",
+    "aria-label": ariaLabel,
+    onKeydown: (e) => {
+      if (e.key !== "ArrowRight" && e.key !== "ArrowLeft") return;
+      e.preventDefault();
+      const tabs = [...bar.children].filter((tab) => !tab.hidden);
+      const idx = tabs.findIndex((tab) => tab.getAttribute("aria-selected") === "true");
+      const step = e.key === "ArrowRight" ? 1 : -1;
+      tabs[(idx + step + tabs.length) % tabs.length].click();
+    },
+  }, items.map((item) => el("button", {
+    type: "button",
+    role: "tab",
+    id: `${idPrefix}-${item.id}`,
+    tabindex: item.id === selected ? "0" : "-1",
+    className: `tab-btn${item.id === selected ? " active" : ""}`,
+    "aria-selected": item.id === selected ? "true" : "false",
+    "aria-controls": panelId(item.id),
+    onClick: () => onSelect(item.id),
+    ...item.attrs,
+  }, [el("span", { text: item.label }), item.badge ?? null])));
+  return bar;
+}
+
 function renderPromptsView() {
   const data = state.prompts;
   if (!data) return el("p", { className: "muted", text: t("prompts.loading") });
@@ -2258,45 +2375,28 @@ function renderPromptsView() {
   const defaultVal = data.defaults[currentCtx.key] ?? "";
   const isModified = currentVal !== defaultVal;
 
-  const switchPromptTab = (key, focusNew = false) => {
+  const switchPromptTab = (key) => {
     state.activePromptTab = key;
     render();
-    if (focusNew) {
-      document.getElementById(`prompt-tab-${key}`)?.focus();
-    }
+    document.getElementById(`prompt-tab-${key}`)?.focus();
   };
 
-  return el("div", { className: "page-stack" }, [
+  return el("div", { className: "page-stack fill-page" }, [
     el("section", { className: "section" }, [
-      el("div", {
-        className: "tab-bar",
-        role: "tablist",
-        "aria-label": t("prompts.contextsAria"),
-        onKeydown: (e) => {
-          if (e.key !== "ArrowRight" && e.key !== "ArrowLeft") return;
-          e.preventDefault();
-          const idx = data.contexts.findIndex((c) => c.key === currentCtx.key);
-          const next = (idx + (e.key === "ArrowRight" ? 1 : -1) + data.contexts.length) % data.contexts.length;
-          switchPromptTab(data.contexts[next].key, true);
-        },
-      }, data.contexts.map((ctx) => {
-        const custom = (state.promptDrafts[ctx.key] ?? "") !== (data.defaults[ctx.key] ?? "");
-        const selected = ctx.key === currentCtx.key;
-        const loc = localizePromptContext(ctx);
-        return el("button", {
-          type: "button",
-          role: "tab",
-          id: `prompt-tab-${ctx.key}`,
-          tabindex: selected ? "0" : "-1",
-          className: `tab-btn${selected ? " active" : ""}`,
-          "aria-selected": selected ? "true" : "false",
-          "aria-controls": "prompt-tabpanel",
-          onClick: () => switchPromptTab(ctx.key, true),
-        }, [
-          el("span", { text: loc.label }),
-          custom ? el("span", { className: "badge badge-warning", text: t("common.custom") }) : null,
-        ]);
-      })),
+      renderTabBar({
+        idPrefix: "prompt-tab",
+        ariaLabel: t("prompts.contextsAria"),
+        selected: currentCtx.key,
+        panelId: () => "prompt-tabpanel",
+        onSelect: switchPromptTab,
+        items: data.contexts.map((ctx) => ({
+          id: ctx.key,
+          label: localizePromptContext(ctx).label,
+          badge: (state.promptDrafts[ctx.key] ?? "") !== (data.defaults[ctx.key] ?? "")
+            ? el("span", { className: "badge badge-warning", text: t("common.custom") })
+            : null,
+        })),
+      }),
       el("div", {
         className: "panel",
         id: "prompt-tabpanel",
@@ -3288,6 +3388,7 @@ function render() {
     default: view = renderGeneralView(); break;
   }
   dom.viewRoot.replaceChildren(view);
+  updateApiKeysTabBadge();
 }
 
 async function bootstrap() {
