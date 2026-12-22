@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **German overlay** – The floating overlay now follows the interface language, like the menu bar and
+  settings. Changing the language applies from the next status on.
+
+### Fixed
+
+- **Readable reasons in the overlay** – When a recording was transcribed without the AI model, long
+  reasons were cut off. The overlay now shows "Without AI" followed by just the reason.
+
 ## [2.8.0] - 2026-12-22
 
 ### Added

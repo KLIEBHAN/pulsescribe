@@ -17,7 +17,7 @@ use pulsescribe_core::overlay_style::{
     LIVE_TEXT_WIDTH, OVERLAY_HEIGHT, OVERLAY_WIDTH,
 };
 use pulsescribe_core::overlay_text::{format_recording_duration, wrap_interim_text, InterimLines};
-use pulsescribe_core::{AppState, DaemonStatusError};
+use pulsescribe_core::{AppState, DaemonStatusError, UiLanguage};
 use pulsescribe_daemon::DaemonEvent;
 
 /// Distance above the bottom edge of the active display (clears the macOS Dock / Windows taskbar).
@@ -51,6 +51,8 @@ pub enum OverlayCommand {
     },
     AudioLevel(f32),
     InterimText(String),
+    /// Language of all texts from the next state on; content already shown stays as it is.
+    SetLanguage(UiLanguage),
     Dismiss,
     Shutdown,
 }
@@ -117,7 +119,8 @@ pub struct OverlaySnapshot {
     pub live_text_active: bool,
     /// Number of visible lines in `display_text` (`1` or `2`).
     pub live_line_count: usize,
-    /// Displayed right-aligned meta (`m:ss` recording clock in `Listening`/`Recording`, else `content.meta`).
+    /// Displayed right-aligned meta (`m:ss` recording clock in `Listening`/`Recording`, else
+    /// `content.meta`, which is the link title when `action` is set).
     pub display_meta: String,
     /// Clickable meta action (`OverlayAction::Settings`) when applicable.
     pub action: Option<OverlayAction>,
@@ -150,6 +153,7 @@ pub struct OverlayTick {
 /// Pure, deterministic overlay controller shared across macOS and Windows native renderers.
 #[derive(Debug, Clone)]
 pub struct OverlayModel {
+    language: UiLanguage,
     state: AppState,
     content: OverlayContent,
     animation: AnimationLogic,
@@ -166,6 +170,7 @@ pub struct OverlayModel {
 impl OverlayModel {
     pub fn new(now: Instant) -> Self {
         Self {
+            language: UiLanguage::default(),
             state: AppState::Idle,
             content: OverlayContent::default(),
             animation: AnimationLogic::new(),
@@ -214,6 +219,10 @@ impl OverlayModel {
                 self.shutdown = true;
                 self.reset_to_idle(now);
                 true
+            }
+            OverlayCommand::SetLanguage(language) => {
+                self.language = language;
+                false
             }
             OverlayCommand::Dismiss => {
                 let was_visible = self.visible;
@@ -294,7 +303,12 @@ impl OverlayModel {
         let prev_state = self.state;
         let effective_detail =
             detail.or_else(|| error.map(|e| e.detail.as_deref().unwrap_or(e.code.as_str())));
-        let content = describe_overlay_content(state, effective_detail, MAX_OVERLAY_STATUS_CHARS);
+        let content = describe_overlay_content(
+            state,
+            effective_detail,
+            MAX_OVERLAY_STATUS_CHARS,
+            self.language,
+        );
 
         self.state = state;
         self.content = content;
@@ -516,6 +530,42 @@ impl OverlayModel {
 mod tests {
     use super::*;
     use pulsescribe_core::DaemonErrorCode;
+
+    #[test]
+    fn language_applies_from_the_next_state_and_survives_idle() {
+        let t0 = Instant::now();
+        let mut model = OverlayModel::new(t0);
+        let state = |state| OverlayCommand::ApplyState {
+            state,
+            detail: None,
+            error: None,
+        };
+        assert_eq!(
+            model
+                .apply_command(state(AppState::Refining), t0)
+                .display_text,
+            "Refining…"
+        );
+        let unchanged = model.apply_command_mut(OverlayCommand::SetLanguage(UiLanguage::De), t0);
+        assert!(!unchanged, "switching the language alone never redraws");
+        model.apply_command_mut(state(AppState::Idle), t0);
+        let snap = model.apply_command(state(AppState::Refining), t0);
+        assert_eq!(snap.display_text, "Bearbeite Text…");
+
+        let error = model.apply_command(
+            OverlayCommand::ApplyState {
+                state: AppState::Error,
+                detail: Some("Missing API key".to_owned()),
+                error: None,
+            },
+            t0,
+        );
+        assert_eq!(
+            error.display_meta, "Einstellungen",
+            "title of the settings link"
+        );
+        assert!(error.action.is_some());
+    }
 
     #[test]
     fn idle_processing_and_done_states_never_run_animation_timer() {

@@ -358,6 +358,7 @@ pub fn run() -> i32 {
     let (mut overlay_owner, overlay_handle) = spawn_native_overlay(app.handle().clone());
 
     let (_, initial_ui_lang) = load_ui_language_pref(&store);
+    overlay_handle.send(OverlayCommand::SetLanguage(initial_ui_lang));
     let tray = match TrayController::build(app.handle(), initial_ui_lang) {
         Ok(controller) => Arc::new(controller),
         Err(err) => {

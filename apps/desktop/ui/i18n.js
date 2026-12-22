@@ -168,7 +168,7 @@ const STRINGS = {
     "general.autostartDisabled": "Launch at Login disabled",
 
     "general.interfaceTitle": "Interface",
-    "general.interfaceDesc": "Language for settings, setup wizard, and menu bar.",
+    "general.interfaceDesc": "Language for settings, setup wizard, menu bar, and overlay.",
     "general.uiLangTitle": "Interface Language",
     "general.uiLangDesc": "Applies immediately without restarting.",
     "general.uiLangSystem": "System ({lang})",
@@ -578,7 +578,7 @@ const STRINGS = {
     "general.autostartDisabled": "Autostart deaktiviert",
 
     "general.interfaceTitle": "Oberfläche",
-    "general.interfaceDesc": "Sprache für Einstellungen, Einrichtungsassistent und Menüleiste.",
+    "general.interfaceDesc": "Sprache für Einstellungen, Einrichtungsassistent, Menüleiste und Overlay.",
     "general.uiLangTitle": "Oberflächensprache",
     "general.uiLangDesc": "Wird sofort ohne Neustart angewendet.",
     "general.uiLangSystem": "System ({lang})",

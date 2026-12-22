@@ -1,10 +1,11 @@
 //! Lazy WebView window lifecycle manager keeping idle memory at 0 WebViews.
 
+use pulsescribe_core::UiLanguage;
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
 
 use crate::state::DesktopState;
-use crate::tray::{load_ui_language_pref, UiLanguage};
+use crate::tray::load_ui_language_pref;
 
 /// Singleton window label for PulseScribe's on-demand Settings / Onboarding WebView.
 pub const MAIN_WINDOW_LABEL: &str = "main";

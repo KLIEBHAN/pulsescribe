@@ -26,8 +26,8 @@ use pulsescribe_core::vocabulary::{
     analyze_vocabulary_text, DEEPGRAM_KEYWORD_LIMIT, LOCAL_KEYWORD_LIMIT,
 };
 use pulsescribe_core::{
-    AppState, DaemonErrorCode, DaemonStatusError, HotkeyKind, HotkeyValidationContext,
-    HotkeyValidationLevel, HotkeyValidationResult, PreferencesStore, TranscriptEntry,
+    status_de, AppState, DaemonErrorCode, DaemonStatusError, HotkeyKind, HotkeyValidationContext,
+    HotkeyValidationLevel, HotkeyValidationResult, PreferencesStore, TranscriptEntry, UiLanguage,
 };
 use pulsescribe_daemon::{
     effective_model_name, DaemonConfig, FileTranscriptionError, FileTranscriptionProgress,
@@ -36,6 +36,7 @@ use pulsescribe_daemon::{
 use pulsescribe_local_asr::{
     resolve_model_spec, LocalRuntimeCapabilities, ModelSpec, ModelStatus, DEFAULT_LOCAL_MODEL_ID,
 };
+use pulsescribe_overlay::OverlayCommand;
 use pulsescribe_platform::{
     get_autostart_status, set_autostart_enabled, ArboardClipboard, AutostartStatus,
     ClipboardBackend, PermissionKind, PermissionSnapshot, PlatformKind,
@@ -53,8 +54,7 @@ use url::Url;
 
 use crate::state::DesktopState;
 use crate::tray::{
-    de_pro_error, load_ui_language_pref, normalize_ui_language_pref, resolve_ui_language,
-    TrayController, UiLanguage,
+    load_ui_language_pref, normalize_ui_language_pref, resolve_ui_language, TrayController,
 };
 use crate::updates::UpdateStateSnapshot;
 use crate::window::{
@@ -1390,6 +1390,9 @@ pub async fn save_ui_language(
     .await
     .map_err(|err| format!("UI language save failed: {err}"))??;
 
+    state
+        .overlay
+        .send(OverlayCommand::SetLanguage(resolved_lang));
     if let Some(tray) = app.try_state::<Arc<TrayController>>() {
         let tray = Arc::clone(tray.inner());
         let _ = app.run_on_main_thread(move || {
@@ -1682,7 +1685,7 @@ pub fn format_file_transcription_error(err: &DaemonStatusError, lang: UiLanguage
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        return match de_pro_error(Some(detail)) {
+        return match status_de::pro_error(Some(detail)) {
             Some((label, _)) if lang == UiLanguage::De => label.to_owned(),
             _ => detail.to_owned(),
         };
