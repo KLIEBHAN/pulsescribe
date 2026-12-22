@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **Calmer pages** – Download buttons under Local Models and the "Refined" badge in the history are
+  neutral now, and the prompt editor uses the full height of the window.
+- **Plainer descriptions** – Settings explain what an option does instead of naming the technology
+  behind it.
+
+### Fixed
+
+- **Diagnostics** – The recording mode was cut off and used an outdated name.
+- **History** – The list is as wide as the search bar again, and AI recordings show "Audio" instead of
+  an internal name.
+- **Overlay on macOS** – Badge texts and times are vertically centered.
+
 ## [2.10.0] - 2026-12-22
 
 ### Added
