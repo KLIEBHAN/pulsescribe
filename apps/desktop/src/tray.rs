@@ -4,15 +4,8 @@ use std::sync::Mutex;
 
 use pulsescribe_core::daemon_status_feedback::{
     build_daemon_status_hint, build_daemon_status_label, build_daemon_tray_title, StatusDetail,
-    PRO_LICENSE_INVALID, PRO_QUOTA_EXHAUSTED,
 };
-use pulsescribe_core::overlay_feedback::SAVING_AUDIO;
-use pulsescribe_core::transcript_delivery::{
-    RefineFailure, AUDIO_COPIED, AUDIO_COPY_FAILED, AUDIO_INTERRUPTED, AUDIO_PASTED,
-    AUDIO_PASTE_FAILED_MACOS, AUDIO_PASTE_FAILED_OTHER, COPIED, COPY_FAILED, PASTE_FAILED_MACOS,
-    PASTE_FAILED_OTHER, TEST_COMPLETE,
-};
-use pulsescribe_core::{AppState, DaemonErrorCode, DaemonStatusError, PreferencesStore};
+use pulsescribe_core::{status_de, AppState, DaemonStatusError, PreferencesStore, UiLanguage};
 use serde_json::Value;
 use tauri::image::Image;
 use tauri::menu::{Menu, MenuBuilder, MenuItem, PredefinedMenuItem};
@@ -48,23 +41,6 @@ const TRAY_ICON_PNG: &[u8] = include_bytes!("../../../assets/icon.iconset/icon_3
 #[cfg(test)]
 const MACOS_TRAY_TEMPLATE_PNG: &[u8] =
     include_bytes!("../../../assets/icon_tray_macos_template.png");
-
-/// Resolved desktop interface language (`en` or `de`).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum UiLanguage {
-    #[default]
-    En,
-    De,
-}
-
-impl UiLanguage {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::En => "en",
-            Self::De => "de",
-        }
-    }
-}
 
 /// Normalize a persisted or user-selected UI language preference (`"system"`, `"en"`, or `"de"`).
 pub fn normalize_ui_language_pref(raw: &str) -> &'static str {
@@ -510,131 +486,6 @@ pub fn toggle_action_label_for(state: AppState, lang: UiLanguage) -> &'static st
     }
 }
 
-fn de_delivery_status_label(state: AppState, detail: Option<&str>) -> Option<&'static str> {
-    let raw = detail?;
-    match state {
-        AppState::Transcribing if raw == SAVING_AUDIO => Some("Speichere Audiodatei"),
-        AppState::Done => {
-            if raw.starts_with(AUDIO_PASTED) {
-                Some("Audiodatei eingefügt")
-            } else if raw.starts_with(AUDIO_COPIED) {
-                Some("Audiodatei in Zwischenablage kopiert")
-            } else if raw.starts_with(COPIED) {
-                Some("In Zwischenablage kopiert")
-            } else if raw.starts_with(TEST_COMPLETE) {
-                Some("Test abgeschlossen")
-            } else {
-                None
-            }
-        }
-        AppState::Error => {
-            if raw == PASTE_FAILED_MACOS {
-                Some("Kopiert — ⌘V drücken")
-            } else if raw == PASTE_FAILED_OTHER {
-                Some("Kopiert — Strg+V drücken")
-            } else if raw == AUDIO_PASTE_FAILED_MACOS {
-                Some("Audio kopiert — ⌘V drücken")
-            } else if raw == AUDIO_PASTE_FAILED_OTHER {
-                Some("Audio kopiert — Strg+V drücken")
-            } else if raw == COPY_FAILED {
-                Some("Kopieren fehlgeschlagen — Letztes Transkript kopieren")
-            } else if raw == AUDIO_COPY_FAILED {
-                Some("Audiodatei konnte nicht kopiert werden")
-            } else if raw == AUDIO_INTERRUPTED {
-                Some("Aufnahme unterbrochen — Audio kopiert")
-            } else {
-                None
-            }
-        }
-        _ => None,
-    }
-}
-
-fn de_delivery_status_hint(state: AppState, detail: Option<&str>) -> Option<&'static str> {
-    if state != AppState::Error {
-        return None;
-    }
-    let raw = detail?;
-    if raw == PASTE_FAILED_MACOS || raw == PASTE_FAILED_OTHER {
-        Some("Manuell einfügen oder „Letztes Transkript kopieren“ wählen.")
-    } else if raw == AUDIO_PASTE_FAILED_MACOS || raw == AUDIO_PASTE_FAILED_OTHER {
-        Some("Manuell einfügen; die Audiodatei bleibt in der Zwischenablage.")
-    } else if raw == COPY_FAILED {
-        Some("Im Menü „Letztes Transkript kopieren“ wählen, um es erneut zu versuchen.")
-    } else if raw == AUDIO_COPY_FAILED {
-        Some("Erneut aufnehmen, um die Audiodatei in die Zwischenablage zu kopieren.")
-    } else if raw == AUDIO_INTERRUPTED {
-        Some("Alles bis zur Unterbrechung liegt in der Zwischenablage; manuell einfügen.")
-    } else {
-        None
-    }
-}
-
-/// German label and hint when the refine model failed for a recording (mirrored in `ui/i18n.js`).
-fn de_refine_failure(state: AppState, detail: Option<&str>) -> Option<(String, &'static str)> {
-    let (outcome, failure) = match state {
-        AppState::Done => (
-            "Ohne KI transkribiert",
-            RefineFailure::from_transcribed_status(detail?)?,
-        ),
-        AppState::Error => (
-            "Audio kopiert",
-            RefineFailure::from_audio_copied_status(detail?)?,
-        ),
-        _ => return None,
-    };
-    let (reason, hint) = match failure {
-        RefineFailure::Unreachable => (
-            "Server nicht erreichbar",
-            "Netzwerkverbindung zum Nachbearbeitungs-Server prüfen.",
-        ),
-        RefineFailure::TimedOut => (
-            "Server zu langsam",
-            "Der Nachbearbeitungs-Server hat zu lange gebraucht. Später erneut versuchen.",
-        ),
-        RefineFailure::KeyRejected => (
-            "API-Schlüssel abgelehnt",
-            "Schlüssel des Nachbearbeitungs-Servers in den Einstellungen prüfen.",
-        ),
-        RefineFailure::LimitReached => (
-            "Nutzungslimit erreicht",
-            "Das Limit des KI-Modells ist erreicht. Später erneut versuchen.",
-        ),
-        RefineFailure::RecordingRejected => (
-            "Modell lehnt Aufnahme ab",
-            "Server-URL prüfen und ein Modell wählen, das Audio annimmt.",
-        ),
-        RefineFailure::NoAnswer => (
-            "keine brauchbare Antwort",
-            "Das Modell hat abgelehnt oder abgebrochen. Erneut aufnehmen.",
-        ),
-        RefineFailure::NotConfigured => (
-            "Einrichtung unvollständig",
-            "Anbieter, Server-URL und Modell in den Einstellungen festlegen.",
-        ),
-        RefineFailure::Unexpected => (
-            "unerwarteter Fehler",
-            "Erneut versuchen. Details stehen im Log.",
-        ),
-    };
-    Some((format!("{outcome}: {reason}"), hint))
-}
-
-/// German label and hint for a PulseScribe Pro error detail (mirrored in `ui/i18n.js`).
-pub(crate) fn de_pro_error(detail: Option<&str>) -> Option<(&'static str, &'static str)> {
-    match detail? {
-        PRO_LICENSE_INVALID => Some((
-            "PulseScribe-Pro-Lizenz ungültig oder Abo beendet",
-            "Lizenzschlüssel in den Einstellungen prüfen oder PulseScribe Pro verlängern.",
-        )),
-        PRO_QUOTA_EXHAUSTED => Some((
-            "Monatskontingent von PulseScribe Pro aufgebraucht",
-            "Kontingent wird nächsten Monat zurückgesetzt. Bis dahin Anbieter wechseln.",
-        )),
-        _ => None,
-    }
-}
-
 fn localized_status_label(
     state: AppState,
     detail: Option<&str>,
@@ -650,61 +501,7 @@ fn localized_status_label(
         return build_daemon_status_label(state, status_detail, false, 64);
     }
 
-    let effective_detail = detail
-        .or_else(|| error.and_then(|err| err.detail.as_deref()))
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-
-    if let Some(delivery_label) = de_delivery_status_label(state, effective_detail) {
-        return delivery_label.to_owned();
-    }
-    if let Some((label, _)) = de_refine_failure(state, effective_detail) {
-        return label;
-    }
-    if let Some((pro_label, _)) = de_pro_error(effective_detail) {
-        return pro_label.to_owned();
-    }
-
-    if let Some(err) = error {
-        let mapped = match err.code {
-            DaemonErrorCode::MissingApiKey => Some("API-Schlüssel fehlt"),
-            DaemonErrorCode::Busy => Some("PulseScribe ist beschäftigt"),
-            DaemonErrorCode::Timeout => Some("Zeitüberschreitung bei Transkription"),
-            DaemonErrorCode::InvalidProvider => Some("Ungültige Anbieter-Einstellung"),
-            DaemonErrorCode::InputMonitoring => Some("Eingabeüberwachung erforderlich"),
-            DaemonErrorCode::AccessibilityPermission => Some("Bedienungshilfen erforderlich"),
-            DaemonErrorCode::MicrophonePermission => Some("Mikrofonzugriff erforderlich"),
-            DaemonErrorCode::MicrophoneUnavailable => Some("Mikrofon nicht verfügbar"),
-            DaemonErrorCode::Connection => Some("Transkriptionsdienst nicht erreichbar"),
-            DaemonErrorCode::MissingDependency => Some("Fehlende Abhängigkeit"),
-            DaemonErrorCode::Unknown => None,
-        };
-        if let Some(text) = mapped {
-            return text.to_owned();
-        }
-    }
-
-    if let Some(raw) = effective_detail {
-        if let Some(rest) = raw.strip_prefix("Downloading ") {
-            return format!("Lade {rest}");
-        }
-        if let Some(rest) = raw.strip_prefix("Loading ") {
-            return format!("Lade {rest}");
-        }
-    }
-
-    match state {
-        AppState::Idle => "Bereit zum Diktieren",
-        AppState::Loading => "Transkription wird vorbereitet",
-        AppState::Listening => "Höre zu",
-        AppState::Recording => "Aufnahme läuft — jetzt sprechen",
-        AppState::Transcribing => "Transkribiere",
-        AppState::Refining => "Bearbeite Text",
-        AppState::Done => "Transkript eingefügt",
-        AppState::NoSpeech => "Keine Sprache erkannt",
-        AppState::Error => "Etwas ist schiefgelaufen",
-    }
-    .to_owned()
+    status_de::label(state, detail, error)
 }
 
 fn localized_status_hint(
@@ -722,69 +519,7 @@ fn localized_status_hint(
         return build_daemon_status_hint(state, status_detail, 76);
     }
 
-    let effective_detail = detail
-        .or_else(|| error.and_then(|err| err.detail.as_deref()))
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-
-    if let Some(delivery_hint) = de_delivery_status_hint(state, effective_detail) {
-        return delivery_hint.to_owned();
-    }
-    if let Some((_, hint)) = de_refine_failure(state, effective_detail) {
-        return hint.to_owned();
-    }
-    if let Some((_, pro_hint)) = de_pro_error(effective_detail) {
-        return pro_hint.to_owned();
-    }
-
-    if let Some(err) = error {
-        let mapped = match err.code {
-            DaemonErrorCode::MissingApiKey => {
-                Some("API-Schlüssel in den Einstellungen hinterlegen und erneut versuchen.")
-            }
-            DaemonErrorCode::Busy => {
-                Some("Kurz warten, bis der laufende Vorgang abgeschlossen ist.")
-            }
-            DaemonErrorCode::Timeout => {
-                Some("PulseScribe ist gleich wieder bereit. Bei Wiederholung Diagnose prüfen.")
-            }
-            DaemonErrorCode::InvalidProvider => {
-                Some("Unterstützten Anbieter in den Einstellungen auswählen.")
-            }
-            DaemonErrorCode::InputMonitoring | DaemonErrorCode::AccessibilityPermission => {
-                Some("Fehlende Berechtigung im Einrichtungsassistenten erteilen.")
-            }
-            DaemonErrorCode::MicrophonePermission => {
-                Some("Mikrofonzugriff in den Systemeinstellungen erlauben.")
-            }
-            DaemonErrorCode::MicrophoneUnavailable => {
-                Some("Mikrofonzugriff und gewähltes Eingabegerät prüfen.")
-            }
-            DaemonErrorCode::Connection => {
-                Some("Internetverbindung oder Anbieterstatus prüfen und erneut versuchen.")
-            }
-            DaemonErrorCode::MissingDependency => Some(
-                "Fehlende Komponente installieren oder Anbieter in den Einstellungen wechseln.",
-            ),
-            DaemonErrorCode::Unknown => None,
-        };
-        if let Some(text) = mapped {
-            return text.to_owned();
-        }
-    }
-
-    match state {
-        AppState::Idle => "Tastenkürzel nutzen, um ein Diktat zu starten.",
-        AppState::Loading => "Erster Start oder Anbieterwechsel kann einen Moment dauern.",
-        AppState::Listening => "Jetzt sprechen oder Halten-Taste zum Abbrechen loslassen.",
-        AppState::Recording => "Taste loslassen oder Umschalten-Kürzel zum Beenden drücken.",
-        AppState::Transcribing => "PulseScribe wandelt deine Sprache in Text um.",
-        AppState::Refining => "PulseScribe optimiert Zeichensetzung und Formatierung.",
-        AppState::Done => "Bereit für das nächste Diktat.",
-        AppState::NoSpeech => "Erneut versuchen und nach dem Signal kurz sprechen.",
-        AppState::Error => "Erneut versuchen oder Diagnose in den Einstellungen öffnen.",
-    }
-    .to_owned()
+    status_de::hint(state, detail, error)
 }
 
 fn handle_tray_menu_event(app: &AppHandle, id: &str) {
@@ -840,6 +575,11 @@ fn handle_tray_menu_event(app: &AppHandle, id: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use pulsescribe_core::overlay_feedback::SAVING_AUDIO;
+    use pulsescribe_core::transcript_delivery::{
+        RefineFailure, AUDIO_PASTE_FAILED_MACOS, PASTE_FAILED_MACOS,
+    };
+    use pulsescribe_core::DaemonErrorCode;
 
     #[test]
     fn ui_language_normalization_and_resolution_handle_locales_and_fallbacks() {

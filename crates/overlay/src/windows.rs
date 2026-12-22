@@ -1012,11 +1012,7 @@ impl WindowState {
         };
 
         let show_settings = snap.action.is_some();
-        let meta_text = if show_settings {
-            "Settings"
-        } else {
-            snap.display_meta.as_str()
-        };
+        let meta_text = snap.display_meta.as_str();
         let meta_width = if !meta_text.is_empty() {
             if snap.clock_active {
                 // Fixed width accommodates `0:00` through `99:59` with zero DirectWrite measure cost.

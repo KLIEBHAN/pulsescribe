@@ -18,7 +18,9 @@ pub mod paths;
 pub mod preferences;
 pub mod prompts;
 pub mod state;
+pub mod status_de;
 pub mod transcript_delivery;
+pub mod ui_language;
 pub mod vocabulary;
 pub mod vocabulary_correction;
 
@@ -46,5 +48,6 @@ pub use state::{AppState, DaemonErrorCode, DaemonMessage, DaemonStatusError, Mes
 pub use transcript_delivery::{
     DeliveryOutcome, FilePasteResult, TranscriptClipboardBackend, TranscriptDelivery,
 };
+pub use ui_language::UiLanguage;
 pub use vocabulary::{VocabularyError, VocabularyInputAnalysis, VocabularyState, VocabularyStore};
 pub use vocabulary_correction::apply_vocabulary_corrections;

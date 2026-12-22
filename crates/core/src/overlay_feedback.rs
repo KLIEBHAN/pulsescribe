@@ -7,20 +7,21 @@
 use serde::{Deserialize, Serialize};
 
 use crate::daemon_status_feedback::{
-    build_daemon_status_label, normalize_daemon_status_text, PRO_LICENSE_INVALID,
+    build_daemon_status_label, error_code_label, infer_daemon_status_error,
+    normalize_daemon_status_text, PRO_LICENSE_INVALID,
 };
 use crate::overlay_style::{OverlayAction, OverlayBarMode, OverlayTone};
 use crate::state::AppState;
+use crate::status_de;
 use crate::transcript_delivery::{
     RefineFailure, AUDIO_COPIED, AUDIO_INTERRUPTED, AUDIO_PASTED, AUDIO_PASTE_FAILED_MACOS,
     AUDIO_PASTE_FAILED_OTHER, COPIED, COPY_FAILED, PASTED, PASTE_FAILED_MACOS, PASTE_FAILED_OTHER,
     TEST_COMPLETE,
 };
+use crate::ui_language::UiLanguage;
 
 /// How long daemons keep `AppState::Error` before returning to `Idle`.
 pub const ERROR_FEEDBACK_SECONDS: f64 = 4.0;
-pub const NO_SPEECH_TEXT: &str = "Nothing was pasted";
-pub const PASTED_BADGE: &str = "Pasted";
 /// Suffix appended to a `TRANSCRIBING` payload when a `REFINING` phase follows.
 pub const THEN_REFINING: &str = ", then refining";
 /// Detail payload while encoding and copying a recorded audio file (no transcription).
@@ -38,15 +39,89 @@ const FRIENDLY_ERROR_LABELS: [&str; 7] = [
 
 const SETTINGS_ERROR_LABELS: [&str; 2] = ["missing api key", "microphone unavailable"];
 
-/// Default overlay copy per active progress state.
-pub const fn overlay_state_text(state: AppState) -> Option<&'static str> {
-    match state {
-        AppState::Listening => Some("Listening…"),
-        AppState::Recording => Some("Recording"),
-        AppState::Transcribing => Some("Transcribing…"),
-        AppState::Refining => Some("Refining…"),
-        AppState::Loading => Some("Preparing…"),
-        _ => None,
+/// Fixed overlay texts of one language.
+struct OverlayCopy {
+    listening: &'static str,
+    recording: &'static str,
+    preparing: &'static str,
+    transcribing: &'static str,
+    refining: &'static str,
+    saving_audio: &'static str,
+    step_one: &'static str,
+    step_two: &'static str,
+    pasted: &'static str,
+    copied: &'static str,
+    into_app: &'static str,
+    audio_file: &'static str,
+    done: &'static str,
+    test_complete: &'static str,
+    without_ai: &'static str,
+    no_speech: &'static str,
+    nothing_pasted: &'static str,
+    not_pasted: &'static str,
+    interrupted: &'static str,
+    not_refined: &'static str,
+    error: &'static str,
+    something_wrong: &'static str,
+    settings: &'static str,
+}
+
+const COPY_EN: OverlayCopy = OverlayCopy {
+    listening: "Listening…",
+    recording: "Recording",
+    preparing: "Preparing…",
+    transcribing: "Transcribing…",
+    refining: "Refining…",
+    saving_audio: SAVING_AUDIO,
+    step_one: "1 of 2",
+    step_two: "2 of 2",
+    pasted: "Pasted",
+    copied: "Copied",
+    into_app: "into",
+    audio_file: "Audio file",
+    done: "Done",
+    test_complete: TEST_COMPLETE,
+    without_ai: "Without AI",
+    no_speech: "No speech",
+    nothing_pasted: "Nothing was pasted",
+    not_pasted: "Not pasted",
+    interrupted: "Interrupted",
+    not_refined: "Not refined",
+    error: "Error",
+    something_wrong: "Something went wrong",
+    settings: "Settings",
+};
+
+const COPY_DE: OverlayCopy = OverlayCopy {
+    listening: "Höre zu…",
+    recording: "Aufnahme läuft",
+    preparing: "Wird vorbereitet…",
+    transcribing: "Transkribiere…",
+    refining: "Bearbeite Text…",
+    saving_audio: "Speichere Audiodatei…",
+    step_one: "1 von 2",
+    step_two: "2 von 2",
+    pasted: "Eingefügt",
+    copied: "Kopiert",
+    into_app: "in",
+    audio_file: "Audiodatei",
+    done: "Fertig",
+    test_complete: "Test abgeschlossen",
+    without_ai: "Ohne KI",
+    no_speech: "Keine Sprache",
+    nothing_pasted: "Nichts eingefügt",
+    not_pasted: "Nicht eingefügt",
+    interrupted: "Unterbrochen",
+    not_refined: "Nicht bearbeitet",
+    error: "Fehler",
+    something_wrong: "Etwas ist schiefgelaufen",
+    settings: "Einstellungen",
+};
+
+const fn overlay_copy(lang: UiLanguage) -> &'static OverlayCopy {
+    match lang {
+        UiLanguage::En => &COPY_EN,
+        UiLanguage::De => &COPY_DE,
     }
 }
 
@@ -107,14 +182,13 @@ fn ensure_progress_ellipsis(text: &str) -> String {
     format!("{}…", cleaned.trim_end_matches(['.', '!', '?', ' ']))
 }
 
-fn loading_text(detail: &str, max_chars: usize) -> String {
-    let default_loading = overlay_state_text(AppState::Loading).unwrap_or("Preparing…");
+fn loading_text(detail: &str, max_chars: usize, lang: UiLanguage) -> String {
     if detail.is_empty() {
-        return default_loading.to_string();
+        return overlay_copy(lang).preparing.to_string();
     }
     let mut label = build_daemon_status_label(AppState::Loading, detail, true, max_chars);
-    if label.is_empty() {
-        label = default_loading.to_string();
+    if lang == UiLanguage::De {
+        label = status_de::loading_label(&label);
     }
     truncate_overlay_text(&ensure_progress_ellipsis(&label), max_chars)
 }
@@ -137,7 +211,7 @@ fn strip_error_prefix(label: &str) -> &str {
 
 fn error_text(detail: &str, max_chars: usize) -> String {
     if detail.is_empty() {
-        return "Something went wrong".to_string();
+        return COPY_EN.something_wrong.to_string();
     }
     let raw_label = build_daemon_status_label(AppState::Error, detail, true, max_chars);
     let normalized = normalize_daemon_status_text(Some(&raw_label));
@@ -150,6 +224,33 @@ fn error_text(detail: &str, max_chars: usize) -> String {
         detail.to_string()
     };
     truncate_overlay_text(strip_error_prefix(&label), max_chars)
+}
+
+/// German text for an error `message` built by [`error_text`]. Details without a known
+/// translation stay as they are, because they are more useful than a generic message.
+fn german_error_text(detail: &str, message: String) -> String {
+    let known = status_de::delivery_label(AppState::Error, Some(detail))
+        .or_else(|| status_de::pro_error(Some(detail)).map(|(label, _)| label))
+        .or_else(|| {
+            let code = infer_daemon_status_error(detail)?.code;
+            // The message shows the detail instead when it does not stand for the code.
+            (error_code_label(code)? == message).then(|| status_de::error_code_label(code))?
+        })
+        .or_else(|| (message == COPY_EN.something_wrong).then_some(COPY_DE.something_wrong));
+    known.map_or(message, ToOwned::to_owned)
+}
+
+/// The badge names the outcome, so the text only gives the reason.
+fn refine_failure_reason(failure: RefineFailure, lang: UiLanguage) -> String {
+    let reason = match lang {
+        UiLanguage::En => failure.reason(),
+        UiLanguage::De => status_de::refine_failure_text(failure).0,
+    };
+    let mut chars = reason.chars();
+    chars
+        .next()
+        .map(|first| first.to_uppercase().chain(chars).collect())
+        .unwrap_or_default()
 }
 
 fn is_one_decimal_seconds(token: &str) -> bool {
@@ -197,20 +298,21 @@ fn parse_done_status(detail: &str) -> Option<(&'static str, Option<&str>, Option
     Some((feedback, app, seconds))
 }
 
-fn done_content(detail: &str) -> OverlayContent {
+fn done_content(detail: &str, lang: UiLanguage) -> OverlayContent {
+    let copy = overlay_copy(lang);
     if detail == TEST_COMPLETE {
         return OverlayContent {
-            text: TEST_COMPLETE.to_string(),
-            badge: "Done".to_string(),
+            text: copy.test_complete.to_string(),
+            badge: copy.done.to_string(),
             tone: Some(OverlayTone::Success),
             ..Default::default()
         };
     }
 
-    if RefineFailure::from_transcribed_status(detail).is_some() {
+    if let Some(failure) = RefineFailure::from_transcribed_status(detail) {
         return OverlayContent {
-            text: detail.to_string(),
-            badge: "Without AI".to_string(),
+            text: refine_failure_reason(failure, lang),
+            badge: copy.without_ai.to_string(),
             tone: Some(OverlayTone::Warn),
             ..Default::default()
         };
@@ -218,151 +320,149 @@ fn done_content(detail: &str) -> OverlayContent {
 
     let Some((feedback, app, seconds)) = parse_done_status(detail) else {
         return OverlayContent {
-            badge: PASTED_BADGE.to_string(),
+            badge: copy.pasted.to_string(),
             tone: Some(OverlayTone::Success),
             ..Default::default()
         };
     };
 
+    let is_audio = feedback == AUDIO_COPIED || feedback == AUDIO_PASTED;
     OverlayContent {
-        text: if feedback == AUDIO_COPIED {
-            "Audio file".to_string()
-        } else if feedback == AUDIO_PASTED {
-            app.map(|a| format!("into {a}"))
-                .unwrap_or_else(|| "Audio file".to_string())
-        } else {
-            app.map(|a| format!("into {a}")).unwrap_or_default()
+        text: match app.filter(|_| feedback != AUDIO_COPIED) {
+            Some(app) => format!("{} {app}", copy.into_app),
+            None if is_audio => copy.audio_file.to_string(),
+            None => String::new(),
         },
         badge: if feedback == COPIED || feedback == AUDIO_COPIED {
-            "Copied".to_string()
+            copy.copied.to_string()
         } else {
-            PASTED_BADGE.to_string()
+            copy.pasted.to_string()
         },
         tone: Some(OverlayTone::Success),
-        meta: seconds.map(|s| format!("{s} s")).unwrap_or_default(),
+        meta: seconds
+            .map(|s| match lang {
+                UiLanguage::En => format!("{s} s"),
+                UiLanguage::De => format!("{} s", s.replace('.', ",")),
+            })
+            .unwrap_or_default(),
         ..Default::default()
     }
 }
 
-/// Map a daemon state and optional text payload to what the overlay draws.
+fn error_content(detail: &str, max_chars: usize, lang: UiLanguage) -> OverlayContent {
+    let copy = overlay_copy(lang);
+    let warning = |badge: &str, text: String| OverlayContent {
+        text,
+        badge: badge.to_string(),
+        tone: Some(OverlayTone::Warn),
+        dismissible: true,
+        ..Default::default()
+    };
+    let delivery_text = || {
+        match lang {
+            UiLanguage::En => None,
+            UiLanguage::De => status_de::delivery_label(AppState::Error, Some(detail)),
+        }
+        .unwrap_or(detail)
+        .to_string()
+    };
+    if [
+        PASTE_FAILED_MACOS,
+        PASTE_FAILED_OTHER,
+        AUDIO_PASTE_FAILED_MACOS,
+        AUDIO_PASTE_FAILED_OTHER,
+        COPY_FAILED,
+    ]
+    .contains(&detail)
+    {
+        return warning(copy.not_pasted, delivery_text());
+    }
+    if detail == AUDIO_INTERRUPTED {
+        return warning(copy.interrupted, delivery_text());
+    }
+    if RefineFailure::from_audio_copied_status(detail).is_some() {
+        let text = match lang {
+            UiLanguage::En => detail.to_string(),
+            UiLanguage::De => status_de::label(AppState::Error, Some(detail), None),
+        };
+        return warning(copy.not_refined, text);
+    }
+
+    let message = error_text(detail, max_chars);
+    let offers_settings = SETTINGS_ERROR_LABELS.contains(&message.to_lowercase().as_str())
+        || message == PRO_LICENSE_INVALID;
+    OverlayContent {
+        text: match lang {
+            UiLanguage::En => message,
+            UiLanguage::De => german_error_text(detail, message),
+        },
+        badge: copy.error.to_string(),
+        tone: Some(OverlayTone::Error),
+        dismissible: true,
+        meta: if offers_settings {
+            copy.settings.to_string()
+        } else {
+            String::new()
+        },
+        action: offers_settings.then_some(OverlayAction::Settings),
+        ..Default::default()
+    }
+}
+
+/// Map a daemon state and optional text payload to what the overlay draws in `lang`.
+///
+/// Payloads are always English; see `transcript_delivery` and `daemon_status_feedback`.
 pub fn describe_overlay_content(
     state: AppState,
     text: Option<&str>,
     max_chars: usize,
+    lang: UiLanguage,
 ) -> OverlayContent {
     let detail = normalize_daemon_status_text(text);
+    let copy = overlay_copy(lang);
+    let progress = |bars, text: &str, meta: &str| OverlayContent {
+        bars,
+        text: text.to_string(),
+        meta: meta.to_string(),
+        ..Default::default()
+    };
 
     match state {
+        AppState::Listening => progress(OverlayBarMode::Low, copy.listening, ""),
         AppState::Recording => OverlayContent {
-            bars: OverlayBarMode::Level,
-            text: overlay_state_text(AppState::Recording)
-                .unwrap_or("Recording")
-                .to_string(),
             emphasized: true,
-            ..Default::default()
+            ..progress(OverlayBarMode::Level, copy.recording, "")
         },
-        AppState::Loading => OverlayContent {
-            bars: OverlayBarMode::Line,
-            text: loading_text(&detail, max_chars),
-            ..Default::default()
-        },
-        AppState::Transcribing if detail == SAVING_AUDIO => OverlayContent {
-            bars: OverlayBarMode::Line,
-            text: SAVING_AUDIO.to_string(),
-            ..Default::default()
-        },
-        AppState::Transcribing if detail.starts_with("Downloading ") => OverlayContent {
-            bars: OverlayBarMode::Line,
-            text: truncate_overlay_text(&ensure_progress_ellipsis(&detail), max_chars),
-            ..Default::default()
-        },
-        AppState::Transcribing if detail.ends_with(THEN_REFINING) => OverlayContent {
-            bars: OverlayBarMode::Phase1,
-            text: overlay_state_text(AppState::Transcribing)
-                .unwrap_or("Transcribing…")
-                .to_string(),
-            meta: "1 of 2".to_string(),
-            ..Default::default()
-        },
-        AppState::Refining => OverlayContent {
-            bars: OverlayBarMode::Phase2,
-            text: overlay_state_text(AppState::Refining)
-                .unwrap_or("Refining…")
-                .to_string(),
-            meta: "2 of 2".to_string(),
-            ..Default::default()
-        },
-        AppState::Listening => OverlayContent {
-            bars: OverlayBarMode::Low,
-            text: overlay_state_text(AppState::Listening)
-                .unwrap_or("Listening…")
-                .to_string(),
-            ..Default::default()
-        },
-        AppState::Transcribing => OverlayContent {
-            bars: OverlayBarMode::Line,
-            text: overlay_state_text(AppState::Transcribing)
-                .unwrap_or("Transcribing…")
-                .to_string(),
-            ..Default::default()
-        },
-        AppState::Done => done_content(&detail),
+        AppState::Loading => progress(
+            OverlayBarMode::Line,
+            &loading_text(&detail, max_chars, lang),
+            "",
+        ),
+        AppState::Transcribing if detail == SAVING_AUDIO => {
+            progress(OverlayBarMode::Line, copy.saving_audio, "")
+        }
+        AppState::Transcribing if detail.starts_with("Downloading ") => {
+            let label = match lang {
+                UiLanguage::En => None,
+                UiLanguage::De => status_de::download_label(&detail),
+            }
+            .unwrap_or(detail);
+            let text = truncate_overlay_text(&ensure_progress_ellipsis(&label), max_chars);
+            progress(OverlayBarMode::Line, &text, "")
+        }
+        AppState::Transcribing if detail.ends_with(THEN_REFINING) => {
+            progress(OverlayBarMode::Phase1, copy.transcribing, copy.step_one)
+        }
+        AppState::Transcribing => progress(OverlayBarMode::Line, copy.transcribing, ""),
+        AppState::Refining => progress(OverlayBarMode::Phase2, copy.refining, copy.step_two),
+        AppState::Done => done_content(&detail, lang),
         AppState::NoSpeech => OverlayContent {
-            text: NO_SPEECH_TEXT.to_string(),
-            badge: "No speech".to_string(),
+            text: copy.nothing_pasted.to_string(),
+            badge: copy.no_speech.to_string(),
             tone: Some(OverlayTone::Warn),
             ..Default::default()
         },
-        AppState::Error => {
-            if detail == PASTE_FAILED_MACOS
-                || detail == PASTE_FAILED_OTHER
-                || detail == AUDIO_PASTE_FAILED_MACOS
-                || detail == AUDIO_PASTE_FAILED_OTHER
-                || detail == COPY_FAILED
-            {
-                return OverlayContent {
-                    text: detail,
-                    badge: "Not pasted".to_string(),
-                    tone: Some(OverlayTone::Warn),
-                    dismissible: true,
-                    ..Default::default()
-                };
-            }
-            if detail == AUDIO_INTERRUPTED {
-                return OverlayContent {
-                    text: detail,
-                    badge: "Interrupted".to_string(),
-                    tone: Some(OverlayTone::Warn),
-                    dismissible: true,
-                    ..Default::default()
-                };
-            }
-            if RefineFailure::from_audio_copied_status(&detail).is_some() {
-                return OverlayContent {
-                    text: detail,
-                    badge: "Not refined".to_string(),
-                    tone: Some(OverlayTone::Warn),
-                    dismissible: true,
-                    ..Default::default()
-                };
-            }
-            let message = error_text(&detail, max_chars);
-            let offers_settings = SETTINGS_ERROR_LABELS.contains(&message.to_lowercase().as_str())
-                || message == PRO_LICENSE_INVALID;
-            OverlayContent {
-                text: message,
-                badge: "Error".to_string(),
-                tone: Some(OverlayTone::Error),
-                dismissible: true,
-                meta: if offers_settings {
-                    "Settings".to_string()
-                } else {
-                    String::new()
-                },
-                action: offers_settings.then_some(OverlayAction::Settings),
-                ..Default::default()
-            }
-        }
+        AppState::Error => error_content(&detail, max_chars, lang),
         AppState::Idle => OverlayContent::default(),
     }
 }
@@ -370,7 +470,12 @@ pub fn describe_overlay_content(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn describe_overlay_content(state: AppState, text: Option<&str>, max: usize) -> OverlayContent {
+        super::describe_overlay_content(state, text, max, UiLanguage::En)
+    }
     use crate::daemon_status_feedback::PRO_QUOTA_EXHAUSTED;
+    use crate::state::DaemonErrorCode;
 
     #[test]
     fn transcribing_and_refining_phases_and_done_outcomes_match_contract() {
@@ -423,6 +528,180 @@ mod tests {
     }
 
     #[test]
+    fn german_overlay_translates_every_text_and_keeps_layout_and_actions() {
+        let both = |state, detail: Option<&str>| {
+            let en = super::describe_overlay_content(state, detail, 72, UiLanguage::En);
+            let de = super::describe_overlay_content(state, detail, 72, UiLanguage::De);
+            assert_eq!(
+                (de.bars, de.tone, de.dismissible, de.action, de.emphasized),
+                (en.bars, en.tone, en.dismissible, en.action, en.emphasized)
+            );
+            assert_eq!(de.meta.is_empty(), en.meta.is_empty());
+            (de.badge, de.text, de.meta)
+        };
+        let cases = [
+            (AppState::Listening, None, "", "Höre zu…", ""),
+            (AppState::Recording, None, "", "Aufnahme läuft", ""),
+            (AppState::Loading, None, "", "Wird vorbereitet…", ""),
+            (
+                AppState::Loading,
+                Some("Loading parakeet"),
+                "",
+                "Lade parakeet…",
+                "",
+            ),
+            (
+                AppState::Loading,
+                Some("Starting up..."),
+                "",
+                "PulseScribe startet…",
+                "",
+            ),
+            (AppState::Transcribing, None, "", "Transkribiere…", ""),
+            (
+                AppState::Transcribing,
+                Some(SAVING_AUDIO),
+                "",
+                "Speichere Audiodatei…",
+                "",
+            ),
+            (
+                AppState::Transcribing,
+                Some("Downloading parakeet (1/3, 45%)"),
+                "",
+                "Lade parakeet (1/3, 45%)…",
+                "",
+            ),
+            (
+                AppState::Transcribing,
+                Some("Transcribing, then refining"),
+                "",
+                "Transkribiere…",
+                "1 von 2",
+            ),
+            (AppState::Refining, None, "", "Bearbeite Text…", "2 von 2"),
+            (
+                AppState::Done,
+                Some("Transcript pasted into Mail · 1.2 s"),
+                "Eingefügt",
+                "in Mail",
+                "1,2 s",
+            ),
+            (AppState::Done, Some(COPIED), "Kopiert", "", ""),
+            (
+                AppState::Done,
+                Some(AUDIO_COPIED),
+                "Kopiert",
+                "Audiodatei",
+                "",
+            ),
+            (
+                AppState::Done,
+                Some(TEST_COMPLETE),
+                "Fertig",
+                "Test abgeschlossen",
+                "",
+            ),
+            (
+                AppState::NoSpeech,
+                None,
+                "Keine Sprache",
+                "Nichts eingefügt",
+                "",
+            ),
+            (
+                AppState::Error,
+                Some(PASTE_FAILED_MACOS),
+                "Nicht eingefügt",
+                "Kopiert — ⌘V drücken",
+                "",
+            ),
+            (
+                AppState::Error,
+                Some(AUDIO_INTERRUPTED),
+                "Unterbrochen",
+                "Aufnahme unterbrochen — Audio kopiert",
+                "",
+            ),
+            (
+                AppState::Error,
+                Some("DEEPGRAM_API_KEY missing"),
+                "Fehler",
+                "API-Schlüssel fehlt",
+                "Einstellungen",
+            ),
+            (
+                AppState::Error,
+                Some("Could not reach the transcription service"),
+                "Fehler",
+                "Transkriptionsdienst nicht erreichbar",
+                "",
+            ),
+            (
+                AppState::Error,
+                None,
+                "Fehler",
+                "Etwas ist schiefgelaufen",
+                "",
+            ),
+            // Unknown details are more useful than a generic German message.
+            (
+                AppState::Error,
+                Some("custom failure"),
+                "Fehler",
+                "custom failure",
+                "",
+            ),
+        ];
+        for (state, detail, badge, text, meta) in cases {
+            assert_eq!(
+                both(state, detail),
+                (badge.to_owned(), text.to_owned(), meta.to_owned()),
+                "{state:?} {detail:?}"
+            );
+        }
+
+        let failure = RefineFailure::Unreachable;
+        assert_eq!(
+            both(AppState::Done, Some(&failure.transcribed_status())),
+            (
+                "Ohne KI".to_owned(),
+                "Server nicht erreichbar".to_owned(),
+                String::new()
+            )
+        );
+        assert_eq!(
+            both(AppState::Error, Some(&failure.audio_copied_status())).1,
+            "Audio kopiert: Server nicht erreichbar"
+        );
+    }
+
+    #[test]
+    fn german_errors_translate_every_known_code_label() {
+        for code in [
+            DaemonErrorCode::MissingApiKey,
+            DaemonErrorCode::Busy,
+            DaemonErrorCode::Timeout,
+            DaemonErrorCode::InvalidProvider,
+            DaemonErrorCode::InputMonitoring,
+            DaemonErrorCode::AccessibilityPermission,
+            DaemonErrorCode::MicrophonePermission,
+            DaemonErrorCode::MicrophoneUnavailable,
+            DaemonErrorCode::Connection,
+            DaemonErrorCode::MissingDependency,
+        ] {
+            // The daemon sends the English label as detail.
+            let label = error_code_label(code);
+            let content =
+                super::describe_overlay_content(AppState::Error, label, 72, UiLanguage::De);
+            assert_eq!(
+                Some(content.text.as_str()),
+                status_de::error_code_label(code)
+            );
+        }
+    }
+
+    #[test]
     fn errors_offer_settings_link_and_handle_delivery_failures() {
         let missing_key =
             describe_overlay_content(AppState::Error, Some("DEEPGRAM_API_KEY missing"), 72);
@@ -460,7 +739,7 @@ mod tests {
             let transcribed = failure.transcribed_status();
             let content = describe_overlay_content(AppState::Done, Some(&transcribed), 72);
             assert_eq!(content.badge, "Without AI");
-            assert_eq!(content.text, transcribed);
+            assert!(content.text.eq_ignore_ascii_case(failure.reason()));
             assert_eq!(content.tone, Some(OverlayTone::Warn));
         }
 

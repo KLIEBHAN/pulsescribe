@@ -330,7 +330,7 @@ impl MacOsOverlay {
             NSButton::alloc(mtm),
             CGRect::new(CGPoint::new(0.0, 0.0), CGSize::new(60.0, 22.0)),
         );
-        settings_button.setTitle(&NSString::from_str("Settings"));
+        settings_button.setTitle(&NSString::from_str(""));
         settings_button.setBordered(false);
         settings_button.setFont(Some(&NSFont::systemFontOfSize_weight(
             META_FONT_SIZE,
@@ -585,6 +585,8 @@ impl OverlayInner {
         let show_meta_label = !show_settings_btn && !snap.display_meta.is_empty();
         let meta_width = if show_settings_btn {
             self.meta_label.setHidden(true);
+            self.settings_button
+                .setTitle(&NSString::from_str(&snap.display_meta));
             self.settings_button.setHidden(false);
             self.settings_button.fittingSize().width.ceil().max(54.0)
         } else if show_meta_label {
