@@ -2180,7 +2180,7 @@ function renderModelsView() {
       controls.append(
         el("button", {
           type: "button",
-          className: "btn btn-sm btn-primary",
+          className: "btn btn-sm",
           onClick: async () => {
             clearError();
             state.localDownloadsInFlight.add(m.id);
@@ -2498,14 +2498,17 @@ function renderHistoryList(container) {
   const sections = [];
   for (const [day, items] of groups.entries()) {
     const rows = items.map((entry) => {
-      const metaParts = [formatTimeOnly(entry.timestamp), entry.mode, entry.language, entry.app].filter(Boolean);
+      const mode = entry.mode === "audio_clipboard"
+        ? t("recordingMode.short.audio_clipboard")
+        : entry.mode;
+      const metaParts = [formatTimeOnly(entry.timestamp), mode, entry.language, entry.app].filter(Boolean);
       return el("div", { className: "panel-row" }, [
         el("div", { className: "row-copy" }, [
           el("div", { className: "history-text", text: entry.text }),
           el("div", { className: "row-sub tabular" }, [
             el("span", { text: metaParts.join(" · ") }),
             entry.refined ? " " : null,
-            entry.refined ? el("span", { className: "badge badge-success", text: t("history.refinedBadge") }) : null,
+            entry.refined ? el("span", { className: "badge badge-neutral", text: t("history.refinedBadge") }) : null,
           ]),
         ]),
         el("div", { className: "row-ctrl" }, [

@@ -264,6 +264,9 @@ html, body {
   gap: 24px;
 }
 
+/* Auto margins would shrink a nested stack to its content. */
+.page-stack > .page-stack { width: 100%; }
+
 /* === Section & Panel === */
 .section { display: flex; flex-direction: column; gap: 8px; }
 .section-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
@@ -418,6 +421,8 @@ html, body {
   line-height: 1.5;
   resize: vertical;
 }
+/* Fills the page: the rest is topbar, tabs, panel head and paddings. */
+#prompt-editor { min-height: max(180px, calc(100dvh - 268px)); }
 
 .field-grid {
   display: grid;

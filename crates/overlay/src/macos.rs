@@ -175,6 +175,7 @@ struct OverlayInner {
     line_secondary: Retained<CALayer>,
     shimmer_clip: Retained<CALayer>,
     shimmer_gradient: Retained<CAGradientLayer>,
+    badge_background: Retained<CALayer>,
     badge_label: Retained<NSTextField>,
     main_label: Retained<NSTextField>,
     meta_label: Retained<NSTextField>,
@@ -294,14 +295,14 @@ impl MacOsOverlay {
         shimmer_clip.addSublayer(&shimmer_gradient);
         root_layer.addSublayer(&shimmer_clip);
 
-        // Outcome badge pill (`Pasted`, `Copied`, `No speech`, `Error`, `Not pasted`).
+        // Outcome badge pill (`Pasted`, `Copied`, `No speech`, `Error`, `Not pasted`). The pill is
+        // its own layer, because a text field draws its text at the top of a taller frame.
+        let badge_background = CALayer::layer();
+        badge_background.setCornerRadius(BADGE_CORNER_RADIUS);
+        badge_background.setHidden(true);
+        root_layer.addSublayer(&badge_background);
         let badge_label = make_label(mtm, BADGE_FONT_SIZE, unsafe { NSFontWeightSemibold });
         badge_label.setAlignment(NSTextAlignment::Center);
-        badge_label.setWantsLayer(true);
-        if let Some(layer) = badge_label.layer() {
-            layer.setCornerRadius(BADGE_CORNER_RADIUS);
-            layer.setMasksToBounds(true);
-        }
         badge_label.setHidden(true);
         root_view.addSubview(&badge_label);
 
@@ -377,6 +378,7 @@ impl MacOsOverlay {
             line_secondary,
             shimmer_clip,
             shimmer_gradient,
+            badge_background,
             badge_label,
             main_label,
             meta_label,
@@ -560,19 +562,16 @@ impl OverlayInner {
         });
 
         let has_badge = !snap.content.badge.is_empty();
+        let badge_colors = snap
+            .content
+            .tone
+            .unwrap_or(OverlayTone::Success)
+            .badge_colors();
         let badge_width = if has_badge {
-            let (bg_hex, fg_hex) = snap
-                .content
-                .tone
-                .unwrap_or(OverlayTone::Success)
-                .badge_colors();
             self.badge_label
                 .setStringValue(&NSString::from_str(&snap.content.badge));
             self.badge_label
-                .setTextColor(Some(&ns_color_from_hex(fg_hex, 1.0)));
-            self.badge_label.setDrawsBackground(true);
-            self.badge_label
-                .setBackgroundColor(Some(&ns_color_from_hex(bg_hex, 1.0)));
+                .setTextColor(Some(&ns_color_from_hex(badge_colors.1, 1.0)));
             self.badge_label.setHidden(false);
             let fit = self.badge_label.fittingSize();
             (fit.width.ceil() + 2.0 * BADGE_PADDING_H).max(40.0)
@@ -654,13 +653,21 @@ impl OverlayInner {
         CATransaction::setDisableActions(true);
 
         if has_badge {
-            let fit_h = self.badge_label.fittingSize().height.ceil();
-            let badge_h = (fit_h + 2.0 * BADGE_PADDING_V).max(BADGE_FONT_SIZE + 6.0);
-            self.badge_label.setFrame(CGRect::new(
-                CGPoint::new(layout.status_x, (center_y - badge_h / 2.0).round()),
+            let text_h = self.badge_label.fittingSize().height.ceil();
+            let badge_h = (text_h + 2.0 * BADGE_PADDING_V).max(BADGE_FONT_SIZE + 6.0);
+            let badge_y = (center_y - badge_h / 2.0).round();
+            self.badge_background
+                .setBackgroundColor(Some(&cg_color_from_hex(badge_colors.0, 1.0)));
+            self.badge_background.setFrame(CGRect::new(
+                CGPoint::new(layout.status_x, badge_y),
                 CGSize::new(badge_width, badge_h),
             ));
+            self.badge_label.setFrame(CGRect::new(
+                CGPoint::new(layout.status_x, badge_y + (badge_h - text_h) / 2.0),
+                CGSize::new(badge_width, text_h),
+            ));
         }
+        self.badge_background.setHidden(!has_badge);
 
         let text_h = if snap.live_text_active && snap.live_line_count > 1 {
             (LIVE_TEXT_LINE_PITCH * (snap.live_line_count as f64) + 2.0)
@@ -679,7 +686,12 @@ impl OverlayInner {
         ));
 
         if let Some(meta_x) = layout.meta_x {
-            let h = 20.0;
+            // The label draws at the top of its frame, the button centers its title.
+            let h = if show_settings_btn {
+                20.0
+            } else {
+                self.meta_label.fittingSize().height.ceil()
+            };
             let frame = CGRect::new(
                 CGPoint::new(meta_x, (center_y - h / 2.0).round()),
                 CGSize::new(meta_width, h),
