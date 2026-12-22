@@ -159,7 +159,10 @@ function renderResultStats() {
     parts.push(`${providerShortLabel(res.provider)} · ${res.model}`);
   }
   if (typeof res.elapsed_secs === "number" && res.elapsed_secs > 0) {
-    parts.push(t("file.elapsedSecs", { secs: res.elapsed_secs.toFixed(1) }));
+    parts.push(t("file.elapsedSecs", { secs: res.elapsed_secs.toLocaleString(document.documentElement.lang || "en", {
+      minimumFractionDigits: 1,
+      maximumFractionDigits: 1,
+    }) }));
   }
   if (trimmed) parts.push(countText);
   dom.resultStats.textContent = parts.join(" · ");

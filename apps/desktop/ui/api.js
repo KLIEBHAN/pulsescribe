@@ -337,13 +337,19 @@ function createPreviewStore() {
           : [];
         const conflictingPeer = peers.find((p) => p === norm);
         if (conflictingPeer) {
-          return { normalized: norm, level: "error", message: `Conflicts with ${conflictingPeer}.` };
+          return { normalized: norm, level: "error", message: `Conflicts with another hotkey (${conflictingPeer}).` };
         }
         if (current && norm === current) return { normalized: norm, level: "ok", message: null };
         if (norm.includes("bogus")) return { normalized: norm, level: "error", message: "Unknown key: bogus" };
         if (norm === "cmd+space") return { normalized: norm, level: "error", message: "Shortcut is already reserved by macOS." };
         return { normalized: norm, level: "ok", message: null };
       }
+      case "set_unsaved_changes":
+        window.__unsaved = args.unsaved;
+        return null;
+      case "close_main_window":
+        window.__closed = true;
+        return null;
       case "check_permissions":
         return { ...permissions };
       case "request_permission":

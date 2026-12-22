@@ -41,6 +41,9 @@ const STRINGS = {
     "common.dismissError": "Dismiss error",
     "common.discard": "Discard",
     "common.saveChanges": "Save changes",
+    "common.save": "Save",
+    "unsaved.title": "Save changes?",
+    "unsaved.message": "There are unsaved changes in: {pages}.",
     "common.unsavedChanges": "Unsaved changes",
     "common.unsavedWithKeys": "Unsaved settings and API key updates",
     "common.refresh": "Refresh",
@@ -63,8 +66,6 @@ const STRINGS = {
     "action.cancelDictation": "Cancel Dictation",
     "action.unloadRam": "Unload RAM",
     "action.resetDefaults": "Reset Defaults",
-    "action.savePrompts": "Save Prompts",
-    "action.saveVocabulary": "Save Vocabulary",
     "action.clearAll": "Clear All",
     "action.configFolder": "Config Folder",
     "action.exportDiagnostics": "Export Diagnostics",
@@ -230,7 +231,6 @@ const STRINGS = {
     "apiKey.placeholderPaste": "Paste key…",
     "apiKey.markedForRemoval": "Marked {label} for removal — click Save changes",
 
-    "settings.fixHotkey": "Fix the invalid hotkey before saving.",
     "settings.saved": "Settings saved and reloaded",
     "settings.savedPartial": "Settings saved — newer edits remain unsaved",
 
@@ -307,6 +307,8 @@ const STRINGS = {
     "history.emptyMatchDesc": "Try a different search query or switch the filter back to All.",
     "history.emptyDesc": "Your recent dictations will appear here automatically after your first transcription.",
     "history.refinedBadge": "Refined",
+    "history.showMore": "Show more",
+    "history.showLess": "Show less",
     "history.copyAria": "Copy transcript",
     "history.copiedToast": "Copied transcript to clipboard",
     "history.deleteAria": "Delete transcript",
@@ -350,7 +352,7 @@ const STRINGS = {
     "onboarding.testCancel": "Cancel Test",
     "onboarding.testStart": "Start Test Dictation",
     "onboarding.readyTitle": "PulseScribe is ready",
-    "onboarding.readyDesc": "Close this window anytime — PulseScribe keeps running silently in your menu bar / system tray with zero WebView RAM.",
+    "onboarding.readyDesc": "Close this window anytime — PulseScribe keeps running in the menu bar (macOS) or system tray (Windows).",
     "onboarding.toggleLabel": "Toggle: ",
     "onboarding.holdLabel": " · Hold: ",
     "onboarding.finish": "Finish Setup",
@@ -464,6 +466,9 @@ const STRINGS = {
     "common.dismissError": "Fehlermeldung schließen",
     "common.discard": "Verwerfen",
     "common.saveChanges": "Änderungen speichern",
+    "common.save": "Speichern",
+    "unsaved.title": "Änderungen speichern?",
+    "unsaved.message": "Noch nicht gespeichert: {pages}.",
     "common.unsavedChanges": "Ungespeicherte Änderungen",
     "common.unsavedWithKeys": "Ungespeicherte Einstellungen und API-Schlüssel",
     "common.refresh": "Aktualisieren",
@@ -486,8 +491,6 @@ const STRINGS = {
     "action.cancelDictation": "Diktat abbrechen",
     "action.unloadRam": "RAM leeren",
     "action.resetDefaults": "Zurücksetzen",
-    "action.savePrompts": "Prompts speichern",
-    "action.saveVocabulary": "Vokabular speichern",
     "action.clearAll": "Alle löschen",
     "action.configFolder": "Konfigurationsordner",
     "action.exportDiagnostics": "Diagnose exportieren",
@@ -653,7 +656,6 @@ const STRINGS = {
     "apiKey.placeholderPaste": "Schlüssel einfügen…",
     "apiKey.markedForRemoval": "{label} zum Entfernen vorgemerkt — auf Änderungen speichern klicken",
 
-    "settings.fixHotkey": "Bitte ungültiges Tastenkürzel vor dem Speichern korrigieren.",
     "settings.saved": "Einstellungen gespeichert und neu geladen",
     "settings.savedPartial": "Einstellungen gespeichert — neuere Änderungen sind noch ungespeichert",
 
@@ -730,6 +732,8 @@ const STRINGS = {
     "history.emptyMatchDesc": "Versuche einen anderen Suchbegriff oder stelle den Filter zurück auf Alle.",
     "history.emptyDesc": "Deine letzten Diktate erscheinen hier automatisch nach der ersten Transkription.",
     "history.refinedBadge": "Bearbeitet",
+    "history.showMore": "Mehr anzeigen",
+    "history.showLess": "Weniger anzeigen",
     "history.copyAria": "Transkript kopieren",
     "history.copiedToast": "Transkript in die Zwischenablage kopiert",
     "history.deleteAria": "Transkript löschen",
@@ -773,7 +777,7 @@ const STRINGS = {
     "onboarding.testCancel": "Test abbrechen",
     "onboarding.testStart": "Testdiktat starten",
     "onboarding.readyTitle": "PulseScribe ist bereit",
-    "onboarding.readyDesc": "Du kannst dieses Fenster jederzeit schließen — PulseScribe läuft lautlos in der Menüleiste bzw. im System-Tray ohne WebView-RAM weiter.",
+    "onboarding.readyDesc": "Du kannst dieses Fenster jederzeit schließen — PulseScribe läuft in der Menüleiste (macOS) oder im Infobereich (Windows) weiter.",
     "onboarding.toggleLabel": "Umschalten: ",
     "onboarding.holdLabel": " · Halten: ",
     "onboarding.finish": "Einrichtung abschließen",
@@ -1143,6 +1147,41 @@ export function localizeDaemonStatus(app) {
     || t("diag.allReady");
 
   return { label, hint };
+}
+
+// Mirrors the messages in `crates/core/src/hotkey.rs` and `commands.rs`.
+const DE_HOTKEY_MESSAGES = new Map([
+  ["The hotkey is empty.", "Das Kürzel ist leer."],
+  ["Invalid format.", "Ungültiges Format."],
+  ["Use exactly one non-modifier key.", "Neben Strg, Alt, Umschalt und Win ist nur eine Taste möglich."],
+  ["Toggle and Hold can't use the same hotkey.", "Umschalten und Halten brauchen verschiedene Kürzel."],
+  ["Toggle and Hold can't overlap.", "Umschalten und Halten überschneiden sich."],
+  ["Hotkeys can't use the same shortcut.", "Dieses Kürzel ist schon vergeben."],
+  ["Hotkeys can't overlap.", "Das Kürzel überschneidet sich mit einem anderen."],
+  [
+    "This hotkey needs Input Monitoring (System Settings → Privacy & Security).",
+    "Dieses Kürzel braucht die Eingabeüberwachung (Systemeinstellungen → Datenschutz & Sicherheit).",
+  ],
+  [
+    "macOS blocks this combination as a global hotkey. PulseScribe uses Input Monitoring instead.",
+    "macOS sperrt diese Kombination. PulseScribe nutzt stattdessen die Eingabeüberwachung.",
+  ],
+  [
+    "macOS blocks this combination as a global hotkey. Allow Input Monitoring or choose another hotkey.",
+    "macOS sperrt diese Kombination. Erlaube die Eingabeüberwachung oder wähle ein anderes Kürzel.",
+  ],
+]);
+const DE_HOTKEY_PATTERNS = [
+  [/^Unknown (?:key|modifier): (.*)$/, "Unbekannte Taste: $1"],
+  [/^Conflicts with (?:another|the other) hotkey \((.*)\)\.$/, "Überschneidet sich mit einem anderen Kürzel ($1)."],
+];
+
+export function localizeHotkeyMessage(message) {
+  if (!message || currentLang !== "de") return message ?? null;
+  const known = DE_HOTKEY_MESSAGES.get(message);
+  if (known) return known;
+  const pattern = DE_HOTKEY_PATTERNS.find(([re]) => re.test(message));
+  return pattern ? message.replace(pattern[0], pattern[1]) : message;
 }
 
 export function localizePromptContext(ctx) {
