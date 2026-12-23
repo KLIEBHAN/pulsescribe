@@ -18,8 +18,8 @@ use std::sync::Arc;
 use pulsescribe_daemon::DaemonEvent;
 
 pub use model::{
-    OverlayActionEvent, OverlayCommand, OverlayModel, OverlaySnapshot, OverlayTick,
-    OverlayTimerMode, OVERLAY_MARGIN_BOTTOM, WAVE_HEIGHT_UPDATE_EPSILON,
+    OverlayActionEvent, OverlayBody, OverlayCommand, OverlayModel, OverlaySnapshot, OverlayText,
+    OverlayTick, OverlayTimerMode, OVERLAY_MARGIN_BOTTOM, WAVE_HEIGHT_UPDATE_EPSILON,
 };
 
 /// Internal transport trait letting [`OverlayHandle`] stay `Clone + Send + Sync` across backends.

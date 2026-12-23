@@ -144,19 +144,19 @@ PULSESCRIBE_TOGGLE_HOTKEY=ctrl+alt+r # Windows Standard
 
 ### Visuelles Feedback
 
-Das Overlay ist monochrom; Farbe markiert nur Ergebnisse.
+Das Overlay ist monochrom; Farbe markiert nur Ergebnisse. Die Statuszeile bleibt immer an derselben Stelle; Live-Text und Fehler erscheinen darüber.
 
 | Status | Overlay | Bedeutung |
 |--------|---------|-----------|
-| Listening | Ruhende niedrige Balken, „Listening…“ | Hotkey gedrückt, wartet auf Sprache |
-| Recording | Balken folgen der Stimme, Live-Text | Sprache erkannt, Aufnahme läuft |
+| Listening | Gedimmtes Mikrofon, niedrige Balken, „Höre zu…“ | Hotkey gedrückt, wartet auf Sprache |
+| Recording | Balken folgen der Stimme, Live-Text über der Statuszeile | Sprache erkannt, Aufnahme läuft |
 | Preparing / Transcribing / Refining | Linie mit wanderndem Lichtschimmer, Statustext | Modell lädt, Text wird verarbeitet, LLM-Nachbearbeitung |
-| Done | Grünes Badge „Pasted“ | Text eingefügt |
-| No speech | Gelbes Badge „No speech“ | Nichts eingefügt |
-| Paste/Copy fehlgeschlagen | Gelbes Badge „Not pasted“, × | Transkript kopiert bzw. über „Letztes Transkript kopieren“ verfügbar |
-| Error | Rotes Badge „Error“, × | Fehler aufgetreten |
+| Done | Grüner Haken, „Eingefügt“ | Text eingefügt |
+| No speech | Gelbes Warnsymbol, „Keine Sprache“ | Nichts eingefügt |
+| Paste/Copy fehlgeschlagen | Gelb „Nicht eingefügt“ mit nächstem Schritt, × | Transkript kopiert bzw. über „Letztes Transkript kopieren“ verfügbar |
+| Error | Rot „Fehler“ mit Ursache und nächstem Schritt, × | Fehler aufgetreten |
 
-Fehler und fehlgeschlagenes Einfügen/Kopieren bleiben sichtbar, bis du auf das Overlay klickst oder die nächste Aufnahme startest; sonst gehen Klicks durch das Overlay hindurch.
+Fehler und fehlgeschlagenes Einfügen/Kopieren bleiben sichtbar, bis du auf × klickst oder die nächste Aufnahme startest; sonst gehen Klicks durch das Overlay hindurch.
 
 ---
 

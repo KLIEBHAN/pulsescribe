@@ -144,19 +144,19 @@ PULSESCRIBE_TOGGLE_HOTKEY=ctrl+alt+r # Windows default
 
 ### Visual Feedback
 
-The overlay is monochrome; color only marks outcomes.
+The overlay is monochrome; color only marks outcomes. The status line always stays in the same place; live text and errors appear above it.
 
 | Status | Overlay | Meaning |
 |--------|---------|---------|
-| Listening | Static low bars, "Listening…" | Hotkey pressed, waiting for speech |
-| Recording | Bars follow your voice, live text | Speech detected, recording |
+| Listening | Dimmed microphone, low bars, "Listening…" | Hotkey pressed, waiting for speech |
+| Recording | Bars follow your voice, live text above the status line | Speech detected, recording |
 | Preparing / Transcribing / Refining | Line with a soft light sweeping across, status text | Model loading, processing, LLM post-processing |
-| Done | Green "Pasted" badge | Text pasted |
-| No speech | Amber "No speech" badge | Nothing was pasted |
-| Paste/copy failed | Amber "Not pasted" badge, × | Transcript copied or available via Copy Last Transcript |
-| Error | Red "Error" badge, × | Error occurred |
+| Done | Green check mark, "Pasted" | Text pasted |
+| No speech | Amber warning icon, "No speech" | Nothing was pasted |
+| Paste/copy failed | Amber "Not pasted" with the next step, × | Transcript copied or available via Copy Last Transcript |
+| Error | Red "Error" with cause and next step, × | Error occurred |
 
-Errors and paste/copy failures stay visible until you click the overlay or start the next recording; otherwise clicks pass through the overlay.
+Errors and paste/copy failures stay visible until you click × or start the next recording; otherwise clicks pass through the overlay.
 
 ---
 

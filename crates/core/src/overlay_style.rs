@@ -1,43 +1,46 @@
-//! Shared visual constants, colors, shimmer track geometry, and horizontal layout
-//! for the macOS and Windows recording overlays.
+//! Shared visual constants, colors, shimmer track geometry, and layout for the macOS and Windows
+//! recording overlays.
 //!
-//! Mirrors `ui/overlay_style.py`.
+//! The overlay is a card of fixed width. Its status row sits at the bottom edge in every state and
+//! never moves; live text or an error message is placed above it and lets the card grow upwards.
 
 use serde::{Deserialize, Serialize};
 
 use crate::animation::{BAR_COUNT, BAR_GAP, BAR_WIDTH};
 
-pub const OVERLAY_HEIGHT: f64 = 44.0;
-pub const OVERLAY_CORNER_RADIUS: f64 = 3.0;
+pub const OVERLAY_WIDTH: f64 = 440.0;
+pub const OVERLAY_CORNER_RADIUS: f64 = 12.0;
 pub const OVERLAY_PADDING_H: f64 = 16.0;
-pub const OVERLAY_GAP: f64 = 12.0;
-pub const OVERLAY_WIDTH: f64 = 400.0;
-pub const OVERLAY_MAX_WIDTH_RATIO: f64 = 0.75;
-pub const STATUS_SLOT_WIDTH: f64 = 84.0;
-pub const TEXT_FADE_WIDTH: f64 = 30.0;
+pub const OVERLAY_GAP: f64 = 10.0;
 
-pub const LIVE_TEXT_WIDTH: f64 = 560.0;
-pub const LIVE_TEXT_HEIGHT: f64 = 62.0;
-pub const LIVE_TEXT_LINES: usize = 2;
-pub const LIVE_TEXT_LINE_PITCH: f64 = 19.0;
+pub const STATUS_ROW_HEIGHT: f64 = 44.0;
+pub const STATUS_ICON_SIZE: f64 = 16.0;
 
-pub const BACKGROUND_COLOR: &str = "#1b1b1b";
-pub const BORDER_COLOR: &str = "#333333";
+/// Text above the status row.
+pub const BODY_WIDTH: f64 = OVERLAY_WIDTH - 2.0 * OVERLAY_PADDING_H;
+pub const BODY_PADDING_TOP: f64 = 13.0;
+pub const BODY_PADDING_BOTTOM: f64 = 12.0;
+pub const BODY_FONT_SIZE: f64 = 15.0;
+pub const LIVE_TEXT_LINES: usize = 3;
+pub const LIVE_TEXT_LINE_HEIGHT: f64 = 22.0;
+
+pub const BACKGROUND_COLOR: &str = "#161616";
+pub const BORDER_COLOR: &str = "#373737";
+pub const DIVIDER_COLOR: &str = "#2b2b2b";
 pub const TEXT_COLOR: &str = "#ececec";
-pub const MUTED_TEXT_COLOR: &str = "#949494";
-pub const INTERIM_TEXT_COLOR: &str = "#9a9a9a";
+pub const MUTED_TEXT_COLOR: &str = "#a3a3a3";
 
 pub const TEXT_FONT_SIZE: f64 = 13.0;
-pub const BADGE_FONT_SIZE: f64 = 12.5;
 pub const META_FONT_SIZE: f64 = 12.5;
-pub const META_TEXT_COLOR: &str = MUTED_TEXT_COLOR;
-pub const LINK_TEXT_COLOR: &str = "#ffffff";
-pub const LINK_HIT_SLOP: f64 = 4.0;
-pub const BADGE_CORNER_RADIUS: f64 = 3.0;
-pub const BADGE_PADDING_H: f64 = 8.0;
-pub const BADGE_PADDING_V: f64 = 3.0;
-pub const DISMISS_GLYPH: &str = "×";
-pub const DISMISS_FONT_SIZE: f64 = 15.0;
+
+pub const BUTTON_HEIGHT: f64 = 28.0;
+pub const BUTTON_PADDING_H: f64 = 11.0;
+pub const BUTTON_CORNER_RADIUS: f64 = 8.0;
+pub const BUTTON_COLOR: &str = "#343434";
+pub const BUTTON_TEXT_COLOR: &str = "#ffffff";
+/// Clickable square around the `×`; reaches into the padding so that the glyph aligns with it.
+pub const DISMISS_SIZE: f64 = 28.0;
+const DISMISS_OUTSET: f64 = 6.0;
 
 pub const BAR_AREA_WIDTH: f64 = (BAR_COUNT as f64) * BAR_WIDTH + ((BAR_COUNT - 1) as f64) * BAR_GAP;
 pub const LINE_HEIGHT: f64 = 3.0;
@@ -51,7 +54,7 @@ pub const SHIMMER_HIGHLIGHT_COLOR: &str = "#f4f4f4";
 pub const SHIMMER_ACTIVE_STEP_COLOR: &str = "#8a8a8a";
 pub const SHIMMER_MAX_FPS: u32 = 30;
 
-/// Status-slot bar visualization mode.
+/// What the meter on the right of the status row shows.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum OverlayBarMode {
@@ -91,14 +94,14 @@ impl OverlayBarMode {
 
     pub const fn phase_step_colors(self) -> Option<(&'static str, &'static str)> {
         match self {
-            Self::Phase1 => Some(("#ececec", "#333333")),
+            Self::Phase1 => Some(("#ececec", "#3a3a3a")),
             Self::Phase2 => Some(("#6f6f6f", "#ececec")),
             _ => None,
         }
     }
 }
 
-/// Outcome badge tone determining background and foreground hex colors.
+/// Tone of an outcome, which determines its icon and color.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum OverlayTone {
@@ -116,17 +119,26 @@ impl OverlayTone {
         }
     }
 
-    /// `(background_hex, text_hex)` matching `ui/overlay_style.py:BADGE_TONES`.
-    pub const fn badge_colors(self) -> (&'static str, &'static str) {
+    pub const fn color(self) -> &'static str {
         match self {
-            Self::Success => ("#173326", "#6fd39b"),
-            Self::Warn => ("#3a2c12", "#f0b955"),
-            Self::Error => ("#3a1a1a", "#f08a8a"),
+            Self::Success => "#6fd39b",
+            Self::Warn => "#f0b955",
+            Self::Error => "#f08a8a",
         }
     }
 }
 
-/// Optional clickable action exposed in the overlay's right-aligned meta slot.
+/// Icon at the start of the status row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum OverlayIcon {
+    Microphone,
+    Waveform,
+    Success,
+    Warning,
+    Error,
+}
+
+/// Optional clickable action shown as a button in the status row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum OverlayAction {
@@ -161,14 +173,14 @@ pub fn hex_to_rgb(color: &str) -> Option<Rgb> {
     Some(Rgb { r, g, b })
 }
 
-/// Shimmer track offset and width relative to the status slot origin.
+/// Shimmer track offset and width relative to the meter origin.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct ShimmerTrack {
     pub x: f64,
     pub width: f64,
 }
 
-/// Return `(x, width)` of the shimmering portion of the status slot, or `None` when static.
+/// Return `(x, width)` of the shimmering portion of the meter, or `None` when static.
 pub const fn shimmer_track(mode: OverlayBarMode) -> Option<ShimmerTrack> {
     match mode {
         OverlayBarMode::Line => Some(ShimmerTrack {
@@ -187,101 +199,72 @@ pub const fn shimmer_track(mode: OverlayBarMode) -> Option<ShimmerTrack> {
     }
 }
 
-/// Input measurements for `compute_overlay_layout`.
-#[derive(Debug, Clone, Copy, PartialEq)]
+/// Input measurements for [`compute_overlay_layout`]; `0.0` leaves a part out.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct OverlayLayoutParams {
-    pub text_width: f64,
+    pub body_height: f64,
+    pub meter_width: f64,
     pub meta_width: f64,
-    pub dismiss_width: f64,
-    pub status_width: f64,
-    pub grow: bool,
-    pub max_width: f64,
-    pub base_width: f64,
+    pub button_width: f64,
+    pub dismissible: bool,
 }
 
-impl Default for OverlayLayoutParams {
-    fn default() -> Self {
-        Self {
-            text_width: 0.0,
-            meta_width: 0.0,
-            dismiss_width: 0.0,
-            status_width: 0.0,
-            grow: false,
-            max_width: OVERLAY_WIDTH,
-            base_width: OVERLAY_WIDTH,
-        }
-    }
-}
-
-/// Horizontal zones of the overlay; absent optional parts are `None`.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+/// Position of every part, measured from the top left corner of the card. Absent parts are `None`.
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct OverlayLayout {
-    pub width: f64,
-    pub status_x: f64,
-    pub text_x: f64,
-    pub text_width: f64,
+    pub height: f64,
+    /// Top edge of the status row. With a body, the divider is drawn right above it.
+    pub row_top: f64,
+    pub label_x: f64,
+    pub label_width: f64,
+    pub meter_x: Option<f64>,
     pub meta_x: Option<f64>,
+    pub button_x: Option<f64>,
     pub dismiss_x: Option<f64>,
 }
 
-fn finite_or_zero(value: f64) -> f64 {
-    if value.is_finite() {
-        value
+/// Lay out the status row `[icon] [label …] [meter] [meta] [button] [×]` below the optional body.
+pub fn compute_overlay_layout(params: &OverlayLayoutParams) -> OverlayLayout {
+    let row_top = if params.body_height > 0.0 {
+        BODY_PADDING_TOP + params.body_height + BODY_PADDING_BOTTOM
     } else {
         0.0
+    };
+
+    let mut right = OVERLAY_WIDTH - OVERLAY_PADDING_H;
+    let dismiss_x = params.dismissible.then(|| {
+        let x = right + DISMISS_OUTSET - DISMISS_SIZE;
+        right = x - (OVERLAY_GAP - DISMISS_OUTSET);
+        x
+    });
+    let mut place = |width: f64| {
+        (width > 0.0).then(|| {
+            let x = right - width;
+            right = x - OVERLAY_GAP;
+            x
+        })
+    };
+    let button_x = place(params.button_width);
+    let meta_x = place(params.meta_width);
+    let meter_x = place(params.meter_width);
+
+    let label_x = OVERLAY_PADDING_H + STATUS_ICON_SIZE + OVERLAY_GAP;
+    OverlayLayout {
+        height: row_top + STATUS_ROW_HEIGHT,
+        row_top,
+        label_x,
+        label_width: (right - label_x).max(0.0),
+        meter_x,
+        meta_x,
+        button_x,
+        dismiss_x,
     }
 }
 
-/// Lay out `[status] [text …] [meta] [×]` at `base_width`, growing up to `max_width`
-/// only when `grow` is `true` (persistent messages).
-pub fn compute_overlay_layout(params: &OverlayLayoutParams) -> OverlayLayout {
-    let text_w = finite_or_zero(params.text_width);
-    let meta_w = finite_or_zero(params.meta_width);
-    let dismiss_w = finite_or_zero(params.dismiss_width);
-    let status_w = finite_or_zero(params.status_width);
-    let base_w = finite_or_zero(params.base_width);
-    let max_w = finite_or_zero(params.max_width);
-
-    let status_x = OVERLAY_PADDING_H;
-    let text_x = status_x + STATUS_SLOT_WIDTH.max(status_w) + OVERLAY_GAP;
-
-    let mut trailing = 0.0;
-    if meta_w > 0.0 {
-        trailing += OVERLAY_GAP + meta_w;
-    }
-    if dismiss_w > 0.0 {
-        trailing += OVERLAY_GAP + dismiss_w;
-    }
-
-    let mut width = base_w;
-    if params.grow {
-        let natural = text_x + text_w.max(0.0) + trailing + OVERLAY_PADDING_H;
-        width = width.max(natural.min(max_w));
-    }
-
-    let mut right = width - OVERLAY_PADDING_H;
-    let mut dismiss_x = None;
-    let mut meta_x = None;
-
-    if dismiss_w > 0.0 {
-        let x = right - dismiss_w;
-        dismiss_x = Some(x);
-        right = x - OVERLAY_GAP;
-    }
-    if meta_w > 0.0 {
-        let x = right - meta_w;
-        meta_x = Some(x);
-        right = x - OVERLAY_GAP;
-    }
-
-    OverlayLayout {
-        width,
-        status_x,
-        text_x,
-        text_width: (right - text_x).max(0.0),
-        meta_x,
-        dismiss_x,
-    }
+/// Width reserved for the recording clock. It depends only on the number of characters, so the
+/// meter next to it stays in place while the clock runs.
+pub fn clock_width(text: &str) -> f64 {
+    8.0 * text.len() as f64
 }
 
 #[cfg(test)]
@@ -289,30 +272,29 @@ mod tests {
     use super::*;
 
     #[test]
-    fn layout_preserves_fixed_slot_right_aligns_meta_and_caps_growth() {
-        let basic = compute_overlay_layout(&OverlayLayoutParams {
-            text_width: 120.0,
+    fn status_row_keeps_its_height_and_right_aligns_optional_parts() {
+        let recording = compute_overlay_layout(&OverlayLayoutParams {
+            meter_width: BAR_AREA_WIDTH,
+            meta_width: 32.0,
             ..Default::default()
         });
-        assert_eq!(basic.width, OVERLAY_WIDTH);
-        assert_eq!(basic.status_x, 16.0);
-        assert_eq!(basic.text_x, 112.0);
-        assert_eq!(basic.text_width, 272.0);
-        assert_eq!(basic.meta_x, None);
-        assert_eq!(basic.dismiss_x, None);
+        assert_eq!((recording.height, recording.row_top), (44.0, 0.0));
+        assert_eq!(recording.meta_x, Some(440.0 - 16.0 - 32.0));
+        assert_eq!(recording.meter_x, Some(392.0 - 10.0 - 57.0));
+        assert_eq!(recording.label_x, 42.0);
+        assert_eq!(recording.label_width, 325.0 - 10.0 - 42.0);
+        assert_eq!((recording.button_x, recording.dismiss_x), (None, None));
 
-        let grown = compute_overlay_layout(&OverlayLayoutParams {
-            text_width: 800.0,
-            meta_width: 50.0,
-            dismiss_width: 14.0,
-            status_width: 96.0,
-            grow: true,
-            max_width: 600.0,
-            base_width: OVERLAY_WIDTH,
+        let error = compute_overlay_layout(&OverlayLayoutParams {
+            body_height: 41.0,
+            button_width: 100.0,
+            dismissible: true,
+            ..Default::default()
         });
-        assert_eq!(grown.width, 600.0);
-        assert_eq!(grown.text_x, 16.0 + 96.0 + 12.0);
-        assert_eq!(grown.dismiss_x, Some(600.0 - 16.0 - 14.0));
-        assert_eq!(grown.meta_x, Some(600.0 - 16.0 - 14.0 - 12.0 - 50.0));
+        assert_eq!(error.row_top, 13.0 + 41.0 + 12.0);
+        assert_eq!(error.height, error.row_top + 44.0);
+        assert_eq!(error.dismiss_x, Some(402.0));
+        assert_eq!(error.button_x, Some(298.0));
+        assert_eq!((error.meter_x, error.meta_x), (None, None));
     }
 }

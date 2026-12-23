@@ -1086,20 +1086,20 @@ function localizeDeDeliveryOutcome(state, detail) {
   }
   if (state === "error") {
     if (detail === DE_DELIVERY_OUTCOMES.pasteFailedMacos) {
-      return { label: "Kopiert — ⌘V drücken", hint: DE_DELIVERY_OUTCOMES.pasteFailedHintDe };
+      return { label: "Kopiert, ⌘V drücken", hint: DE_DELIVERY_OUTCOMES.pasteFailedHintDe };
     }
     if (detail === DE_DELIVERY_OUTCOMES.pasteFailedOther) {
-      return { label: "Kopiert — Strg+V drücken", hint: DE_DELIVERY_OUTCOMES.pasteFailedHintDe };
+      return { label: "Kopiert, Strg+V drücken", hint: DE_DELIVERY_OUTCOMES.pasteFailedHintDe };
     }
     if (detail === DE_DELIVERY_OUTCOMES.audioPasteFailedMacos) {
       return {
-        label: "Audio kopiert — ⌘V drücken",
+        label: "Audio kopiert, ⌘V drücken",
         hint: DE_DELIVERY_OUTCOMES.audioPasteFailedHintDe,
       };
     }
     if (detail === DE_DELIVERY_OUTCOMES.audioPasteFailedOther) {
       return {
-        label: "Audio kopiert — Strg+V drücken",
+        label: "Audio kopiert, Strg+V drücken",
         hint: DE_DELIVERY_OUTCOMES.audioPasteFailedHintDe,
       };
     }

@@ -17,7 +17,7 @@ pub const BAR_COUNT: usize = 10;
 pub const BAR_WIDTH: f64 = 3.0;
 pub const BAR_GAP: f64 = 3.0;
 pub const BAR_MIN_HEIGHT: f64 = 3.0;
-pub const BAR_MAX_HEIGHT: f64 = 30.0;
+pub const BAR_MAX_HEIGHT: f64 = 24.0;
 
 /// Audio thresholds mirrored from `config.py` for the fixed listening meter.
 pub const VAD_THRESHOLD: f64 = 0.010;

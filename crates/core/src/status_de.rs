@@ -165,13 +165,13 @@ pub(crate) fn delivery_label(state: AppState, detail: Option<&str>) -> Option<&'
         }
         AppState::Error => {
             if raw == PASTE_FAILED_MACOS {
-                Some("Kopiert — ⌘V drücken")
+                Some("Kopiert, ⌘V drücken")
             } else if raw == PASTE_FAILED_OTHER {
-                Some("Kopiert — Strg+V drücken")
+                Some("Kopiert, Strg+V drücken")
             } else if raw == AUDIO_PASTE_FAILED_MACOS {
-                Some("Audio kopiert — ⌘V drücken")
+                Some("Audio kopiert, ⌘V drücken")
             } else if raw == AUDIO_PASTE_FAILED_OTHER {
-                Some("Audio kopiert — Strg+V drücken")
+                Some("Audio kopiert, Strg+V drücken")
             } else if raw == COPY_FAILED {
                 Some("Kopieren fehlgeschlagen — Letztes Transkript kopieren")
             } else if raw == AUDIO_COPY_FAILED {
