@@ -49,6 +49,9 @@ cargo run -p pulsescribe-cli -- --record --copy --mode deepgram
 # Standard workspace suite (cloud + core + platform + desktop)
 cargo test --workspace
 
+# Settings UI tests (Node.js 22 or newer, no packages needed)
+node --test "apps/desktop/ui-tests/*.test.mjs"
+
 # Targeted crate tests
 cargo test -p pulsescribe-desktop
 cargo test -p pulsescribe-core
@@ -92,7 +95,7 @@ pulsescribe/
 ## Pull Request Guidelines
 
 - Branch from `master` with focused, reviewable PRs
-- Ensure `cargo fmt --all -- --check`, `cargo clippy`, and relevant tests pass before pushing (CI runs on `macos-15` and `windows-latest` via `.github/workflows/rust.yml`)
+- Ensure `cargo fmt --all -- --check`, `cargo clippy`, and relevant tests pass before pushing (CI runs on `macos-15` and `windows-latest`, and the UI tests on `ubuntu-24.04`, via `.github/workflows/rust.yml`)
 - Update documentation when changing configuration, build steps, or user-facing behavior:
 
 | Change Type | Update These Files |

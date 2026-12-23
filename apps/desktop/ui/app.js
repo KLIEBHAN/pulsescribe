@@ -1,4 +1,5 @@
 import { FALLBACK_APP_VERSION, invoke, listen } from "./api.js";
+import { HotkeyRecorder } from "./hotkey-recorder.js";
 import {
   applyStaticTranslations,
   detectSystemLanguage,
@@ -915,49 +916,8 @@ async function validateHotkeyField(slot, value) {
   });
 }
 
-// Key names from `crates/core/src/hotkey.rs` by physical key.
-const HOTKEY_KEY_NAMES = {
-  ArrowDown: "down", ArrowLeft: "left", ArrowRight: "right", ArrowUp: "up",
-  Backspace: "backspace", CapsLock: "capslock", End: "end", Enter: "enter", Escape: "esc",
-  Home: "home", PageDown: "pagedown", PageUp: "pageup", Space: "space", Tab: "tab",
-};
-const MAC_HOTKEY_KEY_NAMES = {
-  Backquote: "`", Backslash: "\\", BracketLeft: "[", BracketRight: "]", Comma: ",",
-  Delete: "forwarddelete", Equal: "=", Minus: "-", Period: ".", Quote: "'", Semicolon: ";", Slash: "/",
-};
-
-const HOTKEY_MODIFIER_KEYS = new Set(["Alt", "AltGraph", "Control", "Meta", "Shift"]);
-
 function isWindows() {
   return state.app?.platform === "windows";
-}
-
-// Name of the pressed key without modifiers, or null if it cannot be part of a hotkey.
-function hotkeyKeyName(e) {
-  if (/^F\d+$/.test(e.code)) return e.code.toLowerCase();
-  if (HOTKEY_KEY_NAMES[e.code]) return HOTKEY_KEY_NAMES[e.code];
-  if (!isWindows()) {
-    // macOS hotkeys are key positions, named after the US layout.
-    return MAC_HOTKEY_KEY_NAMES[e.code] ?? e.code.match(/^(?:Key|Digit)(.)$/)?.[1].toLowerCase() ?? null;
-  }
-  // Windows hotkeys are the characters of the active layout. The number pad has its own key codes.
-  if (e.code === "Delete") return "delete";
-  if (e.code.startsWith("Numpad")) return null;
-  const letterOrDigit = String.fromCharCode(e.keyCode);
-  if (/^[A-Z0-9]$/.test(letterOrDigit)) return letterOrDigit.toLowerCase();
-  return e.key.length === 1 && e.key !== "+" ? e.key.toLowerCase() : null;
-}
-
-function hotkeyModifiers(e) {
-  const windows = isWindows();
-  const altGr = windows && e.getModifierState("AltGraph");
-  return [
-    !windows && e.metaKey && "cmd",
-    (e.ctrlKey || altGr) && "ctrl",
-    (e.altKey || altGr) && "alt",
-    e.shiftKey && "shift",
-    windows && e.metaKey && "win",
-  ].filter(Boolean);
 }
 
 // The hotkey field that is recording keys, or null.
@@ -975,9 +935,9 @@ async function startHotkeyCapture({ slot, input, button, noteId, onChange }) {
   clearError();
   endHotkeyCapture();
   const capture = {
-    slot, input, button, onChange,
-    value: input.value, placeholder: input.placeholder,
-    ready: false, modifiers: [], key: null,
+    input, button, onChange,
+    value: input.value, placeholder: input.placeholder, ready: false,
+    recorder: new HotkeyRecorder({ windows: isWindows(), hold: slot.endsWith("hold") }),
   };
   hotkeyCapture = capture;
   input.readOnly = true;
@@ -1019,47 +979,20 @@ function endHotkeyCapture({ save = false } = {}) {
   input.blur();
 }
 
-function showCapturedHotkey(modifiers, key) {
-  hotkeyCapture.modifiers = modifiers;
-  // A key recorded earlier is still held, because its release would have completed the hotkey.
-  hotkeyCapture.key = key ?? hotkeyCapture.key;
-  hotkeyCapture.input.value = [...modifiers, hotkeyCapture.key].filter(Boolean).join("+");
-}
-
-// Releasing the key completes the hotkey, releasing a modifier before it does not: a held key repeats
-// and could start a dictation as soon as the global hotkeys are back.
-function onHotkeyModifierReleased(remainingModifiers) {
-  const { slot, modifiers, key } = hotkeyCapture;
-  if (key) return;
-  if (isWindows() && slot.endsWith("hold") && modifiers.length > 1) endHotkeyCapture({ save: true });
-  else showCapturedHotkey(remainingModifiers, null);
-}
-
 function onHotkeyCaptureKey(e) {
   if (hotkeyCapture?.input !== e.target) return;
   e.preventDefault();
-  if (e.repeat || !hotkeyCapture.ready) return;
-  const modifiers = hotkeyModifiers(e);
-  // macOS sends a single event per press of Caps Lock: keydown for on, keyup for off.
-  const macCapsLock = e.code === "CapsLock" && !isWindows();
-  if (e.type === "keydown" || macCapsLock) {
-    if (e.code === "Escape" && modifiers.length === 0) {
-      endHotkeyCapture();
-      return;
-    }
-    showCapturedHotkey(modifiers, hotkeyKeyName(e));
-  }
-  if (e.type === "keydown" && !macCapsLock) return;
-  if (HOTKEY_MODIFIER_KEYS.has(e.key)) onHotkeyModifierReleased(modifiers);
-  else if (hotkeyCapture.key) endHotkeyCapture({ save: true });
+  if (hotkeyCapture.ready) updateHotkeyCapture(hotkeyCapture.recorder.onKey(e));
 }
 
 // macOS reports Fn through the daemon because the WebView does not see it.
 function onCapturedFnKey(pressed) {
-  if (!hotkeyCapture?.ready) return;
-  const { modifiers, key } = hotkeyCapture;
-  if (pressed) showCapturedHotkey(modifiers, key ?? "fn");
-  else if (key === "fn") endHotkeyCapture({ save: true });
+  if (hotkeyCapture?.ready) updateHotkeyCapture(hotkeyCapture.recorder.onFn(pressed));
+}
+
+function updateHotkeyCapture(result) {
+  hotkeyCapture.input.value = hotkeyCapture.recorder.value;
+  if (result) endHotkeyCapture({ save: result === "done" });
 }
 
 function setHotkeyDraft(slot, value) {
