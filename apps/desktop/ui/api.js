@@ -1,7 +1,7 @@
 // Thin Tauri v2 IPC client with a deterministic in-memory browser preview fallback
 // so the UI works identically inside Tauri WebView and in headless/browser verification.
 
-export const FALLBACK_APP_VERSION = "2.15.0";
+export const FALLBACK_APP_VERSION = "2.16.0";
 
 const hasTauri = () => Boolean(window.__TAURI__?.core?.invoke);
 
@@ -562,10 +562,10 @@ function createPreviewStore() {
         return {
           current_version: FALLBACK_APP_VERSION,
           status: "ready",
-          latest_version: "2.15.0",
-          release_url: "https://github.com/KLIEBHAN/pulsescribe/releases/tag/v2.15.0",
+          latest_version: "2.16.0",
+          release_url: "https://github.com/KLIEBHAN/pulsescribe/releases/tag/v2.16.0",
           release_notes: "Automatic updates preview.",
-          asset_name: "PulseScribe-2.15.0-macOS-arm64-Full.dmg",
+          asset_name: "PulseScribe-2.16.0-macOS-arm64-Full.dmg",
           percent: 100,
           automatic: true,
           can_install_in_app: true,
@@ -578,10 +578,10 @@ function createPreviewStore() {
         return {
           current_version: FALLBACK_APP_VERSION,
           status: "ready",
-          latest_version: "2.15.0",
-          release_url: "https://github.com/KLIEBHAN/pulsescribe/releases/tag/v2.15.0",
+          latest_version: "2.16.0",
+          release_url: "https://github.com/KLIEBHAN/pulsescribe/releases/tag/v2.16.0",
           release_notes: "Automatic updates preview.",
-          asset_name: "PulseScribe-2.15.0-macOS-arm64-Full.dmg",
+          asset_name: "PulseScribe-2.16.0-macOS-arm64-Full.dmg",
           percent: 100,
           automatic: true,
           can_install_in_app: true,
@@ -592,6 +592,23 @@ function createPreviewStore() {
         };
       case "get_changelog":
         return [
+          {
+            version: "2.16.0",
+            date: "2026-12-23",
+            summary: "Clearer overlay",
+            changes: [
+              {
+                title: "Clearer overlay",
+                body: "The overlay has one width, and its status line stays in the same place. Live text appears above it, larger and with three lines.",
+              },
+              {
+                title: "Errors say what to do",
+                body: "Errors in the overlay show the cause and the next step, with a button for the settings where it helps.",
+              },
+            ],
+            note: null,
+            release_url: "https://github.com/KLIEBHAN/pulsescribe/releases/tag/v2.16.0",
+          },
           {
             version: "2.15.0",
             date: "2026-12-23",
