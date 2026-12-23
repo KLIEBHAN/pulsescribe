@@ -195,7 +195,7 @@ Wird nur ausgewertet, wenn weder `PULSESCRIBE_TOGGLE_HOTKEY` noch `PULSESCRIBE_H
 ### Unterstützte Formate & Plattform-Defaults
 
 - **Formate:** Funktionstasten (`f1`, `f12`, `f19`), Einzeltasten (`fn`, `capslock`, `space`, `tab`, `esc`), Kombinationen (`cmd+shift+r`, `ctrl+alt+space`, `ctrl+win`).
-- **Aufzeichnen:** **Aufzeichnen** unter **Einstellungen → Allgemein → Tastenkürzel** trägt die gedrückten Tasten ein. Esc bricht ab.
+- **Aufzeichnen:** **Aufzeichnen** unter **Einstellungen → Allgemein → Tastenkürzel** und im Einrichtungsassistenten trägt die gedrückten Tasten ein. Esc bricht ab.
 - **Tastennamen auf macOS:** Buchstaben und Zeichen stehen für die Position auf einer US-Tastatur. Auf einer deutschen Tastatur heißt die Taste Z deshalb `y` und Ö heißt `;`. Beim Aufzeichnen wird der passende Name eingetragen.
 - **Defaults** (wenn kein Hotkey gesetzt ist):
   - **macOS:** Toggle: *(keiner)* · Hold: `fn` (Globe-Taste)

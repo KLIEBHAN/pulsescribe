@@ -971,11 +971,13 @@ function callHotkeyCapture(cmd) {
   return call;
 }
 
-async function startHotkeyCapture(slot, input, button) {
+async function startHotkeyCapture(slot, input, button, onChange) {
   clearError();
   endHotkeyCapture();
   const capture = {
-    slot, input, button, placeholder: input.placeholder, ready: false, modifiers: [], key: null,
+    slot, input, button, onChange,
+    value: input.value, placeholder: input.placeholder,
+    ready: false, modifiers: [], key: null,
   };
   hotkeyCapture = capture;
   input.readOnly = true;
@@ -1001,10 +1003,9 @@ function endHotkeyCapture({ save = false } = {}) {
   if (!capture) return;
   hotkeyCapture = null;
   callHotkeyCapture("stop_hotkey_capture").catch(showError);
-  const { slot, input, button } = capture;
-  const previous = state.draft?.[`${slot}_hotkey`] || "";
-  if (save && input.value !== previous) setHotkeyDraft(slot, input.value);
-  else input.value = previous;
+  const { input, button } = capture;
+  if (save && input.value !== capture.value) capture.onChange(input.value);
+  else input.value = capture.value;
   input.readOnly = false;
   input.placeholder = capture.placeholder;
   button.textContent = t("general.hotkeyRecord");
@@ -1060,35 +1061,32 @@ function setHotkeyDraft(slot, value) {
   if (slot.startsWith("secondary_")) syncRecordingModeVisibility();
 }
 
-function hotkeyControls(slot, label, placeholder) {
+// Field for a hotkey and the button that records the pressed keys into it. `attrs` go to the field.
+function hotkeyControls(slot, { labelId, onChange, onBlur, ...attrs }) {
   const input = el("input", {
-    className: "input input-sm mono",
-    id: `input-${slot.replace("_", "-")}-hotkey`,
     type: "text",
-    "aria-label": label,
-    value: state.draft[`${slot}_hotkey`] || "",
-    placeholder,
-    onInput: (e) => setHotkeyDraft(slot, e.target.value),
+    ...attrs,
+    onInput: () => onChange(input.value),
     onKeydown: onHotkeyCaptureKey,
     onKeyup: onHotkeyCaptureKey,
     onBlur: () => {
       if (hotkeyCapture?.input === input) endHotkeyCapture();
-      validateHotkeyField(slot, input.value);
+      onBlur?.(input.value);
     },
   });
   const button = el("button", {
     type: "button",
     className: "btn",
     text: t("general.hotkeyRecord"),
-    "aria-describedby": `hotkey-title-${slot}`,
+    "aria-describedby": labelId,
     // Keeps the focus in the field, whose blur would end the recording before the click does.
     onMousedown: (e) => e.preventDefault(),
     onClick: () => {
       if (hotkeyCapture?.input === input) endHotkeyCapture();
-      else startHotkeyCapture(slot, input, button);
+      else startHotkeyCapture(slot, input, button, onChange);
     },
   });
-  return el("div", { className: "row-ctrl" }, [input, button]);
+  return [input, button];
 }
 
 function applyUiLanguageToDom(nextPref) {
@@ -2089,7 +2087,16 @@ function renderGeneralView() {
       el("div", { className: "row-sub", text: desc }),
       makeHotkeyNoteHost(slot),
     ]),
-    hotkeyControls(slot, title, placeholder),
+    el("div", { className: "row-ctrl" }, hotkeyControls(slot, {
+      className: "input input-sm mono",
+      id: `input-${slot.replace("_", "-")}-hotkey`,
+      "aria-label": title,
+      labelId: `hotkey-title-${slot}`,
+      value: d[`${slot}_hotkey`] || "",
+      placeholder,
+      onChange: (value) => setHotkeyDraft(slot, value),
+      onBlur: (value) => validateHotkeyField(slot, value),
+    })),
   ]);
   const secondaryMode = { mode: alternateModeShort };
   const hotkeyPanel = el("div", { className: "panel" }, [
@@ -3072,38 +3079,27 @@ function renderOnboardingView() {
       const cls = res.level === "error" ? "badge-error" : res.level === "warning" ? "badge-warning" : "badge-success";
       return el("span", { className: `badge ${cls}`, text: localizeHotkeyMessage(res.message) });
     };
+    const hotkeyField = (slot, title) => el("div", { className: "field" }, [
+      el("label", { for: `wiz-${slot}`, id: `wiz-label-${slot}`, text: title }),
+      el("div", { className: "field-row" }, hotkeyControls(slot, {
+        className: "input mono",
+        id: `wiz-${slot}`,
+        labelId: `wiz-label-${slot}`,
+        value: state.onboardingHotkeys[slot],
+        onChange: (value) => {
+          state.onboardingHotkeys[slot] = value;
+          state.onboardingHotkeyValidation[slot] = null;
+          document.getElementById(`wiz-hotkey-note-${slot}`)?.replaceChildren();
+        },
+      })),
+      el("div", { id: `wiz-hotkey-note-${slot}` }, [wizBadge(state.onboardingHotkeyValidation[slot])]),
+    ]);
     panel.append(
       el("div", { className: "panel-row stack" }, [
         el("h2", { className: "section-title", text: t("onboarding.hotkeyTitle") }),
         el("div", { className: "field-grid" }, [
-          el("div", { className: "field" }, [
-            el("label", { for: "wiz-toggle", text: t("general.toggleHotkeyTitle") }),
-            el("input", {
-              className: "input input-wide mono",
-              id: "wiz-toggle",
-              value: state.onboardingHotkeys.toggle,
-              onInput: (e) => {
-                state.onboardingHotkeys.toggle = e.target.value;
-                state.onboardingHotkeyValidation.toggle = null;
-                document.getElementById("wiz-hotkey-note-toggle")?.replaceChildren();
-              },
-            }),
-            el("div", { id: "wiz-hotkey-note-toggle" }, [wizBadge(state.onboardingHotkeyValidation.toggle)]),
-          ]),
-          el("div", { className: "field" }, [
-            el("label", { for: "wiz-hold", text: t("general.holdHotkeyTitle") }),
-            el("input", {
-              className: "input input-wide mono",
-              id: "wiz-hold",
-              value: state.onboardingHotkeys.hold,
-              onInput: (e) => {
-                state.onboardingHotkeys.hold = e.target.value;
-                state.onboardingHotkeyValidation.hold = null;
-                document.getElementById("wiz-hotkey-note-hold")?.replaceChildren();
-              },
-            }),
-            el("div", { id: "wiz-hotkey-note-hold" }, [wizBadge(state.onboardingHotkeyValidation.hold)]),
-          ]),
+          hotkeyField("toggle", t("general.toggleHotkeyTitle")),
+          hotkeyField("hold", t("general.holdHotkeyTitle")),
         ]),
       ]),
     );

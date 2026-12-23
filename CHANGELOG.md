@@ -9,9 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- **Record hotkeys** – Every field under Settings → General → Hotkeys has a Record button. Click it and
-  press the keys instead of typing their names. This also works for Fn on macOS and for `ctrl+win` on
-  Windows. Esc cancels. PulseScribe's own hotkeys are off while you record.
+- **Record hotkeys** – Every hotkey field in the settings and the setup wizard has a Record button. Click
+  it and press the keys instead of typing their names. This also works for Fn on macOS and for `ctrl+win`
+  on Windows. Esc cancels. PulseScribe's own hotkeys are off while you record (#308, #309).
 
 ## [2.12.1] - 2026-12-22
 
