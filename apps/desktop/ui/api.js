@@ -1,7 +1,7 @@
 // Thin Tauri v2 IPC client with a deterministic in-memory browser preview fallback
 // so the UI works identically inside Tauri WebView and in headless/browser verification.
 
-export const FALLBACK_APP_VERSION = "2.14.0";
+export const FALLBACK_APP_VERSION = "2.15.0";
 
 const hasTauri = () => Boolean(window.__TAURI__?.core?.invoke);
 
@@ -562,10 +562,10 @@ function createPreviewStore() {
         return {
           current_version: FALLBACK_APP_VERSION,
           status: "ready",
-          latest_version: "2.14.0",
-          release_url: "https://github.com/KLIEBHAN/pulsescribe/releases/tag/v2.14.0",
+          latest_version: "2.15.0",
+          release_url: "https://github.com/KLIEBHAN/pulsescribe/releases/tag/v2.15.0",
           release_notes: "Automatic updates preview.",
-          asset_name: "PulseScribe-2.14.0-macOS-arm64-Full.dmg",
+          asset_name: "PulseScribe-2.15.0-macOS-arm64-Full.dmg",
           percent: 100,
           automatic: true,
           can_install_in_app: true,
@@ -578,10 +578,10 @@ function createPreviewStore() {
         return {
           current_version: FALLBACK_APP_VERSION,
           status: "ready",
-          latest_version: "2.14.0",
-          release_url: "https://github.com/KLIEBHAN/pulsescribe/releases/tag/v2.14.0",
+          latest_version: "2.15.0",
+          release_url: "https://github.com/KLIEBHAN/pulsescribe/releases/tag/v2.15.0",
           release_notes: "Automatic updates preview.",
-          asset_name: "PulseScribe-2.14.0-macOS-arm64-Full.dmg",
+          asset_name: "PulseScribe-2.15.0-macOS-arm64-Full.dmg",
           percent: 100,
           automatic: true,
           can_install_in_app: true,
@@ -592,6 +592,23 @@ function createPreviewStore() {
         };
       case "get_changelog":
         return [
+          {
+            version: "2.15.0",
+            date: "2026-12-23",
+            summary: "Open audio files from Finder",
+            changes: [
+              {
+                title: "Open audio files from Finder",
+                body: "On macOS, right-click an audio or MP4 file and choose Open With → PulseScribe. The transcription starts right away.",
+              },
+              {
+                title: "Recording Fn without Input Monitoring",
+                body: "On macOS, a hint next to the field now explains why Fn cannot be recorded.",
+              },
+            ],
+            note: null,
+            release_url: "https://github.com/KLIEBHAN/pulsescribe/releases/tag/v2.15.0",
+          },
           {
             version: "2.14.0",
             date: "2026-12-23",
