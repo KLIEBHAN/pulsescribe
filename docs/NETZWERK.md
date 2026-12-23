@@ -124,7 +124,7 @@ Die Hugging-Face-Cache-Erkennung berücksichtigt zusätzlich `HF_HUB_CACHE`, `HU
 | **Vorgewärmter Deepgram-Socket läuft ab oder KeepAlive schlägt fehl** | Wird automatisch verworfen und vor dem nächsten Diktat ersetzt |
 | **Deepgram-WebSocket bricht während der Aufnahme ab** | Aufnahme stoppt sauber und meldet einen Verbindungsfehler (kein Reconnect während der Aufnahme und kein automatischer REST-Fallback; bei Proxy/instabiler Leitung `PULSESCRIBE_STREAMING=false` setzen) |
 | **Deepgram `Finalize` liefert keinen finalen Text** | Fällt nach Möglichkeit auf das letzte Zwischenergebnis (Interim) zurück |
-| **Eigener Server (`openai_compatible`) antwortet mit HTTP 503** | Automatischer Retry mit begrenztem Backoff (`250 / 500 / 1000 / 2000 ms`) |
+| **Eigener Server (`openai_compatible`) antwortet mit HTTP 503** | Automatischer Retry mit begrenztem Backoff (`250 / 500 / 1000 / 2000 ms`, gedeckelt bei `2000 ms` über 7 Retries / `9,75 s` gesamt) |
 | **LLM-Refine-Timeout oder Netzwerkfehler** | Protokolliert eine Warnung und liefert das unveränderte Original-Transkript |
 | **Update-Prüfung im Hintergrund schlägt offline fehl** | Bleibt im Tray-Menü still; unterbricht niemals ein Diktat |
 

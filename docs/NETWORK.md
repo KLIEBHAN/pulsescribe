@@ -124,7 +124,7 @@ Hugging Face cache discovery also honors `HF_HUB_CACHE`, `HUGGINGFACE_HUB_CACHE`
 | **Warm Deepgram socket expires or fails KeepAlive** | Discarded and replaced automatically before the next dictation |
 | **Deepgram WebSocket drops during recording** | Capture stops cleanly and displays a connection error (no mid-recording reconnect or automatic REST fallback; use `PULSESCRIBE_STREAMING=false` on unreliable/proxied networks) |
 | **Deepgram `Finalize` returns no final text** | Falls back to the latest interim transcript if available |
-| **Own server (`openai_compatible`) returns HTTP 503** | Retries automatically with bounded backoff (`250 / 500 / 1000 / 2000 ms`) |
+| **Own server (`openai_compatible`) returns HTTP 503** | Retries automatically with bounded backoff (`250 / 500 / 1000 / 2000 ms`, capped at `2000 ms` across 7 retries / `9.75 s` total) |
 | **LLM Refine timeout or network error** | Logs warning and delivers the original unrefined transcript |
 | **Background update check fails offline** | Stays silent in the tray menu; never interrupts dictation |
 

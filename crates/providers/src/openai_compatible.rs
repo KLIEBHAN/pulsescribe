@@ -34,11 +34,19 @@ pub const DEFAULT_LIST_MODELS_TIMEOUT: Duration = Duration::from_secs(2);
 const PULSESCRIBE_PRO_HOST: &str = "pulsescribe.me";
 
 /// Bounded backoff delays used when an OpenAI-compatible server returns HTTP 503
-/// (for example, a single-GPU/MLX server rejecting overlapping STT requests while busy).
+/// (for example, a single-GPU/MLX server rejecting overlapping STT requests while busy
+/// or cold-loading an idle-unloaded model).
+///
+/// Ramps exponentially up to a 2 s cap across 7 retries (9.75 s total) so short overlaps
+/// recover quickly while multi-second cold loads still succeed well inside the daemon's
+/// 45 s transcription timeout.
 pub const DEFAULT_BUSY_RETRY_DELAYS: &[Duration] = &[
     Duration::from_millis(250),
     Duration::from_millis(500),
     Duration::from_millis(1000),
+    Duration::from_millis(2000),
+    Duration::from_millis(2000),
+    Duration::from_millis(2000),
     Duration::from_millis(2000),
 ];
 
@@ -336,6 +344,23 @@ mod tests {
     use pulsescribe_core::vocabulary::LOCAL_KEYWORD_LIMIT;
 
     use super::*;
+
+    #[test]
+    fn default_busy_retry_delays_cover_cold_load_window_with_capped_backoff() {
+        let total: Duration = DEFAULT_BUSY_RETRY_DELAYS.iter().copied().sum();
+        assert_eq!(DEFAULT_BUSY_RETRY_DELAYS.len(), 7);
+        assert_eq!(total, Duration::from_millis(9_750));
+        assert_eq!(
+            DEFAULT_BUSY_RETRY_DELAYS.iter().copied().max(),
+            Some(Duration::from_secs(2))
+        );
+        assert!(DEFAULT_BUSY_RETRY_DELAYS.windows(2).all(|w| w[0] <= w[1]));
+
+        let client = crate::build_http_client().unwrap();
+        let provider =
+            OpenAiCompatibleProvider::new(client, "http://mac-mini:7860/v1", None, None).unwrap();
+        assert_eq!(provider.retry_delays.as_ref(), DEFAULT_BUSY_RETRY_DELAYS);
+    }
 
     #[test]
     fn from_env_lookup_never_falls_back_to_openai_api_key() {
