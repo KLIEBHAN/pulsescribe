@@ -926,6 +926,8 @@ const MAC_HOTKEY_KEY_NAMES = {
   Delete: "forwarddelete", Equal: "=", Minus: "-", Period: ".", Quote: "'", Semicolon: ";", Slash: "/",
 };
 
+const HOTKEY_MODIFIER_KEYS = new Set(["Alt", "AltGraph", "Control", "Meta", "Shift"]);
+
 function isWindows() {
   return state.app?.platform === "windows";
 }
@@ -1012,17 +1014,17 @@ function endHotkeyCapture({ save = false } = {}) {
 
 function showCapturedHotkey(modifiers, key) {
   hotkeyCapture.modifiers = modifiers;
-  // The previous key is still held, because its release would have completed the hotkey.
+  // A key recorded earlier is still held, because its release would have completed the hotkey.
   hotkeyCapture.key = key ?? hotkeyCapture.key;
   hotkeyCapture.input.value = [...modifiers, hotkeyCapture.key].filter(Boolean).join("+");
 }
 
-// The first released key completes the hotkey. Until then the global hotkeys stay off, so the keys
-// being recorded cannot start a dictation.
-function finishHotkeyOnRelease(remainingModifiers) {
+// Releasing the key completes the hotkey, releasing a modifier before it does not: a held key repeats
+// and could start a dictation as soon as the global hotkeys are back.
+function onHotkeyModifierReleased(remainingModifiers) {
   const { slot, modifiers, key } = hotkeyCapture;
-  const modifiersOnly = isWindows() && slot.endsWith("hold") && modifiers.length > 1;
-  if (key || modifiersOnly) endHotkeyCapture({ save: true });
+  if (key) return;
+  if (isWindows() && slot.endsWith("hold") && modifiers.length > 1) endHotkeyCapture({ save: true });
   else showCapturedHotkey(remainingModifiers, null);
 }
 
@@ -1040,7 +1042,9 @@ function onHotkeyCaptureKey(e) {
     }
     showCapturedHotkey(modifiers, hotkeyKeyName(e));
   }
-  if (e.type === "keyup" || macCapsLock) finishHotkeyOnRelease(modifiers);
+  if (e.type === "keydown" && !macCapsLock) return;
+  if (HOTKEY_MODIFIER_KEYS.has(e.key)) onHotkeyModifierReleased(modifiers);
+  else if (hotkeyCapture.key) endHotkeyCapture({ save: true });
 }
 
 // macOS reports Fn through the daemon because the WebView does not see it.
@@ -1048,7 +1052,7 @@ function onCapturedFnKey(pressed) {
   if (!hotkeyCapture?.ready) return;
   const { modifiers, key } = hotkeyCapture;
   if (pressed) showCapturedHotkey(modifiers, key ?? "fn");
-  else finishHotkeyOnRelease(modifiers);
+  else if (key === "fn") endHotkeyCapture({ save: true });
 }
 
 function setHotkeyDraft(slot, value) {
