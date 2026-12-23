@@ -200,6 +200,7 @@ Only evaluated when neither `PULSESCRIBE_TOGGLE_HOTKEY` nor `PULSESCRIBE_HOLD_HO
 - **Defaults** (when no hotkey is configured):
   - **macOS:** Toggle: *(none)* · Hold: `fn` (Globe key)
   - **Windows / Linux:** Toggle: `ctrl+alt+r` · Hold: `ctrl+win`
+- **Single keys (Windows):** A hotkey made of one key, such as `²`, `f5`, or `capslock`, only controls PulseScribe while it runs. The key no longer types or reaches other programs, and Caps Lock does not switch. Combinations and modifier keys still reach other programs.
 - **Remapping tools (Windows):** Keys simulated by other programs such as AutoHotkey or Stream Deck trigger hotkeys like physical keys.
 
 ---

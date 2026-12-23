@@ -8,6 +8,7 @@
 //!   shortcut cycle, and schedules a Win32 timer only while a hold is active so a release lost on
 //!   a UAC secure desktop still emits `HoldUp` once the user returns to the interactive desktop.
 //! - Ignores only the keystrokes PulseScribe sends itself, so remapping tools can trigger hotkeys.
+//! - Withholds a key that is a hotkey on its own from other programs, so it does not type.
 
 use std::cell::RefCell;
 use std::collections::HashSet;
@@ -311,6 +312,8 @@ impl HotkeyRule {
 struct WindowsHotkeyMatcher {
     rules: Vec<HotkeyRule>,
     pressed_vks: HashSet<u16>,
+    /// Pressed keys withheld from other programs, always a subset of `pressed_vks`.
+    swallowed_vks: HashSet<u16>,
 }
 
 impl WindowsHotkeyMatcher {
@@ -346,11 +349,29 @@ impl WindowsHotkeyMatcher {
         Ok(Self {
             rules,
             pressed_vks: HashSet::new(),
+            swallowed_vks: HashSet::new(),
         })
     }
 
     fn has_active_hold(&self) -> bool {
         self.rules.iter().any(|r| r.is_hold && r.hold_active)
+    }
+
+    /// Whether a key pressed by the user must not reach other programs. Ask after `on_key_down` and
+    /// before `on_key_up`, which forgets the key.
+    fn is_swallowed(&self, vk: u16) -> bool {
+        self.swallowed_vks.contains(&vk)
+    }
+
+    /// A key that is a hotkey on its own would otherwise type its character or act in the focused
+    /// program. Combinations pass: without their key, Win and Alt would open menus on release.
+    fn is_single_key_hotkey(&self, vk: u16) -> bool {
+        let key = WindowsKey::from_raw_vk(vk);
+        matches!(key, WindowsKey::Vk(_))
+            && self
+                .rules
+                .iter()
+                .any(|rule| rule.keys.len() == 1 && rule.keys.contains(&key))
     }
 
     fn active_keys(&self) -> HashSet<WindowsKey> {
@@ -363,6 +384,9 @@ impl WindowsHotkeyMatcher {
     /// Reconciles tracked keys against live OS state (`Some(true)` = down, `Some(false)` = up,
     /// `None` = desktop state unavailable). Optionally excludes `transitioning_vk`, because Win32
     /// has not yet updated `GetAsyncKeyState` for the key currently transitioning in a hook event.
+    ///
+    /// Windows always reports a swallowed key as up. It counts as held until its release arrives, or
+    /// until the desktop becomes unavailable, where the hook would miss that release.
     fn reconcile_tracked_keys<F: FnMut(u16) -> Option<bool>>(
         &mut self,
         transitioning_vk: Option<u16>,
@@ -373,7 +397,14 @@ impl WindowsHotkeyMatcher {
             if Some(vk) == transitioning_vk {
                 return true;
             }
-            if query_state(vk) == Some(false) {
+            let state = query_state(vk);
+            let released = if self.swallowed_vks.contains(&vk) {
+                state.is_none()
+            } else {
+                state == Some(false)
+            };
+            if released {
+                self.swallowed_vks.remove(&vk);
                 removed_any = true;
                 false
             } else {
@@ -400,12 +431,17 @@ impl WindowsHotkeyMatcher {
     fn on_key_down<F: FnMut(u16) -> Option<bool>>(
         &mut self,
         vk: u16,
-        query_state: F,
+        mut query_state: F,
     ) -> Vec<HotkeyEvent> {
         // Validate all carried-over keys before checking for a new match so missed modifier
         // releases cannot trigger shortcuts on a subsequent unrelated keydown.
-        let mut events = self.reconcile_tracked_keys(Some(vk), query_state);
-        self.pressed_vks.insert(vk);
+        let mut events = self.reconcile_tracked_keys(Some(vk), &mut query_state);
+        let first_press = self.pressed_vks.insert(vk);
+        // Windows already knows a key that was pressed before the hook was installed. Its release
+        // has to get through, or the key would stay down for other programs.
+        if first_press && self.is_single_key_hotkey(vk) && query_state(vk) != Some(true) {
+            self.swallowed_vks.insert(vk);
+        }
 
         let normalized = WindowsKey::from_raw_vk(vk);
         let active = self.active_keys();
@@ -429,6 +465,7 @@ impl WindowsHotkeyMatcher {
 
     fn on_key_up(&mut self, vk: u16) -> Vec<HotkeyEvent> {
         self.pressed_vks.remove(&vk);
+        self.swallowed_vks.remove(&vk);
         let active = self.active_keys();
         let mut events = Vec::new();
 
@@ -511,30 +548,39 @@ unsafe extern "system" fn low_level_keyboard_proc(
         if !is_own_input(kb) {
             let msg = wparam.0 as u32;
             let vk = kb.vkCode as u16;
-            let _ = catch_unwind(AssertUnwindSafe(|| {
+            let swallow = catch_unwind(AssertUnwindSafe(|| {
                 HOOK_STATE.with(|cell| {
                     let Ok(mut slot) = cell.try_borrow_mut() else {
-                        return;
+                        return false;
                     };
                     let Some(state) = slot.as_mut() else {
-                        return;
+                        return false;
                     };
-                    let events = match msg {
+                    let (events, swallow) = match msg {
                         WM_KEYDOWN | WM_SYSKEYDOWN => {
                             let mut desktop_accessible = None;
-                            state.matcher.on_key_down(vk, |other| {
+                            let events = state.matcher.on_key_down(vk, |other| {
                                 query_vk_state_with_desktop_check(&mut desktop_accessible, other)
-                            })
+                            });
+                            (events, state.matcher.is_swallowed(vk))
                         }
-                        WM_KEYUP | WM_SYSKEYUP => state.matcher.on_key_up(vk),
-                        _ => return,
+                        WM_KEYUP | WM_SYSKEYUP => {
+                            let swallow = state.matcher.is_swallowed(vk);
+                            (state.matcher.on_key_up(vk), swallow)
+                        }
+                        _ => return false,
                     };
                     for event in events {
                         let _ = state.event_tx.send(event);
                     }
                     state.sync_reconcile_timer();
-                });
+                    swallow
+                })
             }));
+            if swallow.unwrap_or(false) {
+                // A nonzero result keeps the key from later hooks and the focused window.
+                return LRESULT(1);
+            }
         }
     }
     // SAFETY: Passing `None` as `hhk` is standard on Windows NT+ and chains to the next hook.
@@ -762,7 +808,12 @@ impl HotkeyBackend for WindowsHotkeyBackend {
 
 #[cfg(test)]
 mod tests {
+    use super::super::clipboard::keyboard_input;
     use super::*;
+    use std::time::Duration;
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        SendInput, INPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP, VIRTUAL_KEY, VK_F22, VK_F23,
+    };
 
     #[test]
     fn matcher_handles_modifier_only_hold_and_long_holds() {
@@ -867,6 +918,45 @@ mod tests {
     }
 
     #[test]
+    fn matcher_swallows_only_keys_that_are_a_hotkey_on_their_own() {
+        let f19 = 0x82;
+        let binding = HotkeyBinding::with_secondary(
+            Some("ctrl+alt+r".into()),
+            Some("f19".into()),
+            None,
+            Some("ctrl+win".into()),
+        );
+        let mut matcher = WindowsHotkeyMatcher::from_binding(&binding).unwrap();
+        for vk in [VK_LCONTROL.0, VK_LMENU.0, b'R' as u16, VK_LWIN.0] {
+            matcher.on_key_down(vk, |_| Some(false));
+            assert!(!matcher.is_swallowed(vk));
+            matcher.on_key_up(vk);
+        }
+
+        let source = HotkeySource::WindowsHook;
+        let down = vec![HotkeyEvent::HoldDown { source }];
+        let up = vec![HotkeyEvent::HoldUp { source }];
+        assert_eq!(matcher.on_key_down(f19, |_| Some(false)), down);
+        assert!(matcher.is_swallowed(f19));
+        // Windows reports the swallowed key as up while it is held, also when another key is pressed.
+        assert!(matcher.reconcile_active_holds(|_| Some(false)).is_empty());
+        assert!(matcher.on_key_down(b'A' as u16, |_| Some(false)).is_empty());
+        assert!(matcher.on_key_down(f19, |_| Some(false)).is_empty());
+        assert!(matcher.is_swallowed(f19));
+        assert_eq!(matcher.on_key_up(f19), up);
+        assert!(!matcher.is_swallowed(f19));
+
+        // The hook misses the release on the secure desktop, so the hold ends there.
+        assert_eq!(matcher.on_key_down(f19, |_| Some(false)), down);
+        assert_eq!(matcher.reconcile_active_holds(|_| None), up);
+        assert!(!matcher.is_swallowed(f19));
+
+        // Other programs saw the press of a key held since before the hook, so they get its release.
+        assert_eq!(matcher.on_key_down(f19, |_| Some(true)), down);
+        assert!(!matcher.is_swallowed(f19));
+    }
+
+    #[test]
     fn matcher_rejects_overlapping_toggle_and_hold() {
         let binding = HotkeyBinding::new(Some("ctrl+win+r".into()), Some("ctrl+win".into()));
         assert!(WindowsHotkeyMatcher::from_binding(&binding).is_err());
@@ -929,50 +1019,52 @@ mod tests {
         );
     }
 
-    /// Runs real `SendInput` events through the installed hook.
-    #[test]
-    fn simulated_keys_trigger_hotkeys_unless_pulsescribe_sent_them() {
-        use super::super::clipboard::keyboard_input;
-        use std::time::Duration;
-        use windows::Win32::UI::Input::KeyboardAndMouse::{
-            SendInput, INPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP, VK_F23,
-        };
+    /// Sends real key events through the installed hooks. `extra_info` replaces PulseScribe's tag.
+    fn send_keys(keys: &[(VIRTUAL_KEY, KEYBD_EVENT_FLAGS)], extra_info: Option<usize>) {
+        let inputs: Vec<INPUT> = keys
+            .iter()
+            .map(|&(vk, flags)| {
+                let mut input = keyboard_input(vk, flags);
+                if let Some(extra_info) = extra_info {
+                    input.Anonymous.ki.dwExtraInfo = extra_info;
+                }
+                input
+            })
+            .collect();
+        #[allow(unsafe_code)]
+        // SAFETY: `inputs` is a valid slice of `INPUT` structs sized by `size_of::<INPUT>()`.
+        let sent = unsafe { SendInput(&inputs, std::mem::size_of::<INPUT>() as i32) };
+        assert_eq!(
+            sent as usize,
+            inputs.len(),
+            "SendInput must reach the desktop"
+        );
+    }
 
-        let press_and_release = |extra_info: Option<usize>| {
-            // One call, so no key stays down if an assertion fails.
-            let keys = [VK_LCONTROL, VK_LSHIFT, VK_F23];
-            let downs = keys.iter().map(|&vk| (vk, KEYBD_EVENT_FLAGS(0)));
-            let ups = keys.iter().rev().map(|&vk| (vk, KEYEVENTF_KEYUP));
-            let inputs: Vec<INPUT> = downs
-                .chain(ups)
-                .map(|(vk, flags)| {
-                    let mut input = keyboard_input(vk, flags);
-                    if let Some(extra_info) = extra_info {
-                        input.Anonymous.ki.dwExtraInfo = extra_info;
-                    }
-                    input
-                })
-                .collect();
-            #[allow(unsafe_code)]
-            // SAFETY: `inputs` is a valid slice of `INPUT` structs sized by `size_of::<INPUT>()`.
-            let sent = unsafe { SendInput(&inputs, std::mem::size_of::<INPUT>() as i32) };
-            assert_eq!(
-                sent as usize,
-                inputs.len(),
-                "SendInput must reach the desktop"
-            );
-        };
-
+    fn register_hold(hotkey: &str) -> (Box<dyn HotkeyRegistration>, mpsc::Receiver<HotkeyEvent>) {
         let (tx, rx) = mpsc::channel();
-        let binding = HotkeyBinding::new(None, Some("ctrl+shift+f23".into()));
-        let mut registration = WindowsHotkeyBackend
+        let registration = WindowsHotkeyBackend
             .register(
-                &binding,
+                &HotkeyBinding::new(None, Some(hotkey.into())),
                 Arc::new(move |event| {
                     let _ = tx.send(event);
                 }),
             )
             .expect("hook must install");
+        (registration, rx)
+    }
+
+    #[test]
+    fn simulated_keys_trigger_hotkeys_unless_pulsescribe_sent_them() {
+        let press_and_release = |extra_info: Option<usize>| {
+            // One call, so no key stays down if an assertion fails.
+            let keys = [VK_LCONTROL, VK_LSHIFT, VK_F23];
+            let downs = keys.iter().map(|&vk| (vk, KEYBD_EVENT_FLAGS(0)));
+            let ups = keys.iter().rev().map(|&vk| (vk, KEYEVENTF_KEYUP));
+            send_keys(&downs.chain(ups).collect::<Vec<_>>(), extra_info);
+        };
+
+        let (mut registration, rx) = register_hold("ctrl+shift+f23");
 
         let silence = Duration::from_millis(300);
         press_and_release(None);
@@ -991,6 +1083,37 @@ mod tests {
         }
         assert!(rx.recv_timeout(silence).is_err());
         registration.unregister().unwrap();
+    }
+
+    #[test]
+    fn single_key_hold_is_swallowed_and_lasts_until_release() {
+        let source = HotkeySource::WindowsHook;
+        // Windows calls the newest hook first, so the older one only sees what is passed on.
+        let (mut other_program, seen_by_other) = register_hold("f22");
+        let (mut registration, rx) = register_hold("f22");
+
+        let down = (VK_F22, KEYBD_EVENT_FLAGS(0));
+        send_keys(&[down], Some(0));
+        let started = rx.recv_timeout(Duration::from_secs(5));
+        // Longer than several reconciliations, with one key repeat in between.
+        let early_end = rx.recv_timeout(Duration::from_millis(700));
+        send_keys(&[down], Some(0));
+        let repeated = rx.recv_timeout(Duration::from_millis(700));
+        send_keys(&[(VK_F22, KEYEVENTF_KEYUP)], Some(0));
+        let ended = rx.recv_timeout(Duration::from_secs(5));
+
+        assert_eq!(started, Ok(HotkeyEvent::HoldDown { source }));
+        assert!(early_end.is_err(), "hold ended while the key was down");
+        assert!(repeated.is_err(), "key repeat must not trigger again");
+        assert_eq!(ended, Ok(HotkeyEvent::HoldUp { source }));
+        assert!(
+            seen_by_other
+                .recv_timeout(Duration::from_millis(300))
+                .is_err(),
+            "other programs must not see the key"
+        );
+        registration.unregister().unwrap();
+        other_program.unregister().unwrap();
     }
 
     #[test]
