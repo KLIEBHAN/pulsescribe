@@ -91,6 +91,7 @@ pub struct DesktopState {
     file_job_seq: AtomicU64,
     status_cache: Mutex<CachedDaemonStatus>,
     pending_route: Mutex<String>,
+    opened_audio_file: Mutex<Option<PathBuf>>,
     quitting: AtomicBool,
     unsaved_changes: AtomicBool,
 }
@@ -136,6 +137,7 @@ impl DesktopState {
                 ..CachedDaemonStatus::default()
             }),
             pending_route: Mutex::new("general".to_owned()),
+            opened_audio_file: Mutex::new(None),
             quitting: AtomicBool::new(false),
             unsaved_changes: AtomicBool::new(false),
         }
@@ -168,6 +170,21 @@ impl DesktopState {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone()
+    }
+
+    /// Keep a file opened from Finder until the transcription window picks it up.
+    pub fn set_opened_audio_file(&self, path: PathBuf) {
+        *self
+            .opened_audio_file
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(path);
+    }
+
+    pub fn take_opened_audio_file(&self) -> Option<PathBuf> {
+        self.opened_audio_file
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
     }
 
     pub fn cached_status(&self) -> CachedDaemonStatus {

@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Open audio files from Finder** – On macOS, right-click an audio or MP4 file and choose Open With →
+  PulseScribe. The transcription starts right away in the file window. Your default apps stay the same;
+  to transcribe with a double-click, set PulseScribe under Get Info → Open with.
+
 ### Fixed
 
 - **Recording Fn without Input Monitoring** – On macOS, pressing Fn did nothing if Input Monitoring was

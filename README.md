@@ -20,7 +20,7 @@ Press a hotkey, speak, release – your text appears. That's it.
 - **LLM Post-processing** – Clean up transcriptions with Groq, OpenAI, OpenRouter, or Gemini
 - **Context Awareness** – Adjusts writing style based on the active app (email, chat, code)
 - **Visual Feedback** – Native GPU-rendered floating overlay shows status, audio levels, live text, and paste or clipboard errors
-- **Audio File Transcription & History** – Transcribe existing audio files from the tray menu (**Transcribe Audio File…**) or CLI, copy the last session dictation via **Copy Last Transcript**, and search earlier transcripts under **Settings → History**
+- **Audio File Transcription & History** – Transcribe existing audio files from the tray menu (**Transcribe Audio File…**), in Finder (**Open With → PulseScribe**), or via CLI, copy the last session dictation via **Copy Last Transcript**, and search earlier transcripts under **Settings → History**
 
 ## Table of Contents
 

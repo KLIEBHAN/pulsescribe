@@ -6,6 +6,24 @@
   <string>PulseScribe benötigt Zugriff auf das Mikrofon für die Spracherkennung.</string>
   <key>NSAppleEventsUsageDescription</key>
   <string>PulseScribe benötigt Zugriff, um Text in andere Apps einzufügen.</string>
+  <!-- Offers PulseScribe under "Open With" without replacing a default app. More specific types than
+       these would take over some files, such as FLAC from QuickTime, in spite of "Alternate". -->
+  <key>CFBundleDocumentTypes</key>
+  <array>
+    <dict>
+      <key>CFBundleTypeName</key>
+      <string>Audio</string>
+      <key>CFBundleTypeRole</key>
+      <string>Viewer</string>
+      <key>LSHandlerRank</key>
+      <string>Alternate</string>
+      <key>LSItemContentTypes</key>
+      <array>
+        <string>public.audio</string>
+        <string>public.mpeg-4</string>
+      </array>
+    </dict>
+  </array>
   <key>NSHighResolutionCapable</key>
   <true/>
   <key>NSSupportsAutomaticGraphicsSwitching</key>

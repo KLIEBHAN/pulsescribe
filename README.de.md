@@ -20,7 +20,7 @@ Hotkey drücken, sprechen, loslassen – Text erscheint. Das war's.
 - **LLM-Nachbearbeitung** – Transkriptionen bereinigen mit Groq, OpenAI, OpenRouter oder Gemini
 - **Kontext-Awareness** – Passt den Schreibstil an die aktive App an (E-Mail, Chat, Code)
 - **Visuelles Feedback** – Natives GPU-gerendertes Overlay zeigt Status, Pegel, Live-Text sowie Fehler beim Einfügen oder Kopieren
-- **Audiodateien & Verlauf** – Bestehende Audiodateien direkt im Tray-Menü (**Audiodatei transkribieren…**) oder per CLI transkribieren, das letzte Diktat über **Letztes Transkript kopieren** sichern und frühere Diktate unter **Einstellungen → Verlauf** durchsuchen
+- **Audiodateien & Verlauf** – Bestehende Audiodateien direkt im Tray-Menü (**Audiodatei transkribieren…**), im Finder (**Öffnen mit → PulseScribe**) oder per CLI transkribieren, das letzte Diktat über **Letztes Transkript kopieren** sichern und frühere Diktate unter **Einstellungen → Verlauf** durchsuchen
 
 ## Inhaltsverzeichnis
 
