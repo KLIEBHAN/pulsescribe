@@ -5,8 +5,8 @@
 //! - Dispatches callbacks on a dedicated FIFO worker thread so the Win32 hook callback
 //!   never blocks and never risks `LowLevelHooksTimeout` eviction.
 //! - Verifies carried-over tracked keys against live `GetAsyncKeyState` before starting a new
-//!   shortcut cycle, and schedules a Win32 timer only while a hold is active so a release lost on
-//!   a UAC secure desktop still emits `HoldUp` once the user returns to the interactive desktop.
+//!   shortcut cycle, and schedules a Win32 timer only while a hold is active or a key is withheld,
+//!   so a release lost on a UAC secure desktop still ends the hold and the shortcut cycle.
 //! - Ignores only the keystrokes PulseScribe sends itself, so remapping tools can trigger hotkeys.
 //! - Withholds a key that is a hotkey on its own from other programs, so it does not type.
 
@@ -45,8 +45,8 @@ use crate::{
     PlatformError,
 };
 
-/// Reconciliation cadence while a hold shortcut is active (0 wakeups while idle).
-const HOLD_RECONCILE_INTERVAL_MS: u32 = 250;
+/// Reconciliation cadence while a hold shortcut is active or a key is withheld (0 wakeups while idle).
+const RECONCILE_INTERVAL_MS: u32 = 250;
 
 /// Canonical key token matching `pulsescribe_core::hotkey::normalize_windows_hotkey`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -357,6 +357,11 @@ impl WindowsHotkeyMatcher {
         self.rules.iter().any(|r| r.is_hold && r.hold_active)
     }
 
+    /// A swallowed toggle key needs the timer too: only the timer notices a desktop switch.
+    fn needs_reconcile_timer(&self) -> bool {
+        self.has_active_hold() || !self.swallowed_vks.is_empty()
+    }
+
     /// Whether a key pressed by the user must not reach other programs. Ask after `on_key_down` and
     /// before `on_key_up`, which forgets the key.
     fn is_swallowed(&self, vk: u16) -> bool {
@@ -481,13 +486,13 @@ impl WindowsHotkeyMatcher {
         events
     }
 
-    /// Periodic hold reconciliation used when a hold shortcut is active, recovering releases lost
-    /// on the UAC secure desktop without requiring another keydown.
-    fn reconcile_active_holds<F: FnMut(u16) -> Option<bool>>(
+    /// Periodic reconciliation recovering releases lost on the UAC secure desktop without requiring
+    /// another keydown.
+    fn reconcile_on_timer<F: FnMut(u16) -> Option<bool>>(
         &mut self,
         query_state: F,
     ) -> Vec<HotkeyEvent> {
-        if !self.has_active_hold() {
+        if !self.needs_reconcile_timer() {
             return Vec::new();
         }
         self.reconcile_tracked_keys(None, query_state)
@@ -502,11 +507,11 @@ struct HookThreadState {
 
 impl HookThreadState {
     fn sync_reconcile_timer(&mut self) {
-        let should_run = self.matcher.has_active_hold();
+        let should_run = self.matcher.needs_reconcile_timer();
         if should_run && self.reconcile_timer_id == 0 {
             #[allow(unsafe_code)]
             // SAFETY: Called on the hook thread's message-pump thread to schedule `WM_TIMER`.
-            let id = unsafe { SetTimer(None, 0, HOLD_RECONCILE_INTERVAL_MS, None) };
+            let id = unsafe { SetTimer(None, 0, RECONCILE_INTERVAL_MS, None) };
             self.reconcile_timer_id = id;
         } else if !should_run && self.reconcile_timer_id != 0 {
             self.stop_reconcile_timer();
@@ -599,7 +604,7 @@ fn handle_reconcile_timer(timer_wparam: usize) {
             return;
         }
         let mut desktop_accessible = None;
-        let events = state.matcher.reconcile_active_holds(|vk| {
+        let events = state.matcher.reconcile_on_timer(|vk| {
             query_vk_state_with_desktop_check(&mut desktop_accessible, vk)
         });
         for event in events {
@@ -898,23 +903,23 @@ mod tests {
         );
 
         // Keys still down -> hold stays active.
-        assert!(matcher.reconcile_active_holds(|_| Some(true)).is_empty());
+        assert!(matcher.reconcile_on_timer(|_| Some(true)).is_empty());
         assert!(matcher.has_active_hold());
 
         // Secure desktop active (`None`) -> do NOT treat unavailable state as confirmed release.
-        assert!(matcher.reconcile_active_holds(|_| None).is_empty());
+        assert!(matcher.reconcile_on_timer(|_| None).is_empty());
         assert!(matcher.has_active_hold());
 
         // Back on interactive desktop with keys released -> emits exactly one HoldUp.
         assert_eq!(
-            matcher.reconcile_active_holds(|_| Some(false)),
+            matcher.reconcile_on_timer(|_| Some(false)),
             vec![HotkeyEvent::HoldUp {
                 source: HotkeySource::WindowsHook
             }]
         );
         assert!(!matcher.has_active_hold());
         // Subsequent reconciliations do not emit duplicates.
-        assert!(matcher.reconcile_active_holds(|_| Some(false)).is_empty());
+        assert!(matcher.reconcile_on_timer(|_| Some(false)).is_empty());
     }
 
     #[test]
@@ -939,7 +944,7 @@ mod tests {
         assert_eq!(matcher.on_key_down(f19, |_| Some(false)), down);
         assert!(matcher.is_swallowed(f19));
         // Windows reports the swallowed key as up while it is held, also when another key is pressed.
-        assert!(matcher.reconcile_active_holds(|_| Some(false)).is_empty());
+        assert!(matcher.reconcile_on_timer(|_| Some(false)).is_empty());
         assert!(matcher.on_key_down(b'A' as u16, |_| Some(false)).is_empty());
         assert!(matcher.on_key_down(f19, |_| Some(false)).is_empty());
         assert!(matcher.is_swallowed(f19));
@@ -948,8 +953,21 @@ mod tests {
 
         // The hook misses the release on the secure desktop, so the hold ends there.
         assert_eq!(matcher.on_key_down(f19, |_| Some(false)), down);
-        assert_eq!(matcher.reconcile_active_holds(|_| None), up);
+        assert_eq!(matcher.reconcile_on_timer(|_| None), up);
         assert!(!matcher.is_swallowed(f19));
+
+        // The same goes for a toggle key. Its next press must trigger again.
+        let toggle = HotkeyBinding::new(Some("f19".into()), None);
+        let mut toggle_matcher = WindowsHotkeyMatcher::from_binding(&toggle).unwrap();
+        for _ in 0..2 {
+            assert_eq!(
+                toggle_matcher.on_key_down(f19, |_| Some(false)),
+                vec![HotkeyEvent::Toggle]
+            );
+            assert!(toggle_matcher.needs_reconcile_timer());
+            assert!(toggle_matcher.reconcile_on_timer(|_| None).is_empty());
+            assert!(!toggle_matcher.needs_reconcile_timer());
+        }
 
         // Other programs saw the press of a key held since before the hook, so they get its release.
         assert_eq!(matcher.on_key_down(f19, |_| Some(true)), down);
