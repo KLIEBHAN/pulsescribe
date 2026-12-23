@@ -43,7 +43,7 @@ Download from [Releases](https://github.com/KLIEBHAN/pulsescribe/releases):
 - **macOS (Apple Silicon):** `PulseScribe-{version}-macOS-arm64-Full.dmg` (local + cloud) or `PulseScribe-{version}-macOS-arm64-Slim.dmg` (cloud-only)
 - **Windows (x64):** `PulseScribe-{version}-Windows-x64-Full-Setup.exe` (local + cloud) or `PulseScribe-{version}-Windows-x64-Slim-Setup.exe` (cloud-only)
 
-Installed builds check GitHub Releases automatically in the background and support SHA-256-verified in-app updates via **Check for Updates…** in the menu bar/tray or **Settings → Diagnostics → Check for Updates**. See [Updates and Releases](docs/UPDATES.md).
+Installed builds check GitHub Releases automatically in the background and support SHA-256-verified in-app updates via **Check for Updates…** in the menu bar/tray or the button at the bottom of the settings window. See [Updates and Releases](docs/UPDATES.md).
 
 **macOS permissions required:**
 - **Microphone** – System Settings → Privacy & Security → Microphone

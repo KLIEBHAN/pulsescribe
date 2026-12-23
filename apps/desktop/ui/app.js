@@ -10,6 +10,7 @@ import {
   setUiLanguagePref,
   t,
 } from "./i18n.js";
+import { updateButton } from "./update-button.js";
 
 const VALID_ROUTES = new Set([
   "general",
@@ -134,6 +135,7 @@ const dom = {
   confirmDiscard: document.getElementById("confirm-discard"),
   btnToggleSidebar: document.getElementById("btn-toggle-sidebar"),
   btnExpandSidebar: document.getElementById("btn-expand-sidebar"),
+  btnUpdate: document.getElementById("btn-update"),
 };
 
 function el(tag, attrs = {}, children = []) {
@@ -279,11 +281,8 @@ function updateDaemonBadge() {
   const missingPerm = perms && (
     perms.microphone !== "authorized" || !perms.accessibility || !perms.input_monitoring
   );
-  const hasUpdateAttention = state.updateState && (
-    state.updateState.status === "ready" || state.updateState.status === "available"
-  );
   dom.navStatusDot.className = "nav-dot" + (
-    st === "error" ? " error" : (missingPerm || hasUpdateAttention) ? " warn" : ""
+    st === "error" ? " error" : missingPerm ? " warn" : ""
   );
 }
 
@@ -384,6 +383,10 @@ async function syncTestHotkeyMode(route) {
 
 async function navigate(route) {
   const seq = ++state.navSeq;
+  if (route === "updates") {
+    route = "general";
+    state.generalTab = "app";
+  }
   state.route = VALID_ROUTES.has(route) ? route : "general";
   dom.pageTitle.textContent = t(`route.${state.route}`);
   for (const btn of document.querySelectorAll("[data-route]")) {
@@ -469,19 +472,15 @@ async function loadRouteData(route, seq) {
         state.onboardingChoice = app.onboarding_choice;
       }
     } else if (route === "diagnostics") {
-      const [perms, models, updateState] = await Promise.all([
+      const [perms, models] = await Promise.all([
         invoke("check_permissions"),
         invoke("list_local_models").catch(() => null),
-        invoke("get_update_state").catch(() => null),
       ]);
       if (seq !== state.navSeq) return;
       state.permissions = perms;
       if (models) {
         reconcileDownloadProgress(models);
         state.models = models;
-      }
-      if (updateState) {
-        state.updateState = updateState;
       }
       updateDaemonBadge();
     } else if (route === "changelog") {
@@ -2167,7 +2166,7 @@ function renderGeneralView() {
     dictation: providerPanel,
     refine: refinePanel,
     hotkeys: hotkeyPanel,
-    app: appPanel,
+    app: [el("div", { className: "panel", id: "update-panel" }, updatePanelRows()), appPanel],
     keys: apiKeyPanel,
   };
   // The refinement tab disappears when recordings are only copied as files.
@@ -2203,9 +2202,150 @@ function renderGeneralView() {
       hidden: id !== state.generalTab,
     }, [
       el("p", { className: "section-desc", text: t(`general.tabDesc.${id}`) }),
-      panels[id],
+      ...[panels[id]].flat(),
     ])),
   ]);
+}
+
+function updateStatusText() {
+  const upd = state.updateState;
+  const vars = {
+    latest: upd?.latest_version || "",
+    current: upd?.current_version || state.app?.version || FALLBACK_APP_VERSION,
+    percent: upd?.percent ?? 0,
+  };
+  switch (upd?.status) {
+    case "checking": return t("update.checking");
+    case "downloading": return t("update.downloading", vars);
+    case "preparing": return t("update.preparing", vars);
+    case "ready": return t(upd.automatic ? "update.readyAuto" : "update.readyManual", vars);
+    case "available": return t("update.available", vars);
+    case "error":
+      if (upd.manual && upd.error) return upd.error;
+      break;
+    case "idle":
+      if (upd.latest_version) return t("update.upToDate", vars);
+      break;
+  }
+  return t("update.checkPrompt");
+}
+
+function updateScheduleText() {
+  const checkedAt = state.updateState?.checked_at_ms;
+  if (!checkedAt) return t("update.automatic");
+  const locale = document.documentElement.lang === "de" ? "de-DE" : "en-US";
+  const time = new Date(checkedAt).toLocaleString(locale, { dateStyle: "medium", timeStyle: "short" });
+  return `${t("update.automatic")} ${t("update.lastChecked", { time })}`;
+}
+
+function updatePanelRows() {
+  const upd = state.updateState;
+  const button = updateButton(upd);
+  const downloading = upd?.status === "downloading" || upd?.status === "preparing";
+  const offered = upd?.status === "available" || upd?.status === "ready";
+
+  const copy = [
+    el("div", { className: "row-title", text: t("update.title") }),
+    el("div", { className: "row-sub", id: "update-status-text", text: updateStatusText() }),
+  ];
+  if (downloading) {
+    copy.push(el("progress", {
+      className: "progress-bar",
+      id: "update-progress-bar",
+      "aria-label": t("update.title"),
+      max: "100",
+      value: upd.percent ?? 0,
+    }));
+  } else if (upd?.can_install_in_app && !offered) {
+    copy.push(el("div", { className: "row-sub", text: updateScheduleText() }));
+  }
+
+  const rows = [
+    el("div", { className: "panel-row" }, [
+      el("div", { className: "row-copy" }, copy),
+      el("div", { className: "row-ctrl" }, [
+        offered && button.action !== "open_release"
+          ? el("button", {
+              type: "button",
+              className: "btn btn-sm",
+              text: t("update.releasePage"),
+              onClick: () => runSafe(() => runUpdateAction("open_release")),
+            })
+          : null,
+        el("button", {
+          type: "button",
+          className: button.primary ? "btn btn-sm btn-primary" : "btn btn-sm",
+          disabled: !button.action,
+          text: t(button.label, button.vars),
+          onClick: () => runSafe(() => runUpdateAction(button.action)),
+        }),
+      ]),
+    ]),
+  ];
+  if (upd?.release_notes && (offered || downloading)) {
+    rows.push(
+      el("details", { className: "panel-details" }, [
+        el("summary", {}, [
+          el("div", { className: "row-title", text: t("update.whatsNew", { latest: upd.latest_version }) }),
+          icon("ic-chevron-right", "ic chev"),
+        ]),
+        el("div", { className: "details-body" }, [
+          el("pre", { className: "code-pre", text: upd.release_notes }),
+        ]),
+      ]),
+    );
+  }
+  return rows;
+}
+
+function renderUpdateButton() {
+  const button = updateButton(state.updateState);
+  dom.btnUpdate.className = button.primary ? "btn btn-primary" : "btn";
+  dom.btnUpdate.disabled = !button.action;
+  dom.btnUpdate.title = updateStatusText();
+  dom.btnUpdate.replaceChildren(
+    icon(button.icon, "ic ic-sm"),
+    el("span", { className: "nav-label", text: t(button.label, button.vars) }),
+  );
+}
+
+// Every progress step arrives here, so a running download only changes its text and bar.
+function applyUpdateState(next) {
+  const sameDownload = next.status === "downloading" && state.updateState?.status === "downloading";
+  state.updateState = next;
+  renderUpdateButton();
+  const bar = document.getElementById("update-progress-bar");
+  if (sameDownload && bar) {
+    bar.value = next.percent ?? 0;
+    document.getElementById("update-status-text").textContent = updateStatusText();
+    return;
+  }
+  document.getElementById("update-panel")?.replaceChildren(...updatePanelRows());
+}
+
+const UPDATE_COMMANDS = {
+  check: "check_for_updates",
+  download: "download_update",
+  install: "install_update",
+};
+
+async function runUpdateAction(action) {
+  clearError();
+  if (action === "open_release") {
+    await invoke("open_release_url", { url: state.updateState.release_url });
+    return;
+  }
+  if (action === "install" && !(await confirmUnsavedChanges())) return; // The restart would lose them.
+  const next = await invoke(UPDATE_COMMANDS[action]);
+  applyUpdateState(next);
+  if (next.status === "error" && next.error) {
+    showError(next.error);
+  } else if (action === "install") {
+    showToast(t(next.automatic ? "update.toastRestarting" : "update.toastInstallerOpened"));
+  } else if (action === "check") {
+    if (next.status === "idle") showToast(t("update.toastUpToDate"));
+    else if (next.status === "available" || next.status === "ready") showToast(t("update.toastAvailable"));
+  }
 }
 
 function reconcileDownloadProgress(modelsPayload) {
@@ -3236,195 +3376,22 @@ function renderDiagnosticsView() {
     ]),
   );
 
-  const upd = state.updateState;
-  const updStatus = upd?.status || "idle";
-  const updBusy = updStatus === "checking" || updStatus === "downloading" || updStatus === "preparing";
-  const curVer = upd?.current_version || app.version || FALLBACK_APP_VERSION;
-  const latVer = upd?.latest_version || "";
-  const updateSubtitle = (() => {
-    if (!upd) return t("diag.checkPrompt");
-    if (updStatus === "checking") return t("diag.checkingUpdates");
-    if (updStatus === "downloading") {
-      return t("diag.downloadingUpdate", { latest: latVer, percent: upd.percent ?? 0 });
-    }
-    if (updStatus === "preparing") return t("diag.preparingUpdate", { latest: latVer });
-    if (updStatus === "ready") {
-      return upd.automatic
-        ? t("diag.updateReadyAuto", { latest: latVer })
-        : t("diag.updateReadyManual", { latest: latVer });
-    }
-    if (updStatus === "available") {
-      return t("diag.updateAvailable", { latest: latVer, current: curVer });
-    }
-    if (updStatus === "error" && upd.manual && upd.error) return upd.error;
-    if (updStatus === "idle" && latVer) return t("diag.upToDate", { current: curVer });
-    return t("diag.checkPrompt");
-  })();
-
-  const updateControls = [];
-  if (updStatus === "ready") {
-    updateControls.push(
-      el("button", {
-        type: "button",
-        className: "btn btn-sm btn-primary",
-        id: "btn-install-update",
-        text: upd.automatic ? t("diag.restartAndInstall") : t("diag.openInstaller"),
-        onClick: () => runSafe(async () => {
-          clearError();
-          if (!(await confirmUnsavedChanges())) return; // The restart would lose them.
-          const wasAuto = Boolean(state.updateState?.automatic);
-          const next = await invoke("install_update");
-          state.updateState = next;
-          showToast(wasAuto ? t("diag.toastRestarting") : t("diag.toastInstallerOpened"));
-          updateDaemonBadge();
-          render();
-        }),
-      }),
-    );
-  } else if (updStatus === "available") {
-    if (upd.can_install_in_app && upd.asset_name) {
-      updateControls.push(
-        el("button", {
-          type: "button",
-          className: "btn btn-sm btn-primary",
-          id: "btn-download-update",
-          text: t("diag.downloadUpdate"),
-          onClick: () => runSafe(async () => {
-            clearError();
-            const next = await invoke("download_update");
-            state.updateState = next;
-            if (next.status === "error" && next.error) showError(next.error);
-            updateDaemonBadge();
-            render();
-          }),
-        }),
-      );
-    } else if (upd.release_url) {
-      updateControls.push(
-        el("button", {
-          type: "button",
-          className: "btn btn-sm btn-primary",
-          text: t("diag.downloadRelease"),
-          onClick: () => runSafe(() => invoke("open_release_url", { url: upd.release_url })),
-        }),
-      );
-    }
-  } else if (updStatus === "error" && upd.manual) {
-    const canRetryDownload = upd.error_context === "download" && upd.can_install_in_app && upd.asset_name;
-    updateControls.push(
-      el("button", {
-        type: "button",
-        className: "btn btn-sm btn-primary",
-        id: "btn-retry-update",
-        text: t("diag.retryUpdate"),
-        onClick: () => runSafe(async () => {
-          clearError();
-          const next = await invoke(canRetryDownload ? "download_update" : "check_for_updates");
-          state.updateState = next;
-          if (next.status === "error" && next.error) showError(next.error);
-          else if (next.status === "idle") showToast(t("diag.toastUpToDate"));
-          updateDaemonBadge();
-          render();
-        }),
-      }),
-    );
-  }
-
-  if (upd?.release_url && (updStatus === "available" || updStatus === "ready") && upd.can_install_in_app) {
-    updateControls.push(
-      el("button", {
-        type: "button",
-        className: "btn btn-sm",
-        text: t("diag.releasePage"),
-        onClick: () => runSafe(() => invoke("open_release_url", { url: upd.release_url })),
-      }),
-    );
-  }
-
-  if (updStatus !== "ready") {
-    updateControls.push(
-      el("button", {
-        type: "button",
-        className: "btn btn-sm",
-        id: "btn-check-updates",
-        disabled: updBusy,
-        text: updStatus === "checking" ? t("diag.checkingUpdates") : t("diag.checkForUpdates"),
-        onClick: () => runSafe(async () => {
-          clearError();
-          const next = await invoke("check_for_updates");
-          state.updateState = next;
-          if (next.status === "error" && next.error) {
-            showError(next.error);
-          } else if (next.status === "available" || next.status === "ready") {
-            showToast(t("diag.toastUpdateAvailable"));
-          } else if (next.status === "idle") {
-            showToast(t("diag.toastUpToDate"));
-          }
-          updateDaemonBadge();
-          render();
-        }),
-      }),
-    );
-  }
-
-  const updateRowCopy = [
-    el("div", { className: "row-title", text: t("diag.softwareUpdates") }),
-    el("div", { className: "row-sub", id: "update-status-text", text: updateSubtitle }),
-  ];
-  if (updStatus === "downloading" || updStatus === "preparing") {
-    const bar = el("progress", {
-      className: "progress-bar",
-      id: "update-progress-bar",
-      max: "100",
-    });
-    bar.value = upd?.percent ?? 0;
-    updateRowCopy.push(el("div", { className: "row-note" }, [bar]));
-  }
-
-  const updatePanelRows = [
-    el("div", { className: "panel-row" }, [
-      el("div", { className: "row-copy" }, updateRowCopy),
-      el("div", { className: "row-ctrl" }, updateControls),
-    ]),
-  ];
-
-  if (upd?.release_notes && (updStatus === "available" || updStatus === "downloading" || updStatus === "preparing" || updStatus === "ready")) {
-    updatePanelRows.push(
-      el("details", { className: "panel-details", open: updStatus === "ready" || updStatus === "available" }, [
-        el("summary", {}, [
-          el("div", {}, [
-            el("div", { className: "row-title", text: t("diag.whatsNew", { latest: latVer }) }),
-          ]),
-          icon("ic-chevron-right", "ic chev"),
-        ]),
-        el("div", { className: "details-body" }, [
-          el("pre", { className: "code-pre", text: upd.release_notes }),
-        ]),
-      ]),
-    );
-  }
-
-  updatePanelRows.push(
-    el("div", { className: "panel-row" }, [
-      el("div", { className: "row-copy" }, [
-        el("div", { className: "row-title", text: t("diag.configDirTitle") }),
-        el("div", { className: "row-sub mono", text: app.config_dir || "~/.pulsescribe" }),
-      ]),
-      el("div", { className: "row-ctrl" }, [
-        el("button", {
-          type: "button",
-          className: "btn btn-sm",
-          text: t("common.open"),
-          onClick: () => runSafe(() => invoke("open_config_dir")),
-        }),
-      ]),
-    ]),
-  );
-
   stack.append(
-    el("section", { className: "section" }, [
-      el("h2", { className: "section-title", text: t("diag.updatesSection") }),
-      el("div", { className: "panel" }, updatePanelRows),
+    el("div", { className: "panel" }, [
+      el("div", { className: "panel-row" }, [
+        el("div", { className: "row-copy" }, [
+          el("div", { className: "row-title", text: t("diag.configDirTitle") }),
+          el("div", { className: "row-sub mono", text: app.config_dir || "~/.pulsescribe" }),
+        ]),
+        el("div", { className: "row-ctrl" }, [
+          el("button", {
+            type: "button",
+            className: "btn btn-sm",
+            text: t("common.open"),
+            onClick: () => runSafe(() => invoke("open_config_dir")),
+          }),
+        ]),
+      ]),
     ]),
   );
 
@@ -3595,6 +3562,7 @@ function render() {
     default: view = renderGeneralView(); break;
   }
   dom.viewRoot.replaceChildren(view);
+  renderUpdateButton();
   updateApiKeysTabBadge();
   updateDirtyBar();
 }
@@ -3613,6 +3581,8 @@ async function bootstrap() {
   dom.btnToggleSidebar?.addEventListener("click", toggleSidebar);
   dom.btnExpandSidebar?.addEventListener("click", toggleSidebar);
 
+  dom.btnUpdate.addEventListener("click", () =>
+    runSafe(() => runUpdateAction(updateButton(state.updateState).action)));
   document.getElementById("btn-dismiss-error")?.addEventListener("click", clearError);
   document.getElementById("btn-save-changes")?.addEventListener("click", () =>
     EDITABLE_PAGES[state.route]?.save());
@@ -3705,26 +3675,7 @@ async function bootstrap() {
   });
 
   await listen("pulsescribe://update-state", (ev) => {
-    const next = ev.payload;
-    if (!next) return;
-    const prevStatus = state.updateState?.status;
-    state.updateState = next;
-    updateDaemonBadge();
-    if (state.route === "diagnostics") {
-      if (next.status === "downloading" && prevStatus === "downloading") {
-        const bar = document.getElementById("update-progress-bar");
-        const sub = document.getElementById("update-status-text");
-        if (bar && sub) {
-          bar.value = next.percent ?? 0;
-          sub.textContent = t("diag.downloadingUpdate", {
-            latest: next.latest_version || "",
-            percent: next.percent ?? 0,
-          });
-          return;
-        }
-      }
-      render();
-    }
+    if (ev.payload) applyUpdateState(ev.payload);
   });
 
   await runSafe(async () => {

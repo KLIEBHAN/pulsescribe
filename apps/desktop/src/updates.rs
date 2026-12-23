@@ -72,7 +72,7 @@ pub struct UpdateOffer {
     pub sha256: Option<String>,
 }
 
-/// Snapshot emitted to the tray menu and Settings/Diagnostics WebView.
+/// Snapshot emitted to the tray menu and Settings WebView.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UpdateStateSnapshot {
     pub current_version: String,
@@ -85,6 +85,8 @@ pub struct UpdateStateSnapshot {
     pub automatic: bool,
     pub can_install_in_app: bool,
     pub manual: bool,
+    /// Unix time in milliseconds of the last check that got an answer.
+    pub checked_at_ms: Option<u64>,
     pub hint: Option<String>,
     pub error: Option<String>,
     pub error_context: Option<UpdateErrorContext>,
@@ -103,6 +105,7 @@ impl UpdateStateSnapshot {
             automatic: false,
             can_install_in_app,
             manual: false,
+            checked_at_ms: None,
             hint: None,
             error: None,
             error_context: None,

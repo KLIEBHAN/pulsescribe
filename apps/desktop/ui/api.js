@@ -19,6 +19,26 @@ function localIsoStamp(offsetMs = 0) {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
 }
 
+function previewUpdate(changes) {
+  return {
+    current_version: FALLBACK_APP_VERSION,
+    status: "idle",
+    latest_version: null,
+    release_url: null,
+    release_notes: null,
+    asset_name: null,
+    percent: 0,
+    automatic: false,
+    can_install_in_app: true,
+    manual: false,
+    checked_at_ms: null,
+    hint: null,
+    error: null,
+    error_context: null,
+    ...changes,
+  };
+}
+
 function createPreviewStore() {
   let autostartEnabled = false;
   let uiLanguagePref = "system";
@@ -527,69 +547,27 @@ function createPreviewStore() {
           ),
         };
       case "get_update_state":
-        return {
-          current_version: FALLBACK_APP_VERSION,
-          status: "idle",
-          latest_version: null,
-          release_url: null,
-          release_notes: null,
-          asset_name: null,
-          percent: 0,
-          automatic: false,
-          can_install_in_app: true,
-          manual: false,
-          hint: null,
-          error: null,
-          error_context: null,
-        };
+        return previewUpdate({});
       case "check_for_updates":
-        return {
-          current_version: FALLBACK_APP_VERSION,
-          status: "idle",
+        return previewUpdate({
           latest_version: FALLBACK_APP_VERSION,
-          release_url: "https://github.com/KLIEBHAN/pulsescribe/releases",
-          release_notes: null,
-          asset_name: null,
-          percent: 0,
-          automatic: false,
-          can_install_in_app: true,
           manual: true,
-          hint: null,
-          error: null,
-          error_context: null,
-        };
+          checked_at_ms: Date.now(),
+        });
       case "download_update":
-        return {
-          current_version: FALLBACK_APP_VERSION,
-          status: "ready",
-          latest_version: "2.15.0",
-          release_url: "https://github.com/KLIEBHAN/pulsescribe/releases/tag/v2.15.0",
-          release_notes: "Automatic updates preview.",
-          asset_name: "PulseScribe-2.15.0-macOS-arm64-Full.dmg",
-          percent: 100,
-          automatic: true,
-          can_install_in_app: true,
-          manual: true,
-          hint: "automatic",
-          error: null,
-          error_context: null,
-        };
       case "install_update":
-        return {
-          current_version: FALLBACK_APP_VERSION,
+        return previewUpdate({
           status: "ready",
-          latest_version: "2.15.0",
-          release_url: "https://github.com/KLIEBHAN/pulsescribe/releases/tag/v2.15.0",
+          latest_version: FALLBACK_APP_VERSION,
+          release_url: `https://github.com/KLIEBHAN/pulsescribe/releases/tag/v${FALLBACK_APP_VERSION}`,
           release_notes: "Automatic updates preview.",
-          asset_name: "PulseScribe-2.15.0-macOS-arm64-Full.dmg",
+          asset_name: `PulseScribe-${FALLBACK_APP_VERSION}-macOS-arm64-Full.dmg`,
           percent: 100,
           automatic: true,
-          can_install_in_app: true,
           manual: true,
+          checked_at_ms: Date.now(),
           hint: "automatic",
-          error: null,
-          error_context: null,
-        };
+        });
       case "get_changelog":
         return [
           {

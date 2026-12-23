@@ -15,8 +15,8 @@ use std::time::{Duration, Instant};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::updates::{
-    download_verified_asset, fetch_latest_offer, UpdateErrorContext, UpdateOffer, UpdatePhase,
-    UpdateStateSnapshot, UpdaterHttpClient, IS_FULL_VARIANT,
+    download_verified_asset, fetch_latest_offer, is_newer_version, UpdateErrorContext, UpdateOffer,
+    UpdatePhase, UpdateStateSnapshot, UpdaterHttpClient, IS_FULL_VARIANT,
 };
 
 #[cfg(target_os = "macos")]
@@ -96,6 +96,16 @@ impl PreparedUpdate {
             "manual_dmg"
         }
     }
+}
+
+fn unix_time_ms() -> Option<u64> {
+    let elapsed = SystemTime::now().duration_since(UNIX_EPOCH).ok()?;
+    u64::try_from(elapsed.as_millis()).ok()
+}
+
+/// Whether a check found something to replace the update that is ready to install.
+fn supersedes_ready(ready_version: &str, checked: &Result<Option<UpdateOffer>, String>) -> bool {
+    matches!(checked, Ok(Some(offer)) if is_newer_version(ready_version, &offer.version))
 }
 
 fn unique_suffix() -> String {
@@ -672,29 +682,37 @@ impl UpdateController {
 
     /// Check GitHub Releases for a newer version; when automatic replacement is supported for the
     /// installed app, immediately streams, verifies, and stages the update in the background.
+    ///
+    /// An update that is ready stays installable during the check and is only replaced by a newer one.
     pub async fn run_check(&self, manual: bool, on_change: StateListener) -> UpdateStateSnapshot {
-        {
+        let ready_version = {
             let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             if self.stopped.load(Ordering::Acquire)
                 || guard.in_flight
                 || matches!(
                     guard.snapshot.status,
-                    UpdatePhase::Downloading | UpdatePhase::Preparing | UpdatePhase::Ready
+                    UpdatePhase::Downloading | UpdatePhase::Preparing
                 )
             {
                 return guard.snapshot.clone();
             }
             guard.in_flight = true;
-        }
+            match guard.snapshot.status {
+                UpdatePhase::Ready => guard.snapshot.latest_version.clone(),
+                _ => None,
+            }
+        };
         let _flight = InFlightGuard { controller: self };
 
         let current_version = self.snapshot().current_version;
-        self.emit_change(&on_change, |s| {
-            s.status = UpdatePhase::Checking;
-            s.manual = manual;
-            s.error = None;
-            s.error_context = None;
-        });
+        if ready_version.is_none() {
+            self.emit_change(&on_change, |s| {
+                s.status = UpdatePhase::Checking;
+                s.manual = manual;
+                s.error = None;
+                s.error_context = None;
+            });
+        }
 
         let client = match self.client.as_ref() {
             Ok(c) => c,
@@ -716,6 +734,13 @@ impl UpdateController {
             IS_FULL_VARIANT,
         )
         .await;
+
+        if check_res.is_ok() {
+            self.emit_change(&on_change, |s| s.checked_at_ms = unix_time_ms());
+        }
+        if ready_version.is_some_and(|ready| !supersedes_ready(&ready, &check_res)) {
+            return self.snapshot();
+        }
 
         let offer = match check_res {
             Ok(Some(offer)) => offer,
@@ -766,6 +791,7 @@ impl UpdateController {
         }
         self.emit_change(&on_change, |s| {
             s.status = UpdatePhase::Available;
+            s.manual = manual;
             s.latest_version = Some(offer.version.clone());
             s.release_url = Some(offer.release_url.clone());
             s.release_notes = if offer.release_notes.is_empty() {
@@ -847,6 +873,11 @@ impl UpdateController {
 
         {
             let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            if guard.installing {
+                // The helper is about to install the staged app and still needs its files.
+                let _ = fs::remove_dir_all(&work_dir);
+                return;
+            }
             Self::discard_work_locked(&mut guard);
             guard.work_dir = Some(work_dir.clone());
         }
@@ -1101,6 +1132,26 @@ mod tests {
         let ctrl = UpdateController::with_target("2.1.0", None);
         assert!(ctrl.begin_install(true).is_err());
         assert!(ctrl.begin_install(false).is_err());
+    }
+
+    #[test]
+    fn only_a_newer_release_replaces_a_ready_update() {
+        let found = |version: &str| {
+            Ok(Some(UpdateOffer {
+                version: version.to_owned(),
+                tag_name: format!("v{version}"),
+                release_url: String::new(),
+                release_notes: String::new(),
+                asset_name: None,
+                asset_url: None,
+                size: None,
+                sha256: None,
+            }))
+        };
+        assert!(supersedes_ready("2.16.0", &found("2.17.0")));
+        assert!(!supersedes_ready("2.16.0", &found("2.16.0")));
+        assert!(!supersedes_ready("2.16.0", &Ok(None)));
+        assert!(!supersedes_ready("2.16.0", &Err("offline".to_owned())));
     }
 
     #[cfg(target_os = "macos")]

@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Update button in the sidebar** – A button at the bottom of the settings window searches for updates, shows
+  the download progress, and installs a ready update. The details are now under General → App instead of
+  Diagnostics, with the time of the last check.
+
 ### Changed
 
 - **Clearer overlay** – The overlay has one width, and its status line stays in the same place in every
@@ -14,6 +20,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and with three lines instead of two. Words that may still change are gray.
 - **Errors say what to do** – Errors in the overlay show the cause and the next step, with a button for the
   settings where it helps.
+- **More reliable update checks** – PulseScribe also checks after the computer wakes up and repeats a failed
+  check once. If a newer version appears while an update is waiting for the restart, it is loaded instead.
 
 ## [2.15.0] - 2026-12-23
 

@@ -12,7 +12,7 @@ pub mod window;
 
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use pulsescribe_core::paths::AppPaths;
 use pulsescribe_core::PreferencesStore;
@@ -29,7 +29,7 @@ use tauri::{AppHandle, Manager, RunEvent};
 use crate::state::DesktopState;
 use crate::tray::{load_ui_language_pref, TrayController};
 use crate::update_install::UpdateController;
-use crate::updates::UpdateStateSnapshot;
+use crate::updates::{UpdatePhase, UpdateStateSnapshot};
 use crate::window::{
     emit_to_main_if_open, emit_to_transcribe_if_open, open_or_focus_window, DAEMON_EVENT,
     MODEL_DOWNLOAD_FINISHED_EVENT, MODEL_DOWNLOAD_PROGRESS_EVENT, TRANSCRIBE_CONTEXT_CHANGED_EVENT,
@@ -38,8 +38,25 @@ use crate::window::{
 
 const UPDATE_INITIAL_CHECK_DELAY: Duration = Duration::from_secs(15);
 const UPDATE_CHECK_INTERVAL: Duration = Duration::from_secs(3600);
+/// A check can fail because the network is not back yet, as right after a wake. It gets one retry.
+const UPDATE_RETRY_DELAY: Duration = Duration::from_secs(120);
+const UPDATE_POLL_STEP: Duration = Duration::from_secs(60);
 
-/// Push an updater state transition to the native tray menu and open Settings/Diagnostics WebView.
+/// Wait until `interval` has passed on the wall clock.
+///
+/// Timers stand still while the computer sleeps. Short steps notice the lost time after a wake.
+async fn sleep_wall_clock(interval: Duration) {
+    let start = SystemTime::now();
+    // An error means the clock was set back. The next check starts a new interval.
+    while let Some(left) = start.elapsed().ok().and_then(|e| interval.checked_sub(e)) {
+        if left.is_zero() {
+            return;
+        }
+        tokio::time::sleep(left.min(UPDATE_POLL_STEP)).await;
+    }
+}
+
+/// Push an updater state transition to the native tray menu and open Settings WebView.
 pub fn publish_update_state(app: &AppHandle, snapshot: UpdateStateSnapshot) {
     let tray_app = app.clone();
     let tray_snapshot = snapshot.clone();
@@ -451,12 +468,19 @@ pub fn run() -> i32 {
                 _ = upd_stop.notified() => return,
                 _ = tokio::time::sleep(UPDATE_INITIAL_CHECK_DELAY) => {}
             }
+            let mut is_retry = false;
             loop {
                 let listener = make_update_listener(upd_app.clone());
-                let _ = upd_ctrl.run_check(false, listener).await;
+                let checked = upd_ctrl.run_check(false, listener).await;
+                is_retry = checked.status == UpdatePhase::Error && !is_retry;
+                let interval = if is_retry {
+                    UPDATE_RETRY_DELAY
+                } else {
+                    UPDATE_CHECK_INTERVAL
+                };
                 tokio::select! {
                     _ = upd_stop.notified() => return,
-                    _ = tokio::time::sleep(UPDATE_CHECK_INTERVAL) => {}
+                    _ = sleep_wall_clock(interval) => {}
                 }
             }
         }))
