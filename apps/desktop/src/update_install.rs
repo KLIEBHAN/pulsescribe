@@ -150,8 +150,18 @@ impl Drop for DownloadDir {
 /// Returns `None` for source/dev runs (`cargo run`, `cargo test`) so development builds never
 /// overwrite an installed application or trigger unsolicited background downloads.
 pub fn detect_installed_target() -> Option<PathBuf> {
-    let exe = std::env::current_exe().ok()?.canonicalize().ok()?;
-    detect_installed_target_from_exe(&exe)
+    detect_installed_target_from_exe(&running_executable()?)
+}
+
+/// Path of the running executable, with symlinks resolved except on Windows: `canonicalize` adds a
+/// `\\?\` prefix there, which the installer would write into the autostart and uninstall entries.
+fn running_executable() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    if cfg!(target_os = "windows") {
+        Some(exe)
+    } else {
+        exe.canonicalize().ok()
+    }
 }
 
 pub fn detect_installed_target_from_exe(executable: &Path) -> Option<PathBuf> {
@@ -566,48 +576,7 @@ pub fn launch_prepared_update(prepared: &PreparedUpdate) -> Result<(), String> {
 
     #[cfg(target_os = "windows")]
     {
-        use std::os::windows::process::CommandExt;
-
-        let target_dir = prepared
-            .target
-            .parent()
-            .ok_or_else(|| "Installed executable has no parent directory.".to_owned())?;
-        let target_dir_str = target_dir.to_string_lossy();
-        if target_dir_str.contains('"')
-            || target_dir_str.contains('\n')
-            || target_dir_str.contains('\r')
-        {
-            return Err("Installation path contains unsupported characters.".to_owned());
-        }
-
-        let script_path = prepared.work.join("install.ps1");
-        fs::write(&script_path, WINDOWS_INSTALL_SCRIPT)
-            .map_err(|err| format!("Could not write Windows update helper script: {err}"))?;
-
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        const DETACHED_PROCESS: u32 = 0x0000_0008;
-        Command::new("powershell.exe")
-            .args([
-                "-NoProfile",
-                "-NonInteractive",
-                "-ExecutionPolicy",
-                "Bypass",
-                "-WindowStyle",
-                "Hidden",
-                "-File",
-            ])
-            .arg(&script_path)
-            .args(["-AppPid", &std::process::id().to_string(), "-Installer"])
-            .arg(&prepared.package)
-            .arg("-Target")
-            .arg(&prepared.target)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS)
-            .spawn()
-            .map_err(|err| format!("Could not launch Windows update helper: {err}"))?;
-        Ok(())
+        spawn_windows_helper(prepared, std::process::id()).map(drop)
     }
 
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
@@ -615,6 +584,57 @@ pub fn launch_prepared_update(prepared: &PreparedUpdate) -> Result<(), String> {
         let _ = prepared;
         Err("In-app updates are not supported on this platform.".to_owned())
     }
+}
+
+/// Start [`WINDOWS_INSTALL_SCRIPT`], which installs `prepared` once the process `app_pid` has ended.
+///
+/// The helper outlives the app without further flags. `DETACHED_PROCESS` must not be added: without a
+/// console, `powershell.exe` exits with code 0 and never runs the script.
+#[cfg(target_os = "windows")]
+fn spawn_windows_helper(
+    prepared: &PreparedUpdate,
+    app_pid: u32,
+) -> Result<std::process::Child, String> {
+    use std::os::windows::process::CommandExt;
+
+    let target_dir = prepared
+        .target
+        .parent()
+        .ok_or_else(|| "Installed executable has no parent directory.".to_owned())?;
+    let target_dir_str = target_dir.to_string_lossy();
+    if target_dir_str.contains('"')
+        || target_dir_str.contains('\n')
+        || target_dir_str.contains('\r')
+    {
+        return Err("Installation path contains unsupported characters.".to_owned());
+    }
+
+    let script_path = prepared.work.join("install.ps1");
+    fs::write(&script_path, WINDOWS_INSTALL_SCRIPT)
+        .map_err(|err| format!("Could not write Windows update helper script: {err}"))?;
+
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    Command::new("powershell.exe")
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-WindowStyle",
+            "Hidden",
+            "-File",
+        ])
+        .arg(&script_path)
+        .args(["-AppPid", &app_pid.to_string(), "-Installer"])
+        .arg(&prepared.package)
+        .arg("-Target")
+        .arg(&prepared.target)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn()
+        .map_err(|err| format!("Could not launch Windows update helper: {err}"))
 }
 
 struct UpdateInner {
@@ -1156,6 +1176,62 @@ mod tests {
         ctrl.adopt(offer("2.18.0"), staged(&root, "2.18.0"), &listener);
         assert!(is_ready("2.17.0") && !root.join("2.18.0").exists());
         let _ = fs::remove_dir_all(&root);
+    }
+
+    /// Starts the helper exactly like the app does; the installer and the app are stand-ins.
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn windows_helper_runs_the_installer_relaunches_the_app_and_cleans_up() {
+        let root = temp_dir("win-helper");
+        let app_dir = root.join("Pulse Scribe");
+        let work = root.join("work");
+        fs::create_dir_all(&app_dir).unwrap();
+        fs::create_dir_all(&work).unwrap();
+        let arguments = root.join("arguments.txt");
+        let relaunched = root.join("relaunched.txt");
+        let prepared = PreparedUpdate {
+            package: work.join("setup.cmd"),
+            target: app_dir.join("app.cmd"),
+            work: work.clone(),
+            automatic: true,
+        };
+        fs::write(
+            &prepared.package,
+            format!("@>\"{}\" echo %*\r\n", arguments.display()),
+        )
+        .unwrap();
+        fs::write(
+            &prepared.target,
+            format!("@>\"{}\" echo started\r\n", relaunched.display()),
+        )
+        .unwrap();
+
+        let mut app = Command::new("cmd").args(["/c", "exit"]).spawn().unwrap();
+        app.wait().unwrap();
+        let mut helper = spawn_windows_helper(&prepared, app.id()).unwrap();
+        assert!(helper.wait().unwrap().success());
+
+        let arguments = fs::read_to_string(&arguments).expect("the installer must have run");
+        assert_eq!(
+            arguments.trim(),
+            format!("/S /UPDATE /D={}", app_dir.display())
+        );
+        assert!(!work.exists(), "the downloaded installer must be removed");
+        for _ in 0..100 {
+            if relaunched.exists() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        assert!(relaunched.exists(), "the app must be started again");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn installer_gets_a_path_without_verbatim_prefix() {
+        let exe = running_executable().unwrap();
+        assert!(!exe.to_string_lossy().starts_with(r"\\?\"), "{exe:?}");
     }
 
     #[cfg(target_os = "macos")]
