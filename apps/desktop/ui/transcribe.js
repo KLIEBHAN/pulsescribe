@@ -239,6 +239,14 @@ async function pickAndTranscribe() {
   }
 }
 
+async function transcribeOpenedFile() {
+  try {
+    await startTranscription(await invoke("take_opened_audio_file"));
+  } catch (err) {
+    showError(err);
+  }
+}
+
 async function cancelActiveTranscription() {
   try {
     await invoke("cancel_file_transcription");
@@ -345,8 +353,13 @@ async function init() {
     void refreshContext();
   });
 
+  await listen("pulsescribe://audio-file-opened", () => {
+    void transcribeOpenedFile();
+  });
+
   wireNativeDragAndDrop();
   await refreshContext();
+  await transcribeOpenedFile();
 }
 
 void init();

@@ -335,6 +335,7 @@ pub fn run() -> i32 {
             commands::install_update,
             commands::get_file_transcription_context,
             commands::pick_audio_file,
+            commands::take_opened_audio_file,
             commands::transcribe_audio_file,
             commands::cancel_file_transcription,
         ])
@@ -470,6 +471,15 @@ pub fn run() -> i32 {
         RunEvent::Ready => {
             if open_onboarding_on_ready {
                 let _ = open_or_focus_window(app_handle, "onboarding");
+            }
+        }
+        // Finder: "Open With" or a double-click. Only the first file, like a drop on the window.
+        #[cfg(target_os = "macos")]
+        RunEvent::Opened { urls } => {
+            if let Some(path) = urls.iter().find_map(|url| url.to_file_path().ok()) {
+                if let Err(err) = window::transcribe_opened_file(app_handle, path) {
+                    tracing::warn!(error = %err, "could not transcribe the opened file");
+                }
             }
         }
         RunEvent::WindowEvent {

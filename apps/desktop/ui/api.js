@@ -1000,6 +1000,8 @@ function createPreviewStore() {
             "wav", "flac", "webm", "mkv", "aiff", "aif", "caf",
           ],
         };
+      case "take_opened_audio_file":
+        return null;
       case "pick_audio_file":
         return "/Users/demo/Downloads/sprachnachricht.opus";
       case "transcribe_audio_file": {

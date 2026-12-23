@@ -48,12 +48,11 @@ Kein Electron. Kein Python-Runtime-Ballast. Kein Cloud-Lock-in. Kein Abo.
 - **macOS & Windows Desktop-Apps:** Signierte Apple-Silicon-DMGs (stabiles TCC-Zertifikat) und Windows-x64-NSIS-Installer jeweils als **Full** (lokal + Cloud) und **Slim** (Cloud-only), inkl. automatischem In-App-Update mit `SHA256SUMS.txt`-Prüfung.
 - **Lokale Offline-ASR:** `whisper-rs` (Metal/CPU), `sherpa-onnx` (Parakeet Ultra/v3, Canary 1B v2, Cohere Transcribe, Qwen3-ASR) sowie macOS CoreML/ANE (`FluidAudio`) mit Live-Vorschau und automatischem Modell-Download.
 - **Cloud- & Self-Hosted-Provider:** Deepgram (WebSocket-Streaming ~300 ms Latenz + REST), OpenAI, Groq sowie OpenAI-kompatible LAN-Server mit Custom-Vocabulary-`prompt` und automatischem HTTP-503-Retry.
-- **Audiodatei-Transkription (Tray-Popup & CLI):** Reines Rust-Decoding via `symphonia` + `symphonia-opus` (`.opus`, `.ogg`, `.mp3`, `.m4a`, `.mp4`, `.aac`, `.wav`, `.flac`, `.webm`, `.mkv`, `.aiff`, `.caf`) ohne `ffmpeg`, mit automatischem 16-kHz-Mono-WAV-Transcoding für Cloud- und LAN-Provider.
+- **Audiodatei-Transkription (Tray-Popup, Finder „Öffnen mit“ & CLI):** Reines Rust-Decoding via `symphonia` + `symphonia-opus` (`.opus`, `.ogg`, `.mp3`, `.m4a`, `.mp4`, `.aac`, `.wav`, `.flac`, `.webm`, `.mkv`, `.aiff`, `.caf`) ohne `ffmpeg`, mit automatischem 16-kHz-Mono-WAV-Transcoding für Cloud- und LAN-Provider.
 - **Natives UI & Feedback:** 60-FPS-Overlay (`NSPanel`/`CALayer` auf macOS, Direct2D/DirectWrite auf Windows), Zero-Build-Settings-UI in Tauri v2, Verlauf & *Copy Last Transcript*, kontextabhängiges LLM-Refine (Groq, OpenAI, OpenRouter, Gemini).
 
 ### Offen / Geplant
 
-- [ ] **macOS Finder-Integration („Öffnen mit PulseScribe“)** – Audiodateien per Doppelklick oder Kontextmenü direkt im Datei-Popup transkribieren.
 - [ ] **Linux Support** – Wayland/X11-Hotkeys, Tray und Packaging.
 
 ---

@@ -1,5 +1,7 @@
 //! Lazy WebView window lifecycle manager keeping idle memory at 0 WebViews.
 
+use std::path::PathBuf;
+
 use pulsescribe_core::UiLanguage;
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
@@ -33,6 +35,9 @@ pub const UPDATE_STATE_EVENT: &str = "pulsescribe://update-state";
 
 /// Event name pushed to the Audio File Transcription popup with live stage/download progress.
 pub const FILE_TRANSCRIPTION_PROGRESS_EVENT: &str = "pulsescribe://file-transcription-progress";
+
+/// Tells an open Audio File Transcription popup to pick up a file opened from Finder.
+pub const AUDIO_FILE_OPENED_EVENT: &str = "pulsescribe://audio-file-opened";
 
 /// Event name pushed to the Audio File Transcription popup when settings, theme, or UI language change.
 pub const TRANSCRIBE_CONTEXT_CHANGED_EVENT: &str = "pulsescribe://transcribe-context-changed";
@@ -102,6 +107,18 @@ pub fn open_or_focus_transcribe_window(app: &AppHandle) -> Result<(), String> {
     .map_err(|err| format!("Failed to create PulseScribe transcription window: {err}"))?;
 
     let _ = window.set_focus();
+    Ok(())
+}
+
+/// Transcribe `path` in the Audio File Transcription popup.
+///
+/// A new popup asks for the file once it has loaded, an open one is told to by the event.
+pub fn transcribe_opened_file(app: &AppHandle, path: PathBuf) -> Result<(), String> {
+    if let Some(state) = app.try_state::<DesktopState>() {
+        state.set_opened_audio_file(path);
+    }
+    open_or_focus_transcribe_window(app)?;
+    emit_to_transcribe_if_open(app, AUDIO_FILE_OPENED_EVENT, &());
     Ok(())
 }
 

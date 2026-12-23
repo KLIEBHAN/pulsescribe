@@ -1823,6 +1823,14 @@ pub async fn pick_audio_file(
     }
 }
 
+/// Path of a file opened from Finder that no window has picked up yet.
+#[tauri::command]
+pub fn take_opened_audio_file(state: State<'_, DesktopState>) -> Option<String> {
+    state
+        .take_opened_audio_file()
+        .map(|path| path.to_string_lossy().into_owned())
+}
+
 #[tauri::command]
 pub async fn transcribe_audio_file(
     app: AppHandle,
