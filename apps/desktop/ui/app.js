@@ -2230,12 +2230,12 @@ function updateStatusText() {
   return t("update.checkPrompt");
 }
 
-function updateScheduleText() {
+function lastUpdateCheckText() {
   const checkedAt = state.updateState?.checked_at_ms;
-  if (!checkedAt) return t("update.automatic");
+  if (!checkedAt) return "";
   const locale = document.documentElement.lang === "de" ? "de-DE" : "en-US";
   const time = new Date(checkedAt).toLocaleString(locale, { dateStyle: "medium", timeStyle: "short" });
-  return `${t("update.automatic")} ${t("update.lastChecked", { time })}`;
+  return t("update.lastChecked", { time });
 }
 
 function updatePanelRows() {
@@ -2256,8 +2256,9 @@ function updatePanelRows() {
       max: "100",
       value: upd.percent ?? 0,
     }));
-  } else if (upd?.can_install_in_app && !offered) {
-    copy.push(el("div", { className: "row-sub", text: updateScheduleText() }));
+  } else {
+    const schedule = upd?.can_install_in_app && !offered ? t("update.automatic") : "";
+    copy.push(el("div", { className: "row-sub", text: `${schedule} ${lastUpdateCheckText()}`.trim() }));
   }
 
   const rows = [

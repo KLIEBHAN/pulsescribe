@@ -29,7 +29,7 @@ use tauri::{AppHandle, Manager, RunEvent};
 use crate::state::DesktopState;
 use crate::tray::{load_ui_language_pref, TrayController};
 use crate::update_install::UpdateController;
-use crate::updates::{UpdatePhase, UpdateStateSnapshot};
+use crate::updates::UpdateStateSnapshot;
 use crate::window::{
     emit_to_main_if_open, emit_to_transcribe_if_open, open_or_focus_window, DAEMON_EVENT,
     MODEL_DOWNLOAD_FINISHED_EVENT, MODEL_DOWNLOAD_PROGRESS_EVENT, TRANSCRIBE_CONTEXT_CHANGED_EVENT,
@@ -471,8 +471,8 @@ pub fn run() -> i32 {
             let mut is_retry = false;
             loop {
                 let listener = make_update_listener(upd_app.clone());
-                let checked = upd_ctrl.run_check(false, listener).await;
-                is_retry = checked.status == UpdatePhase::Error && !is_retry;
+                let _ = upd_ctrl.run_check(false, listener).await;
+                is_retry = upd_ctrl.last_check_failed() && !is_retry;
                 let interval = if is_retry {
                     UPDATE_RETRY_DELAY
                 } else {
