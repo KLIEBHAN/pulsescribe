@@ -1,7 +1,7 @@
 // Thin Tauri v2 IPC client with a deterministic in-memory browser preview fallback
 // so the UI works identically inside Tauri WebView and in headless/browser verification.
 
-export const FALLBACK_APP_VERSION = "2.16.0";
+export const FALLBACK_APP_VERSION = "2.16.1";
 
 const hasTauri = () => Boolean(window.__TAURI__?.core?.invoke);
 
@@ -570,6 +570,23 @@ function createPreviewStore() {
         });
       case "get_changelog":
         return [
+          {
+            version: "2.16.1",
+            date: "2026-12-24",
+            summary: "Update button in the sidebar",
+            changes: [
+              {
+                title: "Updates at a glance",
+                body: "A button at the bottom of the settings window searches for updates, shows the download progress, and installs a ready update.",
+              },
+              {
+                title: "More reliable update checks",
+                body: "PulseScribe also checks for updates after the computer wakes up and repeats a failed check once.",
+              },
+            ],
+            note: null,
+            release_url: "https://github.com/KLIEBHAN/pulsescribe/releases/tag/v2.16.1",
+          },
           {
             version: "2.16.0",
             date: "2026-12-23",
