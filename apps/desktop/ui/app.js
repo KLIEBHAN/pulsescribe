@@ -972,15 +972,21 @@ function callHotkeyCapture(cmd) {
 async function startHotkeyCapture(slot, input, button) {
   clearError();
   endHotkeyCapture();
-  const capture = { slot, input, button, placeholder: input.placeholder, modifiers: [], key: null, fn: false };
+  const capture = {
+    slot, input, button, placeholder: input.placeholder, ready: false, modifiers: [], key: null, fn: false,
+  };
   hotkeyCapture = capture;
   input.readOnly = true;
   input.value = "";
-  input.placeholder = t("general.hotkeyRecordPrompt");
+  input.placeholder = "";
   button.textContent = t("common.cancel");
   input.focus();
   try {
     if (!(await callHotkeyCapture("start_hotkey_capture"))) throw new Error(t("general.hotkeyRecordBusy"));
+    if (hotkeyCapture !== capture) return;
+    // Earlier keys could still trigger the global hotkeys.
+    capture.ready = true;
+    input.placeholder = t("general.hotkeyRecordPrompt");
   } catch (err) {
     if (hotkeyCapture === capture) endHotkeyCapture();
     showError(err);
@@ -1022,7 +1028,7 @@ function finishHotkeyOnRelease(remainingModifiers) {
 function onHotkeyCaptureKey(e) {
   if (hotkeyCapture?.input !== e.target) return;
   e.preventDefault();
-  if (e.repeat) return;
+  if (e.repeat || !hotkeyCapture.ready) return;
   const modifiers = hotkeyModifiers(e);
   // macOS sends a single event per press of Caps Lock: keydown for on, keyup for off.
   const macCapsLock = e.code === "CapsLock" && !isWindows();
@@ -1038,7 +1044,7 @@ function onHotkeyCaptureKey(e) {
 
 // macOS reports Fn through the daemon because the WebView does not see it.
 function onCapturedFnKey(pressed) {
-  if (!hotkeyCapture) return;
+  if (!hotkeyCapture?.ready) return;
   hotkeyCapture.fn = pressed;
   if (!pressed) finishHotkeyOnRelease(hotkeyCapture.modifiers);
   else if (!hotkeyCapture.key) showCapturedHotkey(hotkeyCapture.modifiers, null);
