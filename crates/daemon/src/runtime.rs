@@ -14,7 +14,9 @@ use pulsescribe_core::{
     AppState, DaemonStatusError, DeliveryOutcome, FilePasteResult, HistoryStore, PreferencesStore,
     TranscriptClipboardBackend, TranscriptDelivery,
 };
-use pulsescribe_platform::{AppDetector, HotkeyEvent, HotkeyRegistration, SoundName};
+use pulsescribe_platform::{
+    AppDetector, HotkeyBinding, HotkeyCallback, HotkeyEvent, HotkeyRegistration, SoundName,
+};
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 
@@ -205,6 +207,8 @@ enum RuntimeCommand {
     StartTest,
     Cancel,
     SetTestHotkeyMode(bool),
+    StartHotkeyCapture(oneshot::Sender<bool>),
+    StopHotkeyCapture,
     SetLoading(Option<String>),
     FinishLoading,
     ReloadConfig,
@@ -298,6 +302,22 @@ impl DaemonHandle {
 
     pub fn set_test_hotkey_mode(&self, enabled: bool) {
         let _ = self.cmd_tx.send(RuntimeCommand::SetTestHotkeyMode(enabled));
+    }
+
+    /// Release the global hotkeys so the settings window can record keys without triggering them.
+    /// On macOS, Fn is reported as [`DaemonEvent::CapturedFnKey`] until
+    /// [`Self::stop_hotkey_capture`].
+    ///
+    /// Returns `false` during a dictation, whose hotkey must stay able to stop it.
+    pub async fn start_hotkey_capture(&self) -> bool {
+        let (tx, rx) = oneshot::channel();
+        let _ = self.cmd_tx.send(RuntimeCommand::StartHotkeyCapture(tx));
+        rx.await.unwrap_or(false)
+    }
+
+    /// Register the configured hotkeys again after [`Self::start_hotkey_capture`].
+    pub fn stop_hotkey_capture(&self) {
+        let _ = self.cmd_tx.send(RuntimeCommand::StopHotkeyCapture);
     }
 
     /// Enter or update `AppState::Loading` (e.g., while downloading/loading a local ASR model).
@@ -540,6 +560,7 @@ impl DaemonRuntime {
             reload_shutdown_tx,
             reload_task,
             hotkey_registration: None,
+            capturing_hotkey: false,
             sessions: HashMap::new(),
             delivery_cancels: HashMap::new(),
             delivery_tasks: Vec::new(),
@@ -599,6 +620,7 @@ struct DaemonActor {
     reload_shutdown_tx: watch::Sender<bool>,
     reload_task: Option<JoinHandle<()>>,
     hotkey_registration: Option<Box<dyn HotkeyRegistration>>,
+    capturing_hotkey: bool,
     sessions: HashMap<u64, ActiveSession>,
     delivery_cancels: HashMap<u64, Arc<AtomicBool>>,
     delivery_tasks: Vec<JoinHandle<()>>,
@@ -662,6 +684,21 @@ impl DaemonActor {
             RuntimeCommand::Cancel => self.state_machine.on_cancel(),
             RuntimeCommand::SetTestHotkeyMode(enabled) => {
                 self.state_machine.set_test_hotkey_mode(enabled);
+                Vec::new()
+            }
+            RuntimeCommand::StartHotkeyCapture(reply_tx) => {
+                let idle = self.state_machine.active_run().is_none();
+                if idle {
+                    self.capturing_hotkey = true;
+                    self.register_hotkeys().await;
+                }
+                let _ = reply_tx.send(idle);
+                Vec::new()
+            }
+            RuntimeCommand::StopHotkeyCapture => {
+                if std::mem::take(&mut self.capturing_hotkey) {
+                    self.register_hotkeys().await;
+                }
                 Vec::new()
             }
             RuntimeCommand::SetLoading(detail) => self.state_machine.on_loading_started(detail),
@@ -1324,6 +1361,18 @@ impl DaemonActor {
         self.retired_clipboard_audio.push((path, task));
     }
 
+    /// Binding used while the settings record a hotkey: nothing but Fn on macOS, the only key the
+    /// WebView does not see itself.
+    fn fn_key_capture(&self) -> (HotkeyBinding, HotkeyCallback) {
+        let fn_key = self.platform.platform_kind.is_macos().then(|| "fn".into());
+        let event_bus = self.event_bus.clone();
+        let callback = Arc::new(move |event| {
+            let pressed = matches!(event, HotkeyEvent::HoldDown { .. });
+            event_bus.publish(DaemonEvent::CapturedFnKey { pressed });
+        });
+        (HotkeyBinding::new(None, fn_key), callback)
+    }
+
     async fn register_hotkeys(&mut self) {
         if let Some(mut existing) = self.hotkey_registration.take() {
             let _ = tokio::task::spawn_blocking(move || {
@@ -1333,15 +1382,19 @@ impl DaemonActor {
             })
             .await;
         }
-        if self.config.hotkeys.is_empty() {
+        let (binding, callback) = if self.capturing_hotkey {
+            self.fn_key_capture()
+        } else {
+            let cmd_tx = self.cmd_tx.clone();
+            let callback: HotkeyCallback = Arc::new(move |event| {
+                let _ = cmd_tx.send(RuntimeCommand::Hotkey(event));
+            });
+            (self.config.hotkeys.clone(), callback)
+        };
+        if binding.is_empty() {
             return;
         }
-        let binding = self.config.hotkeys.clone();
         let hotkeys = Arc::clone(&self.platform.hotkeys);
-        let cmd_tx = self.cmd_tx.clone();
-        let callback = Arc::new(move |event: HotkeyEvent| {
-            let _ = cmd_tx.send(RuntimeCommand::Hotkey(event));
-        });
         match tokio::task::spawn_blocking(move || hotkeys.register(&binding, callback)).await {
             Ok(Ok(reg)) => {
                 self.hotkey_registration = Some(reg);

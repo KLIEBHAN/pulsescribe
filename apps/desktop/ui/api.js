@@ -472,7 +472,10 @@ function createPreviewStore() {
         daemonState = "idle";
         return null;
       case "set_test_hotkey_mode":
+      case "stop_hotkey_capture":
         return null;
+      case "start_hotkey_capture":
+        return daemonState === "idle";
       case "copy_last_transcript":
         return history[0]?.text ?? null;
       case "set_onboarding_state":

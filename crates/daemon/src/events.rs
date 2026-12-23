@@ -45,6 +45,8 @@ pub enum DaemonEvent {
     },
     /// Active daemon configuration was reloaded from `~/.pulsescribe/.env`.
     ConfigReloaded,
+    /// The Fn key changed while the settings record a hotkey (macOS WebViews do not report it).
+    CapturedFnKey { pressed: bool },
     /// An external process (e.g., onboarding wizard via IPC) asked to open Settings.
     OpenSettingsRequested,
 }

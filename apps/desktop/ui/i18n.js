@@ -148,6 +148,9 @@ const STRINGS = {
     "general.dictationLangTitle": "Dictation Language",
     "general.dictationLangDesc": "Primary dictation language or automatic detection.",
 
+    "general.hotkeyRecord": "Record",
+    "general.hotkeyRecordPrompt": "Press keys…",
+    "general.hotkeyRecordBusy": "Finish the current dictation before recording a hotkey.",
     "general.toggleHotkeyTitle": "Toggle Hotkey",
     "general.toggleHotkeyDesc": "Press once to start recording, press again to finish.",
     "general.holdHotkeyTitle": "Hold-to-Record Hotkey",
@@ -573,6 +576,9 @@ const STRINGS = {
     "general.dictationLangTitle": "Diktiersprache",
     "general.dictationLangDesc": "Hauptsprache für die Spracherkennung oder automatische Erkennung.",
 
+    "general.hotkeyRecord": "Aufzeichnen",
+    "general.hotkeyRecordPrompt": "Tasten drücken…",
+    "general.hotkeyRecordBusy": "Beende das laufende Diktat, bevor du ein Kürzel aufzeichnest.",
     "general.toggleHotkeyTitle": "Umschalt-Tastenkürzel",
     "general.toggleHotkeyDesc": "Einmal drücken zum Starten, erneut drücken zum Beenden.",
     "general.holdHotkeyTitle": "Halten-Tastenkürzel",

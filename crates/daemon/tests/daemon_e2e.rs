@@ -357,6 +357,68 @@ async fn hotkey_toggle_delivers_transcript_saves_history_copies_last_and_resets_
 }
 
 #[tokio::test]
+async fn hotkey_capture_releases_hotkeys_reports_fn_and_restores_them() {
+    let dir = TempDir::new("hotkey-capture");
+    let store = Arc::new(PreferencesStore::new(dir.path()));
+    let hotkeys = Arc::new(StubHotkeyBackend::default());
+    let configured = HotkeyBinding::new(Some("f19".into()), Some("fn".into()));
+    let runtime = DaemonRuntime::spawn(
+        store,
+        DaemonConfig {
+            hotkeys: configured.clone(),
+            timings: fast_timings(),
+            ..DaemonConfig::default()
+        },
+        DaemonPlatform {
+            hotkeys: Arc::clone(&hotkeys) as Arc<dyn HotkeyBackend>,
+            platform_kind: PlatformKind::MacOs,
+            ..DaemonPlatform::noop(Arc::new(Mutex::new(RecordingClipboard::default())))
+        },
+        Arc::new(FakeDictationBackend::new(
+            FakeBackendBehavior::HangAfterStop,
+        )),
+        DaemonRuntimeOptions {
+            enable_ipc: false,
+            enable_reload_watcher: false,
+            ..DaemonRuntimeOptions::default()
+        },
+    )
+    .await;
+    let handle = runtime.handle();
+    let mut events = handle.subscribe();
+
+    assert!(handle.start_hotkey_capture().await);
+    let fn_only = HotkeyBinding::new(None, Some("fn".into()));
+    assert_eq!(
+        hotkeys.registered_bindings(),
+        [configured.clone(), fn_only.clone()]
+    );
+
+    // Fn is reported to the settings instead of starting a dictation.
+    let source = HotkeySource::EventTap;
+    hotkeys.emit(HotkeyEvent::HoldDown { source });
+    hotkeys.emit(HotkeyEvent::HoldUp { source });
+    for pressed in [true, false] {
+        let event = tokio::time::timeout(Duration::from_secs(2), events.recv())
+            .await
+            .expect("Fn event should arrive");
+        assert_eq!(event.unwrap(), DaemonEvent::CapturedFnKey { pressed });
+    }
+
+    // Stopping twice registers the configured hotkeys once; a dictation blocks a new capture.
+    handle.stop_hotkey_capture();
+    handle.stop_hotkey_capture();
+    handle.start_recording();
+    assert!(!handle.start_hotkey_capture().await);
+    assert_eq!(
+        hotkeys.registered_bindings(),
+        [configured.clone(), fn_only, configured]
+    );
+
+    runtime.shutdown().await;
+}
+
+#[tokio::test]
 async fn file_ipc_wizard_test_roundtrip_and_config_hot_reload() {
     let dir = TempDir::new("ipc-reload");
     let store = Arc::new(PreferencesStore::new(dir.path()));
