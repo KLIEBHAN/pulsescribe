@@ -1,16 +1,18 @@
 //! Toolkit-independent overlay content view-model per daemon state.
 //!
-//! Mirrors `ui/overlay_feedback.py`: maps daemon states and status payloads into
-//! a single `OverlayContent` frame specifying bar mode, outcome badge, text,
-//! right-aligned meta, clickable action, and dismissibility.
+//! Maps daemon states and status payloads into a single `OverlayContent` frame specifying
+//! bar mode, outcome badge, text, recovery hint, right-aligned meta, clickable action, and
+//! dismissibility.
 
 use serde::{Deserialize, Serialize};
 
 use crate::daemon_status_feedback::{
-    build_daemon_status_label, error_code_label, infer_daemon_status_error,
-    normalize_daemon_status_text, PRO_LICENSE_INVALID,
+    build_daemon_status_hint, build_daemon_status_label, error_code_label,
+    infer_daemon_status_error, normalize_daemon_status_text, PRO_LICENSE_INVALID,
 };
-use crate::overlay_style::{OverlayAction, OverlayBarMode, OverlayTone};
+use crate::overlay_style::{
+    OverlayAction, OverlayBarMode, OverlayIcon, OverlayTone, MUTED_TEXT_COLOR, TEXT_COLOR,
+};
 use crate::state::AppState;
 use crate::status_de;
 use crate::transcript_delivery::{
@@ -130,12 +132,14 @@ pub const fn is_recording_clock_state(state: AppState) -> bool {
     matches!(state, AppState::Listening | AppState::Recording)
 }
 
-/// One overlay frame: bar mode, optional outcome badge, text, meta, and action.
+/// One overlay frame: bar mode, optional outcome badge, text, hint, meta, and action.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OverlayContent {
     pub bars: OverlayBarMode,
     pub text: String,
-    pub emphasized: bool,
+    /// What the user can do about an error; empty for all other outcomes.
+    pub hint: String,
+    /// Name of the outcome; empty while a recording is in progress.
     pub badge: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tone: Option<OverlayTone>,
@@ -143,6 +147,25 @@ pub struct OverlayContent {
     pub meta: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub action: Option<OverlayAction>,
+}
+
+impl OverlayContent {
+    /// Icon at the start of the status row and its color.
+    pub const fn icon(&self) -> (OverlayIcon, &'static str) {
+        match (self.tone, self.bars) {
+            (Some(tone), _) => {
+                let icon = match tone {
+                    OverlayTone::Success => OverlayIcon::Success,
+                    OverlayTone::Warn => OverlayIcon::Warning,
+                    OverlayTone::Error => OverlayIcon::Error,
+                };
+                (icon, tone.color())
+            }
+            (None, OverlayBarMode::Level) => (OverlayIcon::Microphone, TEXT_COLOR),
+            (None, OverlayBarMode::Low) => (OverlayIcon::Microphone, MUTED_TEXT_COLOR),
+            (None, _) => (OverlayIcon::Waveform, MUTED_TEXT_COLOR),
+        }
+    }
 }
 
 /// Build a `TRANSCRIBING` payload signaling whether a `REFINING` phase follows.
@@ -349,10 +372,22 @@ fn done_content(detail: &str, lang: UiLanguage) -> OverlayContent {
     }
 }
 
+fn error_hint(detail: &str, lang: UiLanguage) -> String {
+    match lang {
+        UiLanguage::En => build_daemon_status_hint(AppState::Error, detail, 0),
+        UiLanguage::De => status_de::hint(
+            AppState::Error,
+            Some(detail),
+            infer_daemon_status_error(detail).as_ref(),
+        ),
+    }
+}
+
 fn error_content(detail: &str, max_chars: usize, lang: UiLanguage) -> OverlayContent {
     let copy = overlay_copy(lang);
     let warning = |badge: &str, text: String| OverlayContent {
         text,
+        hint: error_hint(detail, lang),
         badge: badge.to_string(),
         tone: Some(OverlayTone::Warn),
         dismissible: true,
@@ -396,6 +431,7 @@ fn error_content(detail: &str, max_chars: usize, lang: UiLanguage) -> OverlayCon
             UiLanguage::En => message,
             UiLanguage::De => german_error_text(detail, message),
         },
+        hint: error_hint(detail, lang),
         badge: copy.error.to_string(),
         tone: Some(OverlayTone::Error),
         dismissible: true,
@@ -429,10 +465,7 @@ pub fn describe_overlay_content(
 
     match state {
         AppState::Listening => progress(OverlayBarMode::Low, copy.listening, ""),
-        AppState::Recording => OverlayContent {
-            emphasized: true,
-            ..progress(OverlayBarMode::Level, copy.recording, "")
-        },
+        AppState::Recording => progress(OverlayBarMode::Level, copy.recording, ""),
         AppState::Loading => progress(
             OverlayBarMode::Line,
             &loading_text(&detail, max_chars, lang),
@@ -533,9 +566,12 @@ mod tests {
             let en = super::describe_overlay_content(state, detail, 72, UiLanguage::En);
             let de = super::describe_overlay_content(state, detail, 72, UiLanguage::De);
             assert_eq!(
-                (de.bars, de.tone, de.dismissible, de.action, de.emphasized),
-                (en.bars, en.tone, en.dismissible, en.action, en.emphasized)
+                (de.bars, de.tone, de.dismissible, de.action),
+                (en.bars, en.tone, en.dismissible, en.action)
             );
+            for content in [&de, &en] {
+                assert_eq!(content.hint.is_empty(), !content.dismissible);
+            }
             assert_eq!(de.meta.is_empty(), en.meta.is_empty());
             (de.badge, de.text, de.meta)
         };
@@ -613,7 +649,7 @@ mod tests {
                 AppState::Error,
                 Some(PASTE_FAILED_MACOS),
                 "Nicht eingefügt",
-                "Kopiert — ⌘V drücken",
+                "Kopiert, ⌘V drücken",
                 "",
             ),
             (
@@ -710,6 +746,20 @@ mod tests {
         assert_eq!(missing_key.meta, "Settings");
         assert_eq!(missing_key.action, Some(OverlayAction::Settings));
         assert!(missing_key.dismissible);
+        assert_eq!(
+            missing_key.hint,
+            "Add the required key in Setup & Settings, then try again."
+        );
+        let german = super::describe_overlay_content(
+            AppState::Error,
+            Some("DEEPGRAM_API_KEY missing"),
+            72,
+            UiLanguage::De,
+        );
+        assert_eq!(
+            german.hint,
+            "API-Schlüssel in den Einstellungen hinterlegen und erneut versuchen."
+        );
 
         let paste_fail = describe_overlay_content(AppState::Error, Some(PASTE_FAILED_MACOS), 72);
         assert_eq!(paste_fail.badge, "Not pasted");
@@ -735,6 +785,7 @@ mod tests {
             let content = describe_overlay_content(AppState::Error, Some(&copied), 72);
             assert_eq!(content.badge, "Not refined");
             assert_eq!(content.text, copied);
+            assert_eq!(content.hint, failure.hint());
 
             let transcribed = failure.transcribed_status();
             let content = describe_overlay_content(AppState::Done, Some(&transcribed), 72);

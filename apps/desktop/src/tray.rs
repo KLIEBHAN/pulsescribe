@@ -650,7 +650,7 @@ mod tests {
         );
         assert_eq!(
             localized_status_label(AppState::Error, None, Some(&wrapped_err), UiLanguage::De),
-            "Kopiert — ⌘V drücken"
+            "Kopiert, ⌘V drücken"
         );
         assert_eq!(
             localized_status_hint(AppState::Error, None, Some(&wrapped_err), UiLanguage::De),
@@ -667,7 +667,7 @@ mod tests {
                 Some(&audio_paste_err),
                 UiLanguage::De
             ),
-            "Audio kopiert — ⌘V drücken"
+            "Audio kopiert, ⌘V drücken"
         );
         assert_eq!(
             localized_status_hint(

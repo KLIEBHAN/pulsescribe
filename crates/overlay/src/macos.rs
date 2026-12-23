@@ -5,7 +5,7 @@
 //!   normal & fullscreen windows) and `orderFrontRegardless()` so showing/updating NEVER steals
 //!   keyboard focus.
 //! - Click-through by default (`ignoresMouseEvents = true`), turning interactive only when
-//!   showing a dismissible error or clickable `"Settings"` link.
+//!   showing a dismissible error or the `"Settings"` button.
 //! - Adaptive `CFRunLoopTimer` (60 Hz active / 24 Hz decay / invalidated at rest -> 0 FPS idle).
 //! - GPU-composited `CAGradientLayer` shimmer (`CABasicAnimation`) during `Loading`,
 //!   `Transcribing`, and `Refining` (0 CPU timer wakeups; disabled when macOS Reduce Motion is on).
@@ -22,36 +22,42 @@ use std::time::Instant;
 
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
-use objc2::{define_class, msg_send, sel, DefinedClass, MainThreadOnly};
+use objc2::{define_class, msg_send, sel, AnyThread, DefinedClass, MainThreadOnly};
 use objc2_app_kit::{
-    NSBackingStoreType, NSButton, NSColor, NSFont, NSFontWeightMedium, NSFontWeightRegular,
-    NSFontWeightSemibold, NSLineBreakMode, NSPanel, NSScreen, NSTextAlignment, NSTextField, NSView,
+    NSAttributedStringNSStringDrawing, NSBackingStoreType, NSBaselineOffsetAttributeName, NSButton,
+    NSCellImagePosition, NSColor, NSFont, NSFontAttributeName, NSFontWeightMedium,
+    NSFontWeightRegular, NSFontWeightSemibold, NSForegroundColorAttributeName, NSImage,
+    NSImageSymbolConfiguration, NSImageView, NSLineBreakMode, NSMutableParagraphStyle, NSPanel,
+    NSParagraphStyleAttributeName, NSScreen, NSTextAlignment, NSTextField, NSView,
     NSWindowCollectionBehavior, NSWindowStyleMask, NSWorkspace,
 };
 use objc2_core_foundation::{
     kCFRunLoopCommonModes, kCFRunLoopDefaultMode, CFAbsoluteTimeGetCurrent, CFRetained, CFRunLoop,
-    CFRunLoopSource, CFRunLoopSourceContext, CFRunLoopTimer, CFRunLoopTimerContext, CGFloat,
-    CGPoint, CGRect, CGSize,
+    CFRunLoopSource, CFRunLoopSourceContext, CFRunLoopTimer, CFRunLoopTimerContext, CGPoint,
+    CGRect, CGSize,
 };
 use objc2_core_graphics::CGColor;
-use objc2_foundation::{MainThreadMarker, NSArray, NSNumber, NSObject, NSString};
+use objc2_foundation::{
+    MainThreadMarker, NSArray, NSMutableAttributedString, NSNumber, NSObject, NSRange, NSString,
+};
 use objc2_quartz_core::{
     CAAnimation, CABasicAnimation, CAGradientLayer, CALayer, CAMediaTiming, CATransaction,
 };
 use pulsescribe_core::animation::{BAR_COUNT, BAR_GAP, BAR_MIN_HEIGHT, BAR_WIDTH};
 use pulsescribe_core::overlay_style::{
-    compute_overlay_layout, hex_to_rgb, OverlayBarMode, OverlayLayoutParams, OverlayTone,
-    ShimmerTrack, BACKGROUND_COLOR, BADGE_CORNER_RADIUS, BADGE_FONT_SIZE, BADGE_PADDING_H,
-    BADGE_PADDING_V, BAR_AREA_WIDTH, BORDER_COLOR, DISMISS_FONT_SIZE, DISMISS_GLYPH, LINE_HEIGHT,
-    LINK_TEXT_COLOR, LIVE_TEXT_LINES, LIVE_TEXT_LINE_PITCH, META_FONT_SIZE, META_TEXT_COLOR,
-    MUTED_TEXT_COLOR, OVERLAY_CORNER_RADIUS, OVERLAY_HEIGHT, OVERLAY_MAX_WIDTH_RATIO,
-    OVERLAY_WIDTH, PHASE_STEP_GAP, PHASE_STEP_WIDTH, SHIMMER_ACTIVE_STEP_COLOR, SHIMMER_BAND_WIDTH,
-    SHIMMER_HIGHLIGHT_COLOR, SHIMMER_PERIOD_SECONDS, TEXT_COLOR, TEXT_FONT_SIZE,
+    clock_width, compute_overlay_layout, hex_to_rgb, OverlayBarMode, OverlayIcon,
+    OverlayLayoutParams, ShimmerTrack, BACKGROUND_COLOR, BAR_AREA_WIDTH, BODY_FONT_SIZE,
+    BODY_PADDING_TOP, BODY_WIDTH, BORDER_COLOR, BUTTON_COLOR, BUTTON_CORNER_RADIUS, BUTTON_HEIGHT,
+    BUTTON_PADDING_H, BUTTON_TEXT_COLOR, DISMISS_SIZE, DIVIDER_COLOR, LINE_HEIGHT,
+    LIVE_TEXT_LINE_HEIGHT, META_FONT_SIZE, MUTED_TEXT_COLOR, OVERLAY_CORNER_RADIUS,
+    OVERLAY_PADDING_H, OVERLAY_WIDTH, PHASE_STEP_GAP, PHASE_STEP_WIDTH, SHIMMER_ACTIVE_STEP_COLOR,
+    SHIMMER_BAND_WIDTH, SHIMMER_HIGHLIGHT_COLOR, SHIMMER_PERIOD_SECONDS, STATUS_ICON_SIZE,
+    STATUS_ROW_HEIGHT, TEXT_COLOR, TEXT_FONT_SIZE,
 };
 
 use crate::model::{
-    OverlayActionEvent, OverlayCommand, OverlayModel, OverlaySnapshot, OverlayTimerMode,
-    OVERLAY_MARGIN_BOTTOM,
+    OverlayActionEvent, OverlayBody, OverlayCommand, OverlayModel, OverlaySnapshot, OverlayText,
+    OverlayTimerMode, OVERLAY_MARGIN_BOTTOM,
 };
 use crate::{OverlayHandle, OverlaySink};
 
@@ -59,6 +65,12 @@ use crate::{OverlayHandle, OverlaySink};
 const OVERLAY_WINDOW_LEVEL: isize = 25;
 const SHIMMER_ANIMATION_KEY: &str = "pulsescribe.shimmer";
 const CLOCK_INTERVAL_SECS: f64 = 1.0;
+/// `NSTextField` draws its text this far inside its frame on the left and right.
+const TEXT_FIELD_INSET: f64 = 2.0;
+/// Space between the lines of an error message and its hint.
+const MESSAGE_LINE_SPACING: f64 = 2.0;
+/// Vertical center of the status row, measured from the bottom edge like all AppKit coordinates.
+const ROW_CENTER_Y: f64 = STATUS_ROW_HEIGHT / 2.0;
 
 struct SendRunLoopWakeup {
     run_loop: CFRetained<CFRunLoop>,
@@ -175,16 +187,18 @@ struct OverlayInner {
     line_secondary: Retained<CALayer>,
     shimmer_clip: Retained<CALayer>,
     shimmer_gradient: Retained<CAGradientLayer>,
-    badge_background: Retained<CALayer>,
-    badge_label: Retained<NSTextField>,
-    main_label: Retained<NSTextField>,
+    divider: Retained<CALayer>,
+    body_label: Retained<NSTextField>,
+    icon_view: Retained<NSImageView>,
+    status_label: Retained<NSTextField>,
     meta_label: Retained<NSTextField>,
     settings_button: Retained<NSButton>,
     dismiss_button: Retained<NSButton>,
     _button_target: Retained<OverlayButtonTarget>,
     last_bar_mode: OverlayBarMode,
     last_shimmer: Option<ShimmerTrack>,
-    last_panel_size: (f64, f64),
+    last_icon: Option<OverlayIcon>,
+    last_panel_height: f64,
     anim_timer: Option<CFRetained<CFRunLoopTimer>>,
     anim_timer_mode: OverlayTimerMode,
     clock_timer: Option<CFRetained<CFRunLoopTimer>>,
@@ -219,7 +233,7 @@ impl MacOsOverlay {
 
         let initial_rect = CGRect::new(
             CGPoint::new(0.0, 0.0),
-            CGSize::new(OVERLAY_WIDTH, OVERLAY_HEIGHT),
+            CGSize::new(OVERLAY_WIDTH, STATUS_ROW_HEIGHT),
         );
         let style = NSWindowStyleMask::Borderless | NSWindowStyleMask::NonactivatingPanel;
         let panel = NSPanel::initWithContentRect_styleMask_backing_defer(
@@ -295,23 +309,32 @@ impl MacOsOverlay {
         shimmer_clip.addSublayer(&shimmer_gradient);
         root_layer.addSublayer(&shimmer_clip);
 
-        // Outcome badge pill (`Pasted`, `Copied`, `No speech`, `Error`, `Not pasted`). The pill is
-        // its own layer, because a text field draws its text at the top of a taller frame.
-        let badge_background = CALayer::layer();
-        badge_background.setCornerRadius(BADGE_CORNER_RADIUS);
-        badge_background.setHidden(true);
-        root_layer.addSublayer(&badge_background);
-        let badge_label = make_label(mtm, BADGE_FONT_SIZE, unsafe { NSFontWeightSemibold });
-        badge_label.setAlignment(NSTextAlignment::Center);
-        badge_label.setHidden(true);
-        root_view.addSubview(&badge_label);
+        // Text above the status row: live transcript or error message with a recovery hint.
+        let divider = CALayer::layer();
+        divider.setBackgroundColor(Some(&cg_color_from_hex(DIVIDER_COLOR, 1.0)));
+        divider.setFrame(CGRect::new(
+            CGPoint::new(0.0, STATUS_ROW_HEIGHT),
+            CGSize::new(OVERLAY_WIDTH, 1.0),
+        ));
+        divider.setHidden(true);
+        root_layer.addSublayer(&divider);
+        let body_label = NSTextField::wrappingLabelWithString(&NSString::from_str(""), mtm);
+        body_label.setSelectable(false);
+        body_label.setHidden(true);
+        root_view.addSubview(&body_label);
 
-        // Main status / live interim transcript label.
-        let main_label = make_label(mtm, TEXT_FONT_SIZE, unsafe { NSFontWeightRegular });
-        main_label.setTextColor(Some(&ns_color_from_hex(TEXT_COLOR, 1.0)));
-        main_label.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
-        main_label.setMaximumNumberOfLines(1);
-        root_view.addSubview(&main_label);
+        let icon_view = NSImageView::initWithFrame(
+            NSImageView::alloc(mtm),
+            CGRect::new(
+                CGPoint::new(OVERLAY_PADDING_H, ROW_CENTER_Y - STATUS_ICON_SIZE / 2.0),
+                CGSize::new(STATUS_ICON_SIZE, STATUS_ICON_SIZE),
+            ),
+        );
+        icon_view.setSymbolConfiguration(Some(&symbol_configuration()));
+        root_view.addSubview(&icon_view);
+
+        let status_label = NSTextField::labelWithString(&NSString::from_str(""), mtm);
+        root_view.addSubview(&status_label);
 
         // Right-aligned meta label (`0:04`, `10:00`, `1 of 2`, `1.2 s`) using monospaced digits
         // so the 1 Hz recording clock never jitters horizontally.
@@ -321,7 +344,7 @@ impl MacOsOverlay {
             unsafe { NSFontWeightRegular },
         )));
         meta_label.setDrawsBackground(false);
-        meta_label.setTextColor(Some(&ns_color_from_hex(META_TEXT_COLOR, 1.0)));
+        meta_label.setTextColor(Some(&ns_color_from_hex(MUTED_TEXT_COLOR, 1.0)));
         meta_label.setAlignment(NSTextAlignment::Right);
         meta_label.setHidden(true);
         root_view.addSubview(&meta_label);
@@ -329,15 +352,20 @@ impl MacOsOverlay {
         // Clickable "Settings" button shown on actionable error states.
         let settings_button = NSButton::initWithFrame(
             NSButton::alloc(mtm),
-            CGRect::new(CGPoint::new(0.0, 0.0), CGSize::new(60.0, 22.0)),
+            CGRect::new(CGPoint::new(0.0, 0.0), CGSize::new(60.0, BUTTON_HEIGHT)),
         );
         settings_button.setTitle(&NSString::from_str(""));
         settings_button.setBordered(false);
         settings_button.setFont(Some(&NSFont::systemFontOfSize_weight(
-            META_FONT_SIZE,
+            TEXT_FONT_SIZE,
             unsafe { NSFontWeightMedium },
         )));
-        settings_button.setContentTintColor(Some(&ns_color_from_hex(LINK_TEXT_COLOR, 1.0)));
+        settings_button.setContentTintColor(Some(&ns_color_from_hex(BUTTON_TEXT_COLOR, 1.0)));
+        settings_button.setWantsLayer(true);
+        if let Some(layer) = settings_button.layer() {
+            layer.setBackgroundColor(Some(&cg_color_from_hex(BUTTON_COLOR, 1.0)));
+            layer.setCornerRadius(BUTTON_CORNER_RADIUS);
+        }
         unsafe {
             settings_button.setTarget(Some(&button_target));
             settings_button.setAction(Some(sel!(onSettingsClicked:)));
@@ -348,14 +376,16 @@ impl MacOsOverlay {
         // Clickable "×" dismiss button shown on dismissible error toasts.
         let dismiss_button = NSButton::initWithFrame(
             NSButton::alloc(mtm),
-            CGRect::new(CGPoint::new(0.0, 0.0), CGSize::new(20.0, 22.0)),
+            CGRect::new(
+                CGPoint::new(0.0, 0.0),
+                CGSize::new(DISMISS_SIZE, DISMISS_SIZE),
+            ),
         );
-        dismiss_button.setTitle(&NSString::from_str(DISMISS_GLYPH));
+        dismiss_button.setTitle(&NSString::from_str(""));
         dismiss_button.setBordered(false);
-        dismiss_button.setFont(Some(&NSFont::systemFontOfSize_weight(
-            DISMISS_FONT_SIZE,
-            unsafe { NSFontWeightRegular },
-        )));
+        dismiss_button.setImage(symbol_image("xmark").as_deref());
+        dismiss_button.setImagePosition(NSCellImagePosition::ImageOnly);
+        dismiss_button.setSymbolConfiguration(Some(&symbol_configuration()));
         dismiss_button.setContentTintColor(Some(&ns_color_from_hex(MUTED_TEXT_COLOR, 1.0)));
         unsafe {
             dismiss_button.setTarget(Some(&button_target));
@@ -378,16 +408,18 @@ impl MacOsOverlay {
             line_secondary,
             shimmer_clip,
             shimmer_gradient,
-            badge_background,
-            badge_label,
-            main_label,
+            divider,
+            body_label,
+            icon_view,
+            status_label,
             meta_label,
             settings_button,
             dismiss_button,
             _button_target: button_target,
             last_bar_mode: OverlayBarMode::None,
             last_shimmer: None,
-            last_panel_size: (OVERLAY_WIDTH, OVERLAY_HEIGHT),
+            last_icon: None,
+            last_panel_height: STATUS_ROW_HEIGHT,
             anim_timer: None,
             anim_timer_mode: OverlayTimerMode::Stopped,
             clock_timer: None,
@@ -508,7 +540,7 @@ impl OverlayInner {
         let now = Instant::now();
         let mut any_visual_change = false;
         for cmd in commands {
-            any_visual_change |= self.model.apply_command_mut(cmd, now);
+            any_visual_change |= self.model.apply_command_mut(cmd, now, live_text_fits);
         }
 
         if self.model.is_shutdown() {
@@ -535,182 +567,96 @@ impl OverlayInner {
             return;
         }
 
-        let panel_height = snap.base_size.1;
-        let center_y = panel_height / 2.0;
+        // 1. Update texts and controls before measuring them.
+        let body_height = self.update_body(snap.body.as_ref());
+        self.update_status_label(snap);
 
-        // 1. Update text, badge, and action controls before measuring layout widths.
-        self.main_label
-            .setStringValue(&NSString::from_str(&snap.display_text));
-        self.main_label.setTextColor(Some(&ns_color_from_hex(
-            if snap.content.emphasized || snap.live_text_active {
-                TEXT_COLOR
+        let has_button = snap.content.action.is_some();
+        let has_meta = !has_button && !snap.display_meta.is_empty();
+        self.settings_button.setHidden(!has_button);
+        self.meta_label.setHidden(!has_meta);
+        let title = NSString::from_str(&snap.display_meta);
+        let button_width = if has_button {
+            self.settings_button.setTitle(&title);
+            self.settings_button.fittingSize().width.ceil() + 2.0 * BUTTON_PADDING_H
+        } else {
+            0.0
+        };
+        let meta_width = if has_meta {
+            self.meta_label.setStringValue(&title);
+            if snap.clock_active {
+                clock_width(&snap.display_meta)
             } else {
-                MUTED_TEXT_COLOR
-            },
-            1.0,
-        )));
-        self.main_label
-            .setMaximumNumberOfLines(if snap.live_text_active {
-                LIVE_TEXT_LINES as isize
-            } else {
-                1
-            });
-        self.main_label.setLineBreakMode(if snap.live_text_active {
-            NSLineBreakMode::ByWordWrapping
+                self.meta_label.fittingSize().width.ceil()
+            }
         } else {
-            NSLineBreakMode::ByTruncatingTail
-        });
-
-        let has_badge = !snap.content.badge.is_empty();
-        let badge_colors = snap
-            .content
-            .tone
-            .unwrap_or(OverlayTone::Success)
-            .badge_colors();
-        let badge_width = if has_badge {
-            self.badge_label
-                .setStringValue(&NSString::from_str(&snap.content.badge));
-            self.badge_label
-                .setTextColor(Some(&ns_color_from_hex(badge_colors.1, 1.0)));
-            self.badge_label.setHidden(false);
-            let fit = self.badge_label.fittingSize();
-            (fit.width.ceil() + 2.0 * BADGE_PADDING_H).max(40.0)
-        } else {
-            self.badge_label.setHidden(true);
             0.0
         };
+        self.dismiss_button.setHidden(!snap.content.dismissible);
 
-        let show_settings_btn = snap.action.is_some();
-        let show_meta_label = !show_settings_btn && !snap.display_meta.is_empty();
-        let meta_width = if show_settings_btn {
-            self.meta_label.setHidden(true);
-            self.settings_button
-                .setTitle(&NSString::from_str(&snap.display_meta));
-            self.settings_button.setHidden(false);
-            self.settings_button.fittingSize().width.ceil().max(54.0)
-        } else if show_meta_label {
-            self.settings_button.setHidden(true);
-            self.meta_label
-                .setStringValue(&NSString::from_str(&snap.display_meta));
-            self.meta_label.setHidden(false);
-            // Reserve room for `10:00`+ when the 1 Hz recording clock is active so ticking
-            // never clips or requires resizing the overlay.
-            let min_w = if snap.clock_active { 46.0 } else { 32.0 };
-            self.meta_label.fittingSize().width.ceil().max(min_w)
-        } else {
-            self.settings_button.setHidden(true);
-            self.meta_label.setHidden(true);
-            0.0
-        };
-
-        let dismiss_width = if snap.content.dismissible {
-            self.dismiss_button.setHidden(false);
-            18.0
-        } else {
-            self.dismiss_button.setHidden(true);
-            0.0
-        };
-
-        // 2. Compute horizontal layout via shared `pulsescribe_core::compute_overlay_layout`.
-        let screen_frame = active_screen_frame(self.mtm);
-        let max_width = (screen_frame.size.width * OVERLAY_MAX_WIDTH_RATIO).max(snap.base_size.0);
-        let measured_text_w = self.main_label.fittingSize().width.ceil();
+        // 2. Compute the layout and grow the panel upwards from its fixed bottom edge.
         let layout = compute_overlay_layout(&OverlayLayoutParams {
-            text_width: measured_text_w,
-            meta_width,
-            dismiss_width,
-            status_width: if has_badge {
-                badge_width
+            body_height,
+            meter_width: if snap.content.bars == OverlayBarMode::None {
+                0.0
             } else {
                 BAR_AREA_WIDTH
             },
-            grow: snap.allow_grow,
-            max_width,
-            base_width: snap.base_size.0,
+            meta_width,
+            button_width,
+            dismissible: snap.content.dismissible,
         });
-
-        let panel_width = layout.width.round();
+        let screen_frame = active_screen_frame(self.mtm);
         let origin_x =
-            (screen_frame.origin.x + (screen_frame.size.width - panel_width) / 2.0).round();
+            (screen_frame.origin.x + (screen_frame.size.width - OVERLAY_WIDTH) / 2.0).round();
         let origin_y = (screen_frame.origin.y + OVERLAY_MARGIN_BOTTOM).round();
-        let panel_frame = CGRect::new(
-            CGPoint::new(origin_x, origin_y),
-            CGSize::new(panel_width, panel_height),
+        let panel_size = CGSize::new(OVERLAY_WIDTH, layout.height);
+        self.panel.setFrame_display(
+            CGRect::new(CGPoint::new(origin_x, origin_y), panel_size),
+            false,
         );
-
-        let size_changed = self.last_panel_size != (panel_width, panel_height);
-        self.panel.setFrame_display(panel_frame, false);
-        if size_changed {
-            self.root_view.setFrame(CGRect::new(
-                CGPoint::new(0.0, 0.0),
-                CGSize::new(panel_width, panel_height),
-            ));
-            self.last_panel_size = (panel_width, panel_height);
+        if self.last_panel_height != layout.height {
+            self.root_view
+                .setFrame(CGRect::new(CGPoint::new(0.0, 0.0), panel_size));
+            self.panel.invalidateShadow();
+            self.last_panel_height = layout.height;
         }
 
         // 3. Position subviews & CALayers inside one implicit-action-disabled transaction.
         CATransaction::begin();
         CATransaction::setDisableActions(true);
 
-        if has_badge {
-            let text_h = self.badge_label.fittingSize().height.ceil();
-            let badge_h = (text_h + 2.0 * BADGE_PADDING_V).max(BADGE_FONT_SIZE + 6.0);
-            let badge_y = (center_y - badge_h / 2.0).round();
-            self.badge_background
-                .setBackgroundColor(Some(&cg_color_from_hex(badge_colors.0, 1.0)));
-            self.badge_background.setFrame(CGRect::new(
-                CGPoint::new(layout.status_x, badge_y),
-                CGSize::new(badge_width, badge_h),
-            ));
-            self.badge_label.setFrame(CGRect::new(
-                CGPoint::new(layout.status_x, badge_y + (badge_h - text_h) / 2.0),
-                CGSize::new(badge_width, text_h),
-            ));
-        }
-        self.badge_background.setHidden(!has_badge);
-
-        let text_h = if snap.live_text_active && snap.live_line_count > 1 {
-            (LIVE_TEXT_LINE_PITCH * (snap.live_line_count as f64) + 2.0)
-                .min(panel_height - 10.0)
-                .max(20.0)
-        } else {
-            self.main_label
-                .fittingSize()
-                .height
-                .ceil()
-                .clamp(18.0, 22.0)
-        };
-        self.main_label.setFrame(CGRect::new(
-            CGPoint::new(layout.text_x, (center_y - text_h / 2.0).round()),
-            CGSize::new(layout.text_width.max(0.0), text_h),
+        self.divider.setHidden(body_height <= 0.0);
+        self.body_label.setFrame(CGRect::new(
+            CGPoint::new(
+                OVERLAY_PADDING_H - TEXT_FIELD_INSET,
+                layout.height - BODY_PADDING_TOP - body_height,
+            ),
+            CGSize::new(BODY_WIDTH + 2.0 * TEXT_FIELD_INSET, body_height),
         ));
 
-        if let Some(meta_x) = layout.meta_x {
-            // The label draws at the top of its frame, the button centers its title.
-            let h = if show_settings_btn {
-                20.0
-            } else {
-                self.meta_label.fittingSize().height.ceil()
-            };
-            let frame = CGRect::new(
-                CGPoint::new(meta_x, (center_y - h / 2.0).round()),
-                CGSize::new(meta_width, h),
-            );
-            if show_settings_btn {
-                self.settings_button.setFrame(frame);
-            } else {
-                self.meta_label.setFrame(frame);
-            }
+        let label_height = self.status_label.fittingSize().height.ceil();
+        self.status_label.setFrame(row_frame(
+            layout.label_x - TEXT_FIELD_INSET,
+            layout.label_width + 2.0 * TEXT_FIELD_INSET,
+            label_height,
+        ));
+        if let Some(x) = layout.meta_x {
+            // The label draws at the top of its frame, so it needs its natural height.
+            let height = self.meta_label.fittingSize().height.ceil();
+            self.meta_label
+                .setFrame(row_frame(x, meta_width + TEXT_FIELD_INSET, height));
         }
-        if let Some(dismiss_x) = layout.dismiss_x {
-            let h = 22.0;
-            self.dismiss_button.setFrame(CGRect::new(
-                CGPoint::new(dismiss_x, (center_y - h / 2.0).round()),
-                CGSize::new(dismiss_width, h),
-            ));
+        if let Some(x) = layout.button_x {
+            self.settings_button
+                .setFrame(row_frame(x, button_width, BUTTON_HEIGHT));
+        }
+        if let Some(x) = layout.dismiss_x {
+            self.dismiss_button
+                .setFrame(row_frame(x, DISMISS_SIZE, DISMISS_SIZE));
         }
 
-        self.apply_status_visuals(snap, layout.status_x, center_y);
+        self.apply_status_visuals(snap, layout.meter_x.unwrap_or_default());
 
         CATransaction::commit();
 
@@ -725,7 +671,85 @@ impl OverlayInner {
         self.sync_clock_timer(snap.clock_active, ctx_ptr);
     }
 
-    fn apply_status_visuals(&mut self, snap: &OverlaySnapshot, status_x: f64, center_y: f64) {
+    /// Show the text above the status row and return its height (`0.0` without a text).
+    fn update_body(&self, body: Option<&OverlayBody>) -> f64 {
+        self.body_label.setHidden(body.is_none());
+        match body {
+            None => 0.0,
+            Some(OverlayBody::Live { text, lines }) => {
+                let font = live_text_font();
+                // The model already wrapped the text to the measured width.
+                let paragraph = paragraph_style(NSLineBreakMode::ByClipping);
+                paragraph.setMinimumLineHeight(LIVE_TEXT_LINE_HEIGHT);
+                paragraph.setMaximumLineHeight(LIVE_TEXT_LINE_HEIGHT);
+                let styled = styled_text(
+                    text,
+                    (&font, TEXT_COLOR),
+                    (&font, MUTED_TEXT_COLOR),
+                    &paragraph,
+                );
+                // AppKit adds the extra line height above the text; center it instead.
+                let natural_height = font.ascender() - font.descender();
+                let offset = NSNumber::new_f64((LIVE_TEXT_LINE_HEIGHT - natural_height) / 2.0);
+                // SAFETY: `NSBaselineOffsetAttributeName` takes an `NSNumber`, and the range
+                // covers exactly this text.
+                unsafe {
+                    styled.addAttribute_value_range(
+                        NSBaselineOffsetAttributeName,
+                        &offset,
+                        NSRange::new(0, styled.length()),
+                    );
+                }
+                self.body_label.setAttributedStringValue(&styled);
+                LIVE_TEXT_LINE_HEIGHT * (*lines as f64)
+            }
+            Some(OverlayBody::Message(text)) => {
+                let title = NSFont::systemFontOfSize_weight(BODY_FONT_SIZE, unsafe {
+                    NSFontWeightSemibold
+                });
+                let hint =
+                    NSFont::systemFontOfSize_weight(TEXT_FONT_SIZE, unsafe { NSFontWeightRegular });
+                let paragraph = paragraph_style(NSLineBreakMode::ByWordWrapping);
+                paragraph.setLineSpacing(MESSAGE_LINE_SPACING);
+                self.body_label.setAttributedStringValue(&styled_text(
+                    text,
+                    (&title, TEXT_COLOR),
+                    (&hint, MUTED_TEXT_COLOR),
+                    &paragraph,
+                ));
+                let bounds = CGSize::new(BODY_WIDTH + 2.0 * TEXT_FIELD_INSET, 1000.0);
+                self.body_label.sizeThatFits(bounds).height.ceil()
+            }
+        }
+    }
+
+    fn update_status_label(&mut self, snap: &OverlaySnapshot) {
+        let (icon, icon_color) = snap.content.icon();
+        if self.last_icon != Some(icon) {
+            self.icon_view
+                .setImage(symbol_image(symbol_name(icon)).as_deref());
+            self.last_icon = Some(icon);
+        }
+        self.icon_view
+            .setContentTintColor(Some(&ns_color_from_hex(icon_color, 1.0)));
+
+        // Below an error message the row only names the outcome, so it takes the outcome's color.
+        let (color, weight) = match (&snap.body, snap.content.tone) {
+            (Some(_), Some(tone)) => (tone.color(), unsafe { NSFontWeightRegular }),
+            (None, Some(_)) => (TEXT_COLOR, unsafe { NSFontWeightSemibold }),
+            _ => (TEXT_COLOR, unsafe { NSFontWeightRegular }),
+        };
+        let main = NSFont::systemFontOfSize_weight(TEXT_FONT_SIZE, weight);
+        let muted = NSFont::systemFontOfSize_weight(TEXT_FONT_SIZE, unsafe { NSFontWeightRegular });
+        self.status_label.setAttributedStringValue(&styled_text(
+            &snap.label,
+            (&main, color),
+            (&muted, MUTED_TEXT_COLOR),
+            &paragraph_style(NSLineBreakMode::ByTruncatingTail),
+        ));
+    }
+
+    fn apply_status_visuals(&mut self, snap: &OverlaySnapshot, meter_x: f64) {
         let mode = snap.content.bars;
         let show_bars = matches!(mode, OverlayBarMode::Level | OverlayBarMode::Low);
         let mode_changed = self.last_bar_mode != mode;
@@ -741,8 +765,8 @@ impl OverlayInner {
                 }
             }
             for (i, bar) in self.bar_layers.iter().enumerate() {
-                let x = status_x + (i as f64) * (BAR_WIDTH + BAR_GAP) + BAR_WIDTH / 2.0;
-                bar.setPosition(CGPoint::new(x, center_y));
+                let x = meter_x + (i as f64) * (BAR_WIDTH + BAR_GAP) + BAR_WIDTH / 2.0;
+                bar.setPosition(CGPoint::new(x, ROW_CENTER_Y));
                 bar.setBounds(CGRect::new(
                     CGPoint::new(0.0, 0.0),
                     CGSize::new(BAR_WIDTH, snap.bar_heights[i]),
@@ -758,20 +782,20 @@ impl OverlayInner {
             bar.setHidden(true);
         }
 
-        let line_y = (center_y - LINE_HEIGHT / 2.0).round();
+        let line_y = (ROW_CENTER_Y - LINE_HEIGHT / 2.0).round();
         match mode {
             OverlayBarMode::Line => {
                 let color = cg_color_from_hex(mode.bar_color().unwrap_or("#6f6f6f"), 1.0);
                 self.line_primary.setBackgroundColor(Some(&color));
                 self.line_primary.setFrame(CGRect::new(
-                    CGPoint::new(status_x, line_y),
+                    CGPoint::new(meter_x, line_y),
                     CGSize::new(BAR_AREA_WIDTH, LINE_HEIGHT),
                 ));
                 self.line_primary.setHidden(false);
                 self.line_secondary.setHidden(true);
             }
             OverlayBarMode::Phase1 | OverlayBarMode::Phase2 => {
-                let (c1, c2) = mode.phase_step_colors().unwrap_or(("#ececec", "#333333"));
+                let (c1, c2) = mode.phase_step_colors().unwrap_or(("#ececec", "#3a3a3a"));
                 let shimmer_active = !reduce_motion_enabled();
                 let step1_hex = if shimmer_active && mode == OverlayBarMode::Phase1 {
                     SHIMMER_ACTIVE_STEP_COLOR
@@ -787,14 +811,14 @@ impl OverlayInner {
                 let step2_color = cg_color_from_hex(step2_hex, 1.0);
                 self.line_primary.setBackgroundColor(Some(&step1_color));
                 self.line_primary.setFrame(CGRect::new(
-                    CGPoint::new(status_x, line_y),
+                    CGPoint::new(meter_x, line_y),
                     CGSize::new(PHASE_STEP_WIDTH, LINE_HEIGHT),
                 ));
                 self.line_primary.setHidden(false);
 
                 self.line_secondary.setBackgroundColor(Some(&step2_color));
                 self.line_secondary.setFrame(CGRect::new(
-                    CGPoint::new(status_x + PHASE_STEP_WIDTH + PHASE_STEP_GAP, line_y),
+                    CGPoint::new(meter_x + PHASE_STEP_WIDTH + PHASE_STEP_GAP, line_y),
                     CGSize::new(PHASE_STEP_WIDTH, LINE_HEIGHT),
                 ));
                 self.line_secondary.setHidden(false);
@@ -806,7 +830,7 @@ impl OverlayInner {
         }
 
         if let Some(track) = snap.shimmer {
-            self.start_or_update_shimmer(status_x + track.x, line_y, track.width, track);
+            self.start_or_update_shimmer(meter_x + track.x, line_y, track.width, track);
         } else {
             self.stop_shimmer();
         }
@@ -886,16 +910,23 @@ impl OverlayInner {
         self.sync_anim_timer(tick.timer_mode, ctx_ptr);
     }
 
-    fn on_clock_tick(&mut self) {
+    fn on_clock_tick(&mut self, ctx_ptr: *mut Rc<RefCell<OverlayInner>>) {
         if self.shutting_down.get() {
             self.stop_clock_timer();
             return;
         }
-        if let Some(clock_text) = self.model.recording_clock_text(Instant::now()) {
+        let now = Instant::now();
+        let Some(clock_text) = self.model.recording_clock_text(now) else {
+            self.stop_clock_timer();
+            return;
+        };
+        if clock_text.len() != self.meta_label.stringValue().length() {
+            // `9:59` → `10:00` needs more room.
+            let snap = self.model.snapshot(now);
+            self.render_snapshot(&snap, ctx_ptr);
+        } else {
             self.meta_label
                 .setStringValue(&NSString::from_str(&clock_text));
-        } else {
-            self.stop_clock_timer();
         }
     }
 
@@ -1011,15 +1042,94 @@ unsafe extern "C-unwind" fn clock_timer_callback(_timer: *mut CFRunLoopTimer, in
     let ctx_ptr = info.cast::<Rc<RefCell<OverlayInner>>>();
     let rc = unsafe { &*ctx_ptr };
     if let Ok(mut inner) = rc.try_borrow_mut() {
-        inner.on_clock_tick();
+        inner.on_clock_tick(ctx_ptr);
     }
 }
 
-fn make_label(mtm: MainThreadMarker, size: f64, weight: CGFloat) -> Retained<NSTextField> {
-    let label = NSTextField::labelWithString(&NSString::from_str(""), mtm);
-    label.setFont(Some(&NSFont::systemFontOfSize_weight(size, weight)));
-    label.setDrawsBackground(false);
-    label
+/// Frame of a control that is vertically centered in the status row.
+fn row_frame(x: f64, width: f64, height: f64) -> CGRect {
+    CGRect::new(
+        CGPoint::new(x, (ROW_CENTER_Y - height / 2.0).round()),
+        CGSize::new(width, height),
+    )
+}
+
+fn symbol_name(icon: OverlayIcon) -> &'static str {
+    match icon {
+        OverlayIcon::Microphone => "mic",
+        OverlayIcon::Waveform => "waveform",
+        OverlayIcon::Success => "checkmark.circle",
+        OverlayIcon::Warning => "exclamationmark.triangle",
+        OverlayIcon::Error => "exclamationmark.circle",
+    }
+}
+
+fn symbol_image(name: &str) -> Option<Retained<NSImage>> {
+    NSImage::imageWithSystemSymbolName_accessibilityDescription(&NSString::from_str(name), None)
+}
+
+fn symbol_configuration() -> Retained<NSImageSymbolConfiguration> {
+    NSImageSymbolConfiguration::configurationWithPointSize_weight(TEXT_FONT_SIZE, unsafe {
+        NSFontWeightMedium
+    })
+}
+
+fn live_text_font() -> Retained<NSFont> {
+    NSFont::systemFontOfSize_weight(BODY_FONT_SIZE, unsafe { NSFontWeightRegular })
+}
+
+fn live_text_fits(line: &str) -> bool {
+    let text = NSMutableAttributedString::initWithString(
+        NSMutableAttributedString::alloc(),
+        &NSString::from_str(line),
+    );
+    let range = NSRange::new(0, text.length());
+    // SAFETY: `NSFontAttributeName` takes an `NSFont`, and the range covers exactly this text.
+    unsafe { text.addAttribute_value_range(NSFontAttributeName, &live_text_font(), range) };
+    text.size().width <= BODY_WIDTH
+}
+
+fn paragraph_style(line_break: NSLineBreakMode) -> Retained<NSMutableParagraphStyle> {
+    let paragraph = NSMutableParagraphStyle::new();
+    paragraph.setLineBreakMode(line_break);
+    paragraph
+}
+
+/// Build a text with a muted tail; each part has its own `(font, color)`.
+fn styled_text(
+    text: &OverlayText,
+    main: (&NSFont, &str),
+    muted: (&NSFont, &str),
+    paragraph: &NSMutableParagraphStyle,
+) -> Retained<NSMutableAttributedString> {
+    let styled = NSMutableAttributedString::initWithString(
+        NSMutableAttributedString::alloc(),
+        &NSString::from_str(&text.text),
+    );
+    let length = styled.length();
+    let split = text.muted_start.min(length);
+    let parts = [
+        (main, NSRange::new(0, split)),
+        (muted, NSRange::new(split, length - split)),
+    ];
+    // SAFETY: every attribute gets the type AppKit documents for it, and `split <= length` keeps
+    // all ranges inside the text.
+    unsafe {
+        styled.addAttribute_value_range(
+            NSParagraphStyleAttributeName,
+            paragraph,
+            NSRange::new(0, length),
+        );
+        for ((font, color), range) in parts {
+            styled.addAttribute_value_range(NSFontAttributeName, font, range);
+            styled.addAttribute_value_range(
+                NSForegroundColorAttributeName,
+                &ns_color_from_hex(color, 1.0),
+                range,
+            );
+        }
+    }
+    styled
 }
 
 fn active_screen_frame(mtm: MainThreadMarker) -> CGRect {

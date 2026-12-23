@@ -3,7 +3,7 @@
 //! Every `unsafe` Win32/COM call in `crates/overlay` on Windows is isolated to this module.
 //! - Uses `WS_EX_NOACTIVATE | WS_EX_TOPMOST | WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TRANSPARENT`
 //!   with `ShowWindow(SW_SHOWNOACTIVATE)` and `WM_MOUSEACTIVATE -> MA_NOACTIVATE` for zero focus steal.
-//! - Click-through by default; clears `WS_EX_TRANSPARENT` only on interactive error/settings pills.
+//! - Click-through by default; clears `WS_EX_TRANSPARENT` only while an error can be clicked.
 //! - Per-pixel alpha rounded corners via Direct2D `ID2D1DCRenderTarget` + DirectWrite +
 //!   `UpdateLayeredWindow` with reusable DIB surface, solid/gradient brushes, and UTF-16 scratch buffer.
 //! - Automatic `D2DERR_RECREATE_TARGET` recovery, destination-monitor DPI scaling (`GetDpiForMonitor`
@@ -23,13 +23,14 @@ use std::time::Instant;
 
 use pulsescribe_core::animation::{BAR_GAP, BAR_WIDTH};
 use pulsescribe_core::overlay_style::{
-    compute_overlay_layout, hex_to_rgb, OverlayBarMode, OverlayLayoutParams, OverlayTone,
-    BACKGROUND_COLOR, BADGE_CORNER_RADIUS, BADGE_FONT_SIZE, BADGE_PADDING_H, BADGE_PADDING_V,
-    BAR_AREA_WIDTH, BORDER_COLOR, DISMISS_FONT_SIZE, DISMISS_GLYPH, LINE_HEIGHT, LINK_HIT_SLOP,
-    LINK_TEXT_COLOR, META_FONT_SIZE, META_TEXT_COLOR, MUTED_TEXT_COLOR, OVERLAY_CORNER_RADIUS,
-    OVERLAY_MAX_WIDTH_RATIO, PHASE_STEP_GAP, PHASE_STEP_WIDTH, SHIMMER_ACTIVE_STEP_COLOR,
-    SHIMMER_BAND_WIDTH, SHIMMER_HIGHLIGHT_COLOR, SHIMMER_MAX_FPS, SHIMMER_PERIOD_SECONDS,
-    TEXT_COLOR, TEXT_FONT_SIZE,
+    clock_width, compute_overlay_layout, hex_to_rgb, OverlayBarMode, OverlayIcon,
+    OverlayLayoutParams, BACKGROUND_COLOR, BAR_AREA_WIDTH, BODY_FONT_SIZE, BODY_PADDING_TOP,
+    BODY_WIDTH, BORDER_COLOR, BUTTON_COLOR, BUTTON_CORNER_RADIUS, BUTTON_HEIGHT, BUTTON_PADDING_H,
+    BUTTON_TEXT_COLOR, DISMISS_SIZE, DIVIDER_COLOR, LINE_HEIGHT, LIVE_TEXT_LINE_HEIGHT,
+    META_FONT_SIZE, MUTED_TEXT_COLOR, OVERLAY_CORNER_RADIUS, OVERLAY_PADDING_H, OVERLAY_WIDTH,
+    PHASE_STEP_GAP, PHASE_STEP_WIDTH, SHIMMER_ACTIVE_STEP_COLOR, SHIMMER_BAND_WIDTH,
+    SHIMMER_HIGHLIGHT_COLOR, SHIMMER_MAX_FPS, SHIMMER_PERIOD_SECONDS, STATUS_ICON_SIZE,
+    STATUS_ROW_HEIGHT, TEXT_COLOR, TEXT_FONT_SIZE,
 };
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{
@@ -50,7 +51,8 @@ use windows::Win32::Graphics::DirectWrite::{
     DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat, IDWriteTextLayout,
     DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL,
     DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_FONT_WEIGHT_REGULAR, DWRITE_FONT_WEIGHT_SEMI_BOLD,
-    DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING,
+    DWRITE_LINE_SPACING_METHOD_UNIFORM, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+    DWRITE_PARAGRAPH_ALIGNMENT_NEAR, DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING,
     DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_TEXT_METRICS, DWRITE_TEXT_RANGE, DWRITE_TRIMMING,
     DWRITE_TRIMMING_GRANULARITY_CHARACTER, DWRITE_WORD_WRAPPING_NO_WRAP, DWRITE_WORD_WRAPPING_WRAP,
 };
@@ -80,12 +82,26 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::model::{
-    OverlayActionEvent, OverlayCommand, OverlayModel, OverlaySnapshot, OverlayTimerMode,
+    OverlayActionEvent, OverlayBody, OverlayCommand, OverlayModel, OverlaySnapshot, OverlayText,
+    OverlayTimerMode,
 };
 use crate::{OverlayHandle, OverlaySink};
 
 /// Distance above the Windows taskbar work-area edge (in DIPs), matching `ui/overlay_windows.py`.
 const WINDOWS_MARGIN_BOTTOM_DIPS: f64 = 60.0;
+
+/// Transparent border of the window around the card that holds its shadow (in DIPs).
+const SHADOW_MARGIN: f32 = 24.0;
+const SHADOW_OFFSET_Y: f32 = 6.0;
+const SHADOW_OPACITY: f32 = 0.35;
+
+const TEXT_FONT: PCWSTR = w!("Segoe UI");
+/// Icon font that ships with Windows 10 and 11.
+const ICON_FONT: PCWSTR = w!("Segoe MDL2 Assets");
+const DISMISS_GLYPH: &str = "\u{E711}";
+const DISMISS_GLYPH_SIZE: f32 = 12.0;
+/// Baseline that centers 15 px Segoe UI in [`LIVE_TEXT_LINE_HEIGHT`].
+const LIVE_TEXT_BASELINE: f32 = 17.0;
 
 const TIMER_ANIM_ID: usize = 1;
 const TIMER_SHIMMER_ID: usize = 2;
@@ -119,6 +135,34 @@ impl DipRect {
             top: self.top - pad,
             right: self.right + pad,
             bottom: self.bottom + pad,
+        }
+    }
+
+    fn to_d2d(self) -> D2D_RECT_F {
+        D2D_RECT_F {
+            left: self.left,
+            top: self.top,
+            right: self.right,
+            bottom: self.bottom,
+        }
+    }
+
+    fn rounded(self, radius: f32) -> D2D1_ROUNDED_RECT {
+        D2D1_ROUNDED_RECT {
+            rect: self.to_d2d(),
+            radiusX: radius,
+            radiusY: radius,
+        }
+    }
+
+    /// Rectangle of a control that is vertically centered around `center_y`.
+    fn centered(x: f64, center_y: f32, width: f64, height: f64) -> Self {
+        let top = center_y - height as f32 / 2.0;
+        Self {
+            left: x as f32,
+            top,
+            right: (x + width) as f32,
+            bottom: top + height as f32,
         }
     }
 }
@@ -395,6 +439,8 @@ impl Drop for LayeredSurface {
 struct TargetResources {
     target: ID2D1DCRenderTarget,
     brush: ID2D1SolidColorBrush,
+    /// Constant [`MUTED_TEXT_COLOR`] for the tail of an [`OverlayText`].
+    muted_brush: ID2D1SolidColorBrush,
     shimmer_brush: ID2D1LinearGradientBrush,
 }
 
@@ -416,6 +462,9 @@ impl TargetResources {
 
         let brush = unsafe { target.CreateSolidColorBrush(&color_from_hex(TEXT_COLOR, 1.0), None) }
             .map_err(|err| format!("CreateSolidColorBrush failed: {err}"))?;
+        let muted_brush =
+            unsafe { target.CreateSolidColorBrush(&color_from_hex(MUTED_TEXT_COLOR, 1.0), None) }
+                .map_err(|err| format!("CreateSolidColorBrush failed: {err}"))?;
 
         let stops = [
             D2D1_GRADIENT_STOP {
@@ -444,6 +493,7 @@ impl TargetResources {
         Ok(Self {
             target,
             brush,
+            muted_brush,
             shimmer_brush,
         })
     }
@@ -453,10 +503,15 @@ struct D2dResources {
     d2d_factory: ID2D1Factory,
     rt: TargetResources,
     dwrite_factory: IDWriteFactory,
+    /// Status row: running step, or name of the outcome below an error message.
     text_format: IDWriteTextFormat,
+    /// Status row: outcome followed by its detail.
+    outcome_format: IDWriteTextFormat,
     live_text_format: IDWriteTextFormat,
-    badge_format: IDWriteTextFormat,
+    message_format: IDWriteTextFormat,
     meta_format: IDWriteTextFormat,
+    button_format: IDWriteTextFormat,
+    icon_format: IDWriteTextFormat,
     dismiss_format: IDWriteTextFormat,
 }
 
@@ -472,45 +527,69 @@ impl D2dResources {
             unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED) }
                 .map_err(|err| format!("DWriteCreateFactory failed: {err}"))?;
 
-        let text_format = create_text_format(
-            &dwrite_factory,
+        let format = |font, size, weight, align| {
+            create_text_format(&dwrite_factory, font, size, weight, align)
+        };
+        let text_format = format(
+            TEXT_FONT,
             TEXT_FONT_SIZE as f32,
             DWRITE_FONT_WEIGHT_REGULAR,
             DWRITE_TEXT_ALIGNMENT_LEADING,
-            DWRITE_WORD_WRAPPING_NO_WRAP,
-            true,
         )?;
-        let live_text_format = create_text_format(
-            &dwrite_factory,
+        let outcome_format = format(
+            TEXT_FONT,
             TEXT_FONT_SIZE as f32,
-            DWRITE_FONT_WEIGHT_REGULAR,
-            DWRITE_TEXT_ALIGNMENT_LEADING,
-            DWRITE_WORD_WRAPPING_WRAP,
-            false,
-        )?;
-        let badge_format = create_text_format(
-            &dwrite_factory,
-            BADGE_FONT_SIZE as f32,
             DWRITE_FONT_WEIGHT_SEMI_BOLD,
-            DWRITE_TEXT_ALIGNMENT_CENTER,
-            DWRITE_WORD_WRAPPING_NO_WRAP,
-            true,
+            DWRITE_TEXT_ALIGNMENT_LEADING,
         )?;
-        let meta_format = create_text_format(
-            &dwrite_factory,
+        for fmt in [&text_format, &outcome_format] {
+            trim_with_ellipsis(&dwrite_factory, fmt);
+        }
+        let live_text_format = format(
+            TEXT_FONT,
+            BODY_FONT_SIZE as f32,
+            DWRITE_FONT_WEIGHT_REGULAR,
+            DWRITE_TEXT_ALIGNMENT_LEADING,
+        )?;
+        let message_format = format(
+            TEXT_FONT,
+            BODY_FONT_SIZE as f32,
+            DWRITE_FONT_WEIGHT_SEMI_BOLD,
+            DWRITE_TEXT_ALIGNMENT_LEADING,
+        )?;
+        unsafe {
+            let _ = live_text_format.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+            let _ = live_text_format.SetLineSpacing(
+                DWRITE_LINE_SPACING_METHOD_UNIFORM,
+                LIVE_TEXT_LINE_HEIGHT as f32,
+                LIVE_TEXT_BASELINE,
+            );
+            let _ = message_format.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+            let _ = message_format.SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
+        }
+        let meta_format = format(
+            TEXT_FONT,
             META_FONT_SIZE as f32,
-            DWRITE_FONT_WEIGHT_MEDIUM,
+            DWRITE_FONT_WEIGHT_REGULAR,
             DWRITE_TEXT_ALIGNMENT_TRAILING,
-            DWRITE_WORD_WRAPPING_NO_WRAP,
-            true,
         )?;
-        let dismiss_format = create_text_format(
-            &dwrite_factory,
-            DISMISS_FONT_SIZE as f32,
+        let button_format = format(
+            TEXT_FONT,
+            TEXT_FONT_SIZE as f32,
+            DWRITE_FONT_WEIGHT_MEDIUM,
+            DWRITE_TEXT_ALIGNMENT_CENTER,
+        )?;
+        let icon_format = format(
+            ICON_FONT,
+            STATUS_ICON_SIZE as f32,
             DWRITE_FONT_WEIGHT_REGULAR,
             DWRITE_TEXT_ALIGNMENT_CENTER,
-            DWRITE_WORD_WRAPPING_NO_WRAP,
-            false,
+        )?;
+        let dismiss_format = format(
+            ICON_FONT,
+            DISMISS_GLYPH_SIZE,
+            DWRITE_FONT_WEIGHT_REGULAR,
+            DWRITE_TEXT_ALIGNMENT_CENTER,
         )?;
 
         Ok(Self {
@@ -518,11 +597,66 @@ impl D2dResources {
             rt,
             dwrite_factory,
             text_format,
+            outcome_format,
             live_text_format,
-            badge_format,
+            message_format,
             meta_format,
+            button_format,
+            icon_format,
             dismiss_format,
         })
+    }
+
+    /// Lay out a text whose tail is muted and has its own font size.
+    fn styled_layout(
+        &self,
+        format: &IDWriteTextFormat,
+        text: &OverlayText,
+        muted_font_size: f64,
+        width: f64,
+        height: f64,
+        utf16_scratch: &mut Vec<u16>,
+    ) -> Option<IDWriteTextLayout> {
+        utf16_scratch.clear();
+        utf16_scratch.extend(text.text.encode_utf16());
+        let length = utf16_scratch.len();
+        let tail = DWRITE_TEXT_RANGE {
+            startPosition: text.muted_start as u32,
+            length: length.saturating_sub(text.muted_start) as u32,
+        };
+        unsafe {
+            let layout = self
+                .dwrite_factory
+                .CreateTextLayout(utf16_scratch, format, width as f32, height as f32)
+                .ok()?;
+            if tail.length > 0 {
+                let _ = layout.SetFontWeight(DWRITE_FONT_WEIGHT_REGULAR, tail);
+                let _ = layout.SetFontSize(muted_font_size as f32, tail);
+                let _ = layout.SetDrawingEffect(&self.rt.muted_brush, tail);
+            }
+            Some(layout)
+        }
+    }
+
+    /// Draw a text of one color; `format` aligns it inside `rect`.
+    unsafe fn draw_text(
+        &self,
+        format: &IDWriteTextFormat,
+        text: &str,
+        rect: DipRect,
+        color_hex: &str,
+        utf16_scratch: &mut Vec<u16>,
+    ) {
+        utf16_scratch.clear();
+        utf16_scratch.extend(text.encode_utf16());
+        let (width, height) = (rect.right - rect.left, rect.bottom - rect.top);
+        if let Ok(layout) =
+            self.dwrite_factory
+                .CreateTextLayout(utf16_scratch, format, width, height)
+        {
+            let (target, brush) = (&self.rt.target, &self.rt.brush);
+            draw_layout(target, &layout, brush, rect.left, rect.top, color_hex);
+        }
     }
 
     fn recreate_target(&mut self) -> bool {
@@ -587,7 +721,15 @@ impl WindowState {
         let now = Instant::now();
         let mut any_visual_change = false;
         for cmd in commands {
-            any_visual_change |= self.model.apply_command_mut(cmd, now);
+            any_visual_change |= self.model.apply_command_mut(cmd, now, |line| {
+                let width = measure_text_width(
+                    &self.d2d.dwrite_factory,
+                    &self.d2d.live_text_format,
+                    line,
+                    &mut self.utf16_scratch,
+                );
+                width <= BODY_WIDTH as f32
+            });
         }
 
         if self.model.is_shutdown() {
@@ -746,7 +888,7 @@ impl WindowState {
         }
     }
 
-    /// Resolve a left click, synchronously dismiss the currently displayed pill (never racing
+    /// Resolve a left click, synchronously dismiss the currently displayed message (never racing
     /// with a newer `ApplyState` waiting in the queue), and return `(callback, event)` to invoke
     /// AFTER dropping `RefMut`.
     fn on_left_click(
@@ -757,9 +899,7 @@ impl WindowState {
         if !self.is_interactive || self.shutting_down {
             return None;
         }
-        let scale = self.last_dpi.max(96) as f32 / 96.0;
-        let x = client_x_px as f32 / scale;
-        let y = client_y_px as f32 / scale;
+        let (x, y) = self.card_point(client_x_px, client_y_px);
 
         let event = if self.settings_hit_rect.is_some_and(|r| r.contains(x, y)) {
             Some(OverlayActionEvent::OpenSettings)
@@ -770,7 +910,10 @@ impl WindowState {
         }?;
 
         let now = Instant::now();
-        if self.model.apply_command_mut(OverlayCommand::Dismiss, now) {
+        if self
+            .model
+            .apply_command_mut(OverlayCommand::Dismiss, now, |_| true)
+        {
             let snap = self.model.snapshot(now);
             self.apply_snapshot(snap, now);
         } else {
@@ -779,6 +922,15 @@ impl WindowState {
             self.set_interactive(false);
         }
         Some((Arc::clone(&self.on_action), event))
+    }
+
+    /// Convert window pixels to DIPs relative to the top left corner of the card.
+    fn card_point(&self, x_px: i32, y_px: i32) -> (f32, f32) {
+        let scale = self.last_dpi.max(96) as f32 / 96.0;
+        (
+            x_px as f32 / scale - SHADOW_MARGIN,
+            y_px as f32 / scale - SHADOW_MARGIN,
+        )
     }
 
     fn cursor_is_over_interactive(&self) -> bool {
@@ -793,9 +945,7 @@ impl WindowState {
         if unsafe { GetWindowRect(self.hwnd, &mut win_rect) }.is_err() {
             return false;
         }
-        let scale = self.last_dpi.max(96) as f32 / 96.0;
-        let x = (pt.x - win_rect.left) as f32 / scale;
-        let y = (pt.y - win_rect.top) as f32 / scale;
+        let (x, y) = self.card_point(pt.x - win_rect.left, pt.y - win_rect.top);
         self.settings_hit_rect.is_some_and(|r| r.contains(x, y))
             || self.dismiss_hit_rect.is_some_and(|r| r.contains(x, y))
     }
@@ -991,77 +1141,71 @@ impl WindowState {
             None => active_monitor_work_rect_and_dpi(self.hwnd),
         };
         let scale = dpi as f32 / 96.0;
-        let screen_width_dips =
-            ((work_rect.right - work_rect.left).max(400) as f64) / f64::from(scale);
 
-        let panel_h = snap.base_size.1 as f32;
-        let center_y = panel_h / 2.0;
-
-        // Measure only dynamic elements in DIPs; skip `display_text` measurement when `!allow_grow`.
-        let has_badge = !snap.content.badge.is_empty();
-        let badge_width = if has_badge {
-            let measured = measure_text_width(
-                &self.d2d.dwrite_factory,
-                &self.d2d.badge_format,
-                &snap.content.badge,
-                &mut self.utf16_scratch,
-            );
-            (f64::from(measured).ceil() + 2.0 * BADGE_PADDING_H).max(44.0)
-        } else {
-            0.0
-        };
-
-        let show_settings = snap.action.is_some();
-        let meta_text = snap.display_meta.as_str();
-        let meta_width = if !meta_text.is_empty() {
-            if snap.clock_active {
-                // Fixed width accommodates `0:00` through `99:59` with zero DirectWrite measure cost.
-                46.0
-            } else {
-                let measured = measure_text_width(
-                    &self.d2d.dwrite_factory,
-                    &self.d2d.meta_format,
-                    meta_text,
-                    &mut self.utf16_scratch,
-                );
-                let min_w = if show_settings { 54.0 } else { 32.0 };
-                f64::from(measured).ceil().max(min_w)
+        // 1. Measure the parts whose size depends on their text.
+        let scratch = &mut self.utf16_scratch;
+        let body = match &snap.body {
+            None => None,
+            Some(OverlayBody::Live { text, lines }) => {
+                let height = LIVE_TEXT_LINE_HEIGHT * (*lines as f64);
+                let format = &self.d2d.live_text_format;
+                self.d2d
+                    .styled_layout(format, text, BODY_FONT_SIZE, BODY_WIDTH, height, scratch)
+                    .map(|layout| (layout, height))
             }
-        } else {
-            0.0
+            Some(OverlayBody::Message(text)) => {
+                let format = &self.d2d.message_format;
+                self.d2d
+                    .styled_layout(format, text, TEXT_FONT_SIZE, BODY_WIDTH, 1000.0, scratch)
+                    .and_then(|layout| {
+                        let mut metrics = DWRITE_TEXT_METRICS::default();
+                        unsafe { layout.GetMetrics(&mut metrics) }.ok()?;
+                        Some((layout, f64::from(metrics.height).ceil()))
+                    })
+            }
         };
-
-        let dismiss_width = if snap.content.dismissible { 18.0 } else { 0.0 };
-        let measured_text_w = if snap.allow_grow && !snap.display_text.is_empty() {
+        let has_button = snap.content.action.is_some();
+        let meta_text = snap.display_meta.as_str();
+        let mut measure = |format: &IDWriteTextFormat| {
+            let factory = &self.d2d.dwrite_factory;
             f64::from(measure_text_width(
-                &self.d2d.dwrite_factory,
-                &self.d2d.text_format,
-                &snap.display_text,
+                factory,
+                format,
+                meta_text,
                 &mut self.utf16_scratch,
             ))
             .ceil()
-        } else {
-            0.0
         };
-
-        let max_width = (screen_width_dips * OVERLAY_MAX_WIDTH_RATIO).max(snap.base_size.0);
+        let (meta_width, button_width) = if has_button {
+            let title_width = measure(&self.d2d.button_format);
+            (0.0, title_width + 2.0 * BUTTON_PADDING_H)
+        } else if snap.clock_active {
+            (clock_width(meta_text), 0.0)
+        } else {
+            (measure(&self.d2d.meta_format), 0.0)
+        };
         let layout = compute_overlay_layout(&OverlayLayoutParams {
-            text_width: measured_text_w,
-            meta_width,
-            dismiss_width,
-            status_width: if has_badge {
-                badge_width
+            body_height: body.as_ref().map_or(0.0, |(_, height)| *height),
+            meter_width: if snap.content.bars == OverlayBarMode::None {
+                0.0
             } else {
                 BAR_AREA_WIDTH
             },
-            grow: snap.allow_grow,
-            max_width,
-            base_width: snap.base_size.0,
+            meta_width,
+            button_width,
+            dismissible: snap.content.dismissible,
         });
 
-        let panel_w = layout.width.round() as f32;
-        let width_px = (panel_w * scale).round().max(1.0) as i32;
-        let height_px = (panel_h * scale).round().max(1.0) as i32;
+        let card = DipRect {
+            left: 0.0,
+            top: 0.0,
+            right: OVERLAY_WIDTH as f32,
+            bottom: layout.height as f32,
+        };
+        let row_top = layout.row_top as f32;
+        let center_y = row_top + STATUS_ROW_HEIGHT as f32 / 2.0;
+        let width_px = ((card.right + 2.0 * SHADOW_MARGIN) * scale).round() as i32;
+        let height_px = ((card.bottom + 2.0 * SHADOW_MARGIN) * scale).round() as i32;
 
         let surface =
             LayeredSurface::ensure(&mut self.surface, width_px, height_px).map_err(|_| false)?;
@@ -1086,172 +1230,128 @@ impl WindowState {
                 b: 0.0,
                 a: 0.0,
             }));
+            // All coordinates below are relative to the card, not to the window with its shadow.
+            let mut transform = Default::default();
+            target.GetTransform(&mut transform);
+            transform.M31 = SHADOW_MARGIN;
+            transform.M32 = SHADOW_MARGIN;
+            target.SetTransform(&transform);
 
-            // 1. Background pill + 1 px border.
-            let bg_rect = D2D1_ROUNDED_RECT {
-                rect: D2D_RECT_F {
-                    left: 0.5,
-                    top: 0.5,
-                    right: panel_w - 0.5,
-                    bottom: panel_h - 0.5,
-                },
-                radiusX: OVERLAY_CORNER_RADIUS as f32,
-                radiusY: OVERLAY_CORNER_RADIUS as f32,
-            };
+            // 2. Card with shadow and 1 px border.
+            draw_shadow(target, brush, card);
+            let background = card.inflated(-0.5).rounded(OVERLAY_CORNER_RADIUS as f32);
             brush.SetColor(&color_from_hex(BACKGROUND_COLOR, 1.0));
-            target.FillRoundedRectangle(&bg_rect, brush);
+            target.FillRoundedRectangle(&background, brush);
             brush.SetColor(&color_from_hex(BORDER_COLOR, 1.0));
-            target.DrawRoundedRectangle(&bg_rect, brush, 1.0, None);
+            target.DrawRoundedRectangle(&background, brush, 1.0, None);
 
-            // 2. Status slot (equalizer bars, processing line + shimmer, or outcome badge).
-            let status_x = layout.status_x as f32;
-            if has_badge {
-                let (bg_hex, fg_hex) = snap
-                    .content
-                    .tone
-                    .unwrap_or(OverlayTone::Success)
-                    .badge_colors();
-                let badge_h = (BADGE_FONT_SIZE + 2.0 * BADGE_PADDING_V + 4.0) as f32;
-                let badge_top = (center_y - badge_h / 2.0).round();
-                let badge_rect = D2D_RECT_F {
-                    left: status_x,
-                    top: badge_top,
-                    right: status_x + badge_width as f32,
-                    bottom: badge_top + badge_h,
-                };
-                brush.SetColor(&color_from_hex(bg_hex, 1.0));
-                target.FillRoundedRectangle(
-                    &D2D1_ROUNDED_RECT {
-                        rect: badge_rect,
-                        radiusX: BADGE_CORNER_RADIUS as f32,
-                        radiusY: BADGE_CORNER_RADIUS as f32,
+            // 3. Live text or error message above the status row.
+            if let Some((text_layout, _)) = &body {
+                brush.SetColor(&color_from_hex(DIVIDER_COLOR, 1.0));
+                target.FillRectangle(
+                    &D2D_RECT_F {
+                        left: 1.0,
+                        top: row_top - 1.0,
+                        right: card.right - 1.0,
+                        bottom: row_top,
                     },
                     brush,
                 );
-                draw_text(
+                draw_layout(
                     target,
-                    &self.d2d.dwrite_factory,
-                    &self.d2d.badge_format,
+                    text_layout,
                     brush,
-                    &snap.content.badge,
-                    &mut self.utf16_scratch,
-                    badge_rect,
-                    fg_hex,
-                    false,
+                    OVERLAY_PADDING_H as f32,
+                    BODY_PADDING_TOP as f32,
+                    TEXT_COLOR,
                 );
-            } else {
-                draw_status_bars(
+            }
+
+            // 4. Status row: icon, label, meter, and meta.
+            let (icon, icon_color) = snap.content.icon();
+            let icon_rect = DipRect::centered(
+                OVERLAY_PADDING_H,
+                center_y,
+                STATUS_ICON_SIZE,
+                STATUS_ICON_SIZE,
+            );
+            match icon_glyph(icon) {
+                Some(glyph) => self.d2d.draw_text(
+                    &self.d2d.icon_format,
+                    glyph,
+                    icon_rect,
+                    icon_color,
+                    &mut self.utf16_scratch,
+                ),
+                None => draw_waveform_icon(target, brush, icon_rect, icon_color),
+            }
+
+            // Below an error message the row only names the outcome, so it takes its color.
+            let (label_format, label_color) = match (&snap.body, snap.content.tone) {
+                (Some(_), Some(tone)) => (&self.d2d.text_format, tone.color()),
+                (None, Some(_)) => (&self.d2d.outcome_format, TEXT_COLOR),
+                _ => (&self.d2d.text_format, TEXT_COLOR),
+            };
+            if let Some(label) = self.d2d.styled_layout(
+                label_format,
+                &snap.label,
+                TEXT_FONT_SIZE,
+                layout.label_width,
+                STATUS_ROW_HEIGHT,
+                &mut self.utf16_scratch,
+            ) {
+                let x = layout.label_x as f32;
+                draw_layout(target, &label, brush, x, row_top, label_color);
+            }
+
+            if let Some(meter_x) = layout.meter_x {
+                draw_meter(
                     target,
                     brush,
                     &self.d2d.rt.shimmer_brush,
                     snap,
-                    status_x,
+                    meter_x as f32,
                     center_y,
                     now.saturating_duration_since(self.shimmer_origin)
                         .as_secs_f64(),
                     self.animations_enabled,
                 );
             }
-
-            // 3. Main text (single-line status with ellipsis or wrapped 2-line live transcript).
-            if !snap.display_text.is_empty() && layout.text_width > 1.0 {
-                let text_rect = D2D_RECT_F {
-                    left: layout.text_x as f32,
-                    top: 4.0,
-                    right: (layout.text_x + layout.text_width) as f32,
-                    bottom: panel_h - 4.0,
-                };
-                let color_hex = if snap.content.emphasized || snap.live_text_active {
-                    TEXT_COLOR
-                } else {
-                    MUTED_TEXT_COLOR
-                };
-                let fmt = if snap.live_text_active {
-                    &self.d2d.live_text_format
-                } else {
-                    &self.d2d.text_format
-                };
-                draw_text(
-                    target,
-                    &self.d2d.dwrite_factory,
-                    fmt,
-                    brush,
-                    &snap.display_text,
+            if let Some(x) = layout.meta_x {
+                self.d2d.draw_text(
+                    &self.d2d.meta_format,
+                    meta_text,
+                    DipRect::centered(x, center_y, meta_width, STATUS_ROW_HEIGHT),
+                    MUTED_TEXT_COLOR,
                     &mut self.utf16_scratch,
-                    text_rect,
-                    color_hex,
-                    false,
                 );
             }
 
-            // 4. Right-aligned meta label or clickable underlined "Settings" link.
-            let mut staged_settings_hit_rect = None;
-            if let Some(meta_x) = layout.meta_x {
-                if !meta_text.is_empty() {
-                    let rect = D2D_RECT_F {
-                        left: meta_x as f32,
-                        top: 4.0,
-                        right: (meta_x + meta_width) as f32,
-                        bottom: panel_h - 4.0,
-                    };
-                    let color_hex = if show_settings {
-                        LINK_TEXT_COLOR
-                    } else {
-                        META_TEXT_COLOR
-                    };
-                    draw_text(
-                        target,
-                        &self.d2d.dwrite_factory,
-                        &self.d2d.meta_format,
-                        brush,
-                        meta_text,
-                        &mut self.utf16_scratch,
-                        rect,
-                        color_hex,
-                        show_settings,
-                    );
-                    if show_settings {
-                        staged_settings_hit_rect = Some(
-                            DipRect {
-                                left: rect.left,
-                                top: rect.top,
-                                right: rect.right,
-                                bottom: rect.bottom,
-                            }
-                            .inflated(LINK_HIT_SLOP as f32),
-                        );
-                    }
-                }
-            }
-
-            // 5. Optional clickable "×" dismiss button.
-            let mut staged_dismiss_hit_rect = None;
-            if let Some(dismiss_x) = layout.dismiss_x {
-                let rect = D2D_RECT_F {
-                    left: dismiss_x as f32,
-                    top: 4.0,
-                    right: (dismiss_x + dismiss_width) as f32,
-                    bottom: panel_h - 4.0,
-                };
-                draw_text(
-                    target,
-                    &self.d2d.dwrite_factory,
-                    &self.d2d.dismiss_format,
-                    brush,
-                    DISMISS_GLYPH,
+            // 5. Clickable "Settings" button and "×".
+            let button_rect = layout
+                .button_x
+                .map(|x| DipRect::centered(x, center_y, button_width, BUTTON_HEIGHT));
+            if let Some(rect) = button_rect {
+                brush.SetColor(&color_from_hex(BUTTON_COLOR, 1.0));
+                target.FillRoundedRectangle(&rect.rounded(BUTTON_CORNER_RADIUS as f32), brush);
+                self.d2d.draw_text(
+                    &self.d2d.button_format,
+                    meta_text,
+                    rect,
+                    BUTTON_TEXT_COLOR,
                     &mut self.utf16_scratch,
+                );
+            }
+            let dismiss_rect = layout
+                .dismiss_x
+                .map(|x| DipRect::centered(x, center_y, DISMISS_SIZE, DISMISS_SIZE));
+            if let Some(rect) = dismiss_rect {
+                self.d2d.draw_text(
+                    &self.d2d.dismiss_format,
+                    DISMISS_GLYPH,
                     rect,
                     MUTED_TEXT_COLOR,
-                    false,
-                );
-                staged_dismiss_hit_rect = Some(
-                    DipRect {
-                        left: rect.left,
-                        top: rect.top,
-                        right: rect.right,
-                        bottom: rect.bottom,
-                    }
-                    .inflated(LINK_HIT_SLOP as f32),
+                    &mut self.utf16_scratch,
                 );
             }
 
@@ -1259,9 +1359,10 @@ impl WindowState {
                 return Err(err.code() == D2DERR_RECREATE_TARGET);
             }
 
-            // 6. Commit per-pixel alpha bitmap positioned above the destination monitor's taskbar.
+            // 6. Commit per-pixel alpha bitmap with the card above the destination monitor's taskbar.
             let dst_x = work_rect.left + ((work_rect.right - work_rect.left) - width_px) / 2;
-            let margin_px = (WINDOWS_MARGIN_BOTTOM_DIPS * f64::from(scale)).round() as i32;
+            let margin_dips = WINDOWS_MARGIN_BOTTOM_DIPS as f32 - SHADOW_MARGIN;
+            let margin_px = (margin_dips * scale).round() as i32;
             let dst_y = work_rect.bottom - height_px - margin_px;
             let dst_pt = POINT { x: dst_x, y: dst_y };
             let src_pt = POINT { x: 0, y: 0 };
@@ -1291,20 +1392,66 @@ impl WindowState {
 
             Ok(PresentedFrameMeta {
                 dpi,
-                settings_hit_rect: staged_settings_hit_rect,
-                dismiss_hit_rect: staged_dismiss_hit_rect,
+                settings_hit_rect: button_rect,
+                dismiss_hit_rect: dismiss_rect,
             })
         }
     }
 }
 
+/// Glyph in [`ICON_FONT`]; the font has no waveform.
+fn icon_glyph(icon: OverlayIcon) -> Option<&'static str> {
+    match icon {
+        OverlayIcon::Microphone => Some("\u{E720}"),
+        OverlayIcon::Waveform => None,
+        OverlayIcon::Success => Some("\u{E930}"),
+        OverlayIcon::Warning => Some("\u{E7BA}"),
+        OverlayIcon::Error => Some("\u{E783}"),
+    }
+}
+
+unsafe fn draw_waveform_icon(
+    target: &ID2D1DCRenderTarget,
+    brush: &ID2D1SolidColorBrush,
+    rect: DipRect,
+    color_hex: &str,
+) {
+    brush.SetColor(&color_from_hex(color_hex, 1.0));
+    let center_y = (rect.top + rect.bottom) / 2.0;
+    for (i, height) in [4.0, 9.0, 14.0, 7.0, 4.0].into_iter().enumerate() {
+        let x = f64::from(rect.left) + 1.0 + 3.0 * i as f64;
+        let bar = DipRect::centered(x, center_y, 1.5, height);
+        target.FillRoundedRectangle(&bar.rounded(0.75), brush);
+    }
+}
+
+/// Soft shadow below the card, drawn as 1 px rings that fade out from the bottom edge of the card
+/// to the edge of the window. The card covers the area inside the rings.
+unsafe fn draw_shadow(target: &ID2D1DCRenderTarget, brush: &ID2D1SolidColorBrush, card: DipRect) {
+    let shifted = DipRect {
+        top: card.top + SHADOW_OFFSET_Y,
+        bottom: card.bottom + SHADOW_OFFSET_Y,
+        ..card
+    };
+    for ring in 0..SHADOW_MARGIN as i32 {
+        let position = ring as f32 + 0.5;
+        let distance = position - SHADOW_OFFSET_Y;
+        let fade = 1.0 - position / SHADOW_MARGIN;
+        brush.SetColor(&color_from_hex("#000000", SHADOW_OPACITY * fade * fade));
+        let outline = shifted
+            .inflated(distance)
+            .rounded(OVERLAY_CORNER_RADIUS as f32 + distance);
+        target.DrawRoundedRectangle(&outline, brush, 1.0, None);
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
-unsafe fn draw_status_bars(
+unsafe fn draw_meter(
     target: &ID2D1DCRenderTarget,
     brush: &ID2D1SolidColorBrush,
     shimmer_brush: &ID2D1LinearGradientBrush,
     snap: &OverlaySnapshot,
-    status_x: f32,
+    meter_x: f32,
     center_y: f32,
     shimmer_elapsed_secs: f64,
     animations_enabled: bool,
@@ -1316,7 +1463,7 @@ unsafe fn draw_status_bars(
         let radius = (BAR_WIDTH / 2.0) as f32;
         for (i, &height) in snap.bar_heights.iter().enumerate() {
             let h = height as f32;
-            let x = status_x + (i as f32) * ((BAR_WIDTH + BAR_GAP) as f32);
+            let x = meter_x + (i as f32) * ((BAR_WIDTH + BAR_GAP) as f32);
             let top = center_y - h / 2.0;
             target.FillRoundedRectangle(
                 &D2D1_ROUNDED_RECT {
@@ -1345,9 +1492,9 @@ unsafe fn draw_status_bars(
             target.FillRoundedRectangle(
                 &D2D1_ROUNDED_RECT {
                     rect: D2D_RECT_F {
-                        left: status_x,
+                        left: meter_x,
                         top: line_top,
-                        right: status_x + BAR_AREA_WIDTH as f32,
+                        right: meter_x + BAR_AREA_WIDTH as f32,
                         bottom: line_top + line_h,
                     },
                     radiusX: line_radius,
@@ -1357,7 +1504,7 @@ unsafe fn draw_status_bars(
             );
         }
         OverlayBarMode::Phase1 | OverlayBarMode::Phase2 => {
-            let (c1, c2) = mode.phase_step_colors().unwrap_or(("#ececec", "#333333"));
+            let (c1, c2) = mode.phase_step_colors().unwrap_or(("#ececec", "#3a3a3a"));
             let step1_hex = if animations_enabled && mode == OverlayBarMode::Phase1 {
                 SHIMMER_ACTIVE_STEP_COLOR
             } else {
@@ -1375,9 +1522,9 @@ unsafe fn draw_status_bars(
             target.FillRoundedRectangle(
                 &D2D1_ROUNDED_RECT {
                     rect: D2D_RECT_F {
-                        left: status_x,
+                        left: meter_x,
                         top: line_top,
-                        right: status_x + step_w,
+                        right: meter_x + step_w,
                         bottom: line_top + line_h,
                     },
                     radiusX: line_radius,
@@ -1389,9 +1536,9 @@ unsafe fn draw_status_bars(
             target.FillRoundedRectangle(
                 &D2D1_ROUNDED_RECT {
                     rect: D2D_RECT_F {
-                        left: status_x + step_w + gap,
+                        left: meter_x + step_w + gap,
                         top: line_top,
-                        right: status_x + step_w + gap + step_w,
+                        right: meter_x + step_w + gap + step_w,
                         bottom: line_top + line_h,
                     },
                     radiusX: line_radius,
@@ -1405,7 +1552,7 @@ unsafe fn draw_status_bars(
 
     if animations_enabled {
         if let Some(track) = snap.shimmer {
-            let track_left = status_x + track.x as f32;
+            let track_left = meter_x + track.x as f32;
             let track_w = track.width as f32;
             let clip_rect = D2D_RECT_F {
                 left: track_left,
@@ -1439,44 +1586,19 @@ unsafe fn draw_status_bars(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-unsafe fn draw_text(
+unsafe fn draw_layout(
     target: &ID2D1DCRenderTarget,
-    factory: &IDWriteFactory,
-    format: &IDWriteTextFormat,
+    layout: &IDWriteTextLayout,
     brush: &ID2D1SolidColorBrush,
-    text: &str,
-    utf16_scratch: &mut Vec<u16>,
-    rect: D2D_RECT_F,
+    x: f32,
+    y: f32,
     color_hex: &str,
-    underline: bool,
 ) {
-    utf16_scratch.clear();
-    utf16_scratch.extend(text.encode_utf16());
-    if utf16_scratch.is_empty() {
-        return;
-    }
-    let max_w = (rect.right - rect.left).max(1.0);
-    let max_h = (rect.bottom - rect.top).max(1.0);
-    let Ok(layout): Result<IDWriteTextLayout, _> =
-        factory.CreateTextLayout(utf16_scratch, format, max_w, max_h)
-    else {
-        return;
-    };
-    if underline {
-        let _ = layout.SetUnderline(
-            true,
-            DWRITE_TEXT_RANGE {
-                startPosition: 0,
-                length: utf16_scratch.len() as u32,
-            },
-        );
-    }
     brush.SetColor(&color_from_hex(color_hex, 1.0));
     let mut origin = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES::default().startPoint;
-    origin.X = rect.left;
-    origin.Y = rect.top;
-    target.DrawTextLayout(origin, &layout, brush, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+    origin.X = x;
+    origin.Y = y;
+    target.DrawTextLayout(origin, layout, brush, D2D1_DRAW_TEXT_OPTIONS_CLIP);
 }
 
 fn measure_text_width(
@@ -1503,17 +1625,17 @@ fn measure_text_width(
     }
 }
 
+/// Single-line format, vertically centered in its box.
 fn create_text_format(
     factory: &IDWriteFactory,
+    font: PCWSTR,
     font_size: f32,
     weight: windows::Win32::Graphics::DirectWrite::DWRITE_FONT_WEIGHT,
     align: windows::Win32::Graphics::DirectWrite::DWRITE_TEXT_ALIGNMENT,
-    wrap: windows::Win32::Graphics::DirectWrite::DWRITE_WORD_WRAPPING,
-    ellipsis: bool,
 ) -> Result<IDWriteTextFormat, String> {
     let fmt = unsafe {
         factory.CreateTextFormat(
-            w!("Segoe UI"),
+            font,
             None,
             weight,
             DWRITE_FONT_STYLE_NORMAL,
@@ -1526,19 +1648,22 @@ fn create_text_format(
     unsafe {
         let _ = fmt.SetTextAlignment(align);
         let _ = fmt.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-        let _ = fmt.SetWordWrapping(wrap);
-        if ellipsis {
-            if let Ok(sign) = factory.CreateEllipsisTrimmingSign(&fmt) {
-                let trimming = DWRITE_TRIMMING {
-                    granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER,
-                    delimiter: 0,
-                    delimiterCount: 0,
-                };
-                let _ = fmt.SetTrimming(&trimming, &sign);
-            }
-        }
+        let _ = fmt.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
     }
     Ok(fmt)
+}
+
+fn trim_with_ellipsis(factory: &IDWriteFactory, format: &IDWriteTextFormat) {
+    unsafe {
+        if let Ok(sign) = factory.CreateEllipsisTrimmingSign(format) {
+            let trimming = DWRITE_TRIMMING {
+                granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER,
+                delimiter: 0,
+                delimiterCount: 0,
+            };
+            let _ = format.SetTrimming(&trimming, &sign);
+        }
+    }
 }
 
 fn monitor_work_rect(monitor: HMONITOR) -> RECT {
