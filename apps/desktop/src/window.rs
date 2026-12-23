@@ -144,7 +144,8 @@ pub fn normalize_route(route: &str) -> &'static str {
         "vocabulary" | "vocab" => "vocabulary",
         "history" | "transcripts" => "history",
         "onboarding" | "setup" | "welcome" => "onboarding",
-        "diagnostics" | "updates" | "about" => "diagnostics",
+        "diagnostics" | "about" => "diagnostics",
+        "updates" => "updates",
         "changelog" | "releases" | "whats-new" => "changelog",
         _ => "general",
     }

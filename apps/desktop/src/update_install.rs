@@ -15,8 +15,8 @@ use std::time::{Duration, Instant};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::updates::{
-    download_verified_asset, fetch_latest_offer, UpdateErrorContext, UpdateOffer, UpdatePhase,
-    UpdateStateSnapshot, UpdaterHttpClient, IS_FULL_VARIANT,
+    download_verified_asset, fetch_latest_offer, is_newer_version, UpdateErrorContext, UpdateOffer,
+    UpdatePhase, UpdateStateSnapshot, UpdaterHttpClient, IS_FULL_VARIANT,
 };
 
 #[cfg(target_os = "macos")]
@@ -98,6 +98,11 @@ impl PreparedUpdate {
     }
 }
 
+fn unix_time_ms() -> Option<u64> {
+    let elapsed = SystemTime::now().duration_since(UNIX_EPOCH).ok()?;
+    u64::try_from(elapsed.as_millis()).ok()
+}
+
 fn unique_suffix() -> String {
     static SEQ: AtomicU64 = AtomicU64::new(0);
     let nanos = SystemTime::now()
@@ -117,6 +122,27 @@ fn create_unique_dir(parent: &Path, prefix: &str) -> Result<PathBuf, String> {
         )
     })?;
     Ok(dir)
+}
+
+/// Download directory that is deleted on drop unless the staged update still needs it.
+struct DownloadDir {
+    path: PathBuf,
+    keep: bool,
+}
+
+impl DownloadDir {
+    fn create() -> Result<Self, String> {
+        let path = create_unique_dir(&std::env::temp_dir(), "pulsescribe-update-")?;
+        Ok(Self { path, keep: false })
+    }
+}
+
+impl Drop for DownloadDir {
+    fn drop(&mut self) {
+        if !self.keep {
+            let _ = fs::remove_dir_all(&self.path);
+        }
+    }
 }
 
 /// Detect the installed application target that an in-app update is allowed to replace.
@@ -595,7 +621,6 @@ struct UpdateInner {
     snapshot: UpdateStateSnapshot,
     offer: Option<UpdateOffer>,
     prepared: Option<PreparedUpdate>,
-    work_dir: Option<PathBuf>,
     in_flight: bool,
     installing: bool,
 }
@@ -608,6 +633,7 @@ pub struct UpdateController {
     client: Result<UpdaterHttpClient, String>,
     inner: Mutex<UpdateInner>,
     stopped: Arc<AtomicBool>,
+    check_failed: AtomicBool,
 }
 
 impl UpdateController {
@@ -627,11 +653,11 @@ impl UpdateController {
                 snapshot: UpdateStateSnapshot::idle(current_version, can_install),
                 offer: None,
                 prepared: None,
-                work_dir: None,
                 in_flight: false,
                 installing: false,
             }),
             stopped: Arc::new(AtomicBool::new(false)),
+            check_failed: AtomicBool::new(false),
         }
     }
 
@@ -663,87 +689,113 @@ impl UpdateController {
         on_change(snapshot);
     }
 
-    fn discard_work_locked(guard: &mut UpdateInner) {
-        if let Some(work) = guard.work_dir.take() {
-            let _ = fs::remove_dir_all(work);
+    fn discard_prepared_locked(guard: &mut UpdateInner) {
+        if let Some(prepared) = guard.prepared.take() {
+            let _ = fs::remove_dir_all(prepared.work);
         }
-        guard.prepared = None;
+    }
+
+    /// Whether the last check or its download failed. The state does not show it while another update
+    /// is ready to install.
+    pub fn last_check_failed(&self) -> bool {
+        self.check_failed.load(Ordering::Acquire)
+    }
+
+    fn fail(&self, on_change: &StateListener, context: UpdateErrorContext, err: String) {
+        self.check_failed.store(true, Ordering::Release);
+        self.emit_change(on_change, |s| {
+            s.status = UpdatePhase::Error;
+            s.percent = 0;
+            s.error = Some(err);
+            s.error_context = Some(context);
+        });
     }
 
     /// Check GitHub Releases for a newer version; when automatic replacement is supported for the
     /// installed app, immediately streams, verifies, and stages the update in the background.
+    ///
+    /// An update that is ready stays installable. A newer one takes its place once it is staged too.
     pub async fn run_check(&self, manual: bool, on_change: StateListener) -> UpdateStateSnapshot {
-        {
+        let ready_version = {
             let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             if self.stopped.load(Ordering::Acquire)
                 || guard.in_flight
                 || matches!(
                     guard.snapshot.status,
-                    UpdatePhase::Downloading | UpdatePhase::Preparing | UpdatePhase::Ready
+                    UpdatePhase::Downloading | UpdatePhase::Preparing
                 )
             {
                 return guard.snapshot.clone();
             }
             guard.in_flight = true;
-        }
-        let _flight = InFlightGuard { controller: self };
-
-        let current_version = self.snapshot().current_version;
-        self.emit_change(&on_change, |s| {
-            s.status = UpdatePhase::Checking;
-            s.manual = manual;
-            s.error = None;
-            s.error_context = None;
-        });
-
-        let client = match self.client.as_ref() {
-            Ok(c) => c,
-            Err(err) => {
-                self.emit_change(&on_change, |s| {
-                    s.status = UpdatePhase::Error;
-                    s.error = Some(err.clone());
-                    s.error_context = Some(UpdateErrorContext::Check);
-                });
-                return self.snapshot();
+            match guard.snapshot.status {
+                UpdatePhase::Ready => guard.snapshot.latest_version.clone(),
+                _ => None,
             }
         };
+        let _flight = InFlightGuard { controller: self };
+        self.check_failed.store(false, Ordering::Release);
 
-        let check_res = fetch_latest_offer(
+        if ready_version.is_none() {
+            self.emit_change(&on_change, |s| {
+                s.status = UpdatePhase::Checking;
+                s.manual = manual;
+                s.error = None;
+                s.error_context = None;
+            });
+        }
+        let found = self.find_offer().await;
+        if found.is_ok() {
+            self.emit_change(&on_change, |s| s.checked_at_ms = unix_time_ms());
+        }
+
+        match (ready_version, found) {
+            (Some(ready), found) => self.replace_ready(&ready, found, &on_change).await,
+            (None, Err(err)) => self.fail(&on_change, UpdateErrorContext::Check, err),
+            (None, Ok(None)) => self.emit_change(&on_change, |s| {
+                s.status = UpdatePhase::Idle;
+                s.latest_version = Some(s.current_version.clone());
+                s.release_url = None;
+                s.release_notes = None;
+                s.asset_name = None;
+                s.percent = 0;
+                s.hint = None;
+                s.error = None;
+                s.error_context = None;
+            }),
+            (None, Ok(Some(offer))) => {
+                let auto_download = self.can_download_automatically(&offer);
+                self.inner.lock().unwrap_or_else(|e| e.into_inner()).offer = Some(offer.clone());
+                self.emit_change(&on_change, |s| {
+                    s.status = UpdatePhase::Available;
+                    show_offer(s, &offer);
+                    s.percent = 0;
+                    s.automatic = auto_download;
+                    s.hint = None;
+                });
+                if auto_download {
+                    self.download_offer(offer, &on_change).await;
+                }
+            }
+        }
+        self.snapshot()
+    }
+
+    async fn find_offer(&self) -> Result<Option<UpdateOffer>, String> {
+        let client = self.client.as_ref().map_err(Clone::clone)?;
+        let current_version = self.snapshot().current_version;
+        fetch_latest_offer(
             client,
             &current_version,
             std::env::consts::OS,
             std::env::consts::ARCH,
             IS_FULL_VARIANT,
         )
-        .await;
+        .await
+    }
 
-        let offer = match check_res {
-            Ok(Some(offer)) => offer,
-            Ok(None) => {
-                self.emit_change(&on_change, |s| {
-                    s.status = UpdatePhase::Idle;
-                    s.latest_version = Some(current_version.clone());
-                    s.release_url = None;
-                    s.release_notes = None;
-                    s.asset_name = None;
-                    s.percent = 0;
-                    s.hint = None;
-                    s.error = None;
-                    s.error_context = None;
-                });
-                return self.snapshot();
-            }
-            Err(err) => {
-                self.emit_change(&on_change, |s| {
-                    s.status = UpdatePhase::Error;
-                    s.error = Some(err);
-                    s.error_context = Some(UpdateErrorContext::Check);
-                });
-                return self.snapshot();
-            }
-        };
-
-        let auto_download = self.target.as_deref().is_some_and(|target| {
+    fn can_download_automatically(&self, offer: &UpdateOffer) -> bool {
+        self.target.as_deref().is_some_and(|target| {
             #[cfg(target_os = "macos")]
             {
                 can_replace_mac(target) && offer.asset_url.is_some()
@@ -755,37 +807,31 @@ impl UpdateController {
             }
             #[cfg(not(any(target_os = "macos", target_os = "windows")))]
             {
-                let _ = target;
+                let _ = (target, offer);
                 false
             }
-        });
+        })
+    }
 
-        {
-            let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            guard.offer = Some(offer.clone());
+    /// Stage a newer release while the ready one stays installable. Failures leave it untouched.
+    async fn replace_ready(
+        &self,
+        ready_version: &str,
+        found: Result<Option<UpdateOffer>, String>,
+        on_change: &StateListener,
+    ) {
+        let staged = match found {
+            Ok(Some(offer)) if is_newer_version(ready_version, &offer.version) => self
+                .stage_offer(&offer, |_, _| {})
+                .await
+                .map(|p| (offer, p)),
+            Ok(_) => return,
+            Err(err) => Err((UpdateErrorContext::Check, err)),
+        };
+        match staged {
+            Ok((offer, prepared)) => self.adopt(offer, prepared, on_change),
+            Err(_) => self.check_failed.store(true, Ordering::Release),
         }
-        self.emit_change(&on_change, |s| {
-            s.status = UpdatePhase::Available;
-            s.latest_version = Some(offer.version.clone());
-            s.release_url = Some(offer.release_url.clone());
-            s.release_notes = if offer.release_notes.is_empty() {
-                None
-            } else {
-                Some(offer.release_notes.clone())
-            };
-            s.asset_name = offer.asset_name.clone();
-            s.percent = 0;
-            s.automatic = auto_download;
-            s.hint = None;
-            s.error = None;
-            s.error_context = None;
-        });
-
-        if auto_download {
-            self.download_and_prepare_locked_flight(offer, on_change)
-                .await;
-        }
-        self.snapshot()
     }
 
     /// Manually trigger download & preparation for an already-discovered offer (e.g. non-writable macOS
@@ -808,8 +854,7 @@ impl UpdateController {
         };
         let _flight = InFlightGuard { controller: self };
 
-        self.download_and_prepare_locked_flight(offer, on_change)
-            .await;
+        self.download_offer(offer, &on_change).await;
         self.snapshot()
     }
 
@@ -817,150 +862,89 @@ impl UpdateController {
         let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         guard.in_flight = false;
         if self.stopped.load(Ordering::Acquire) && !guard.installing {
-            Self::discard_work_locked(&mut guard);
+            Self::discard_prepared_locked(&mut guard);
         }
     }
 
-    async fn download_and_prepare_locked_flight(
+    /// Stage `offer` and show every step.
+    async fn download_offer(&self, offer: UpdateOffer, on_change: &StateListener) {
+        let show_step = |phase, percent| {
+            self.emit_change(on_change, |s| {
+                s.status = phase;
+                s.percent = percent;
+                s.error = None;
+                s.error_context = None;
+            });
+        };
+        match self.stage_offer(&offer, show_step).await {
+            Ok(prepared) => self.adopt(offer, prepared, on_change),
+            Err((context, err)) => self.fail(on_change, context, err),
+        }
+    }
+
+    /// Download, verify, and stage `offer` without changing the visible state.
+    async fn stage_offer(
         &self,
-        offer: UpdateOffer,
-        on_change: StateListener,
-    ) {
-        let Some(target) = self.target.clone() else {
-            return;
-        };
-        let Some(asset_name) = offer.asset_name.clone() else {
-            return;
-        };
-
-        let work_dir = match create_unique_dir(&std::env::temp_dir(), "pulsescribe-update-") {
-            Ok(dir) => dir,
-            Err(err) => {
-                self.emit_change(&on_change, |s| {
-                    s.status = UpdatePhase::Error;
-                    s.error = Some(err);
-                    s.error_context = Some(UpdateErrorContext::Download);
-                });
-                return;
-            }
+        offer: &UpdateOffer,
+        on_step: impl Fn(UpdatePhase, u8) + Send + Sync,
+    ) -> Result<PreparedUpdate, (UpdateErrorContext, String)> {
+        let download_error = |err: String| (UpdateErrorContext::Download, err);
+        let client = self
+            .client
+            .as_ref()
+            .map_err(|e| download_error(e.clone()))?;
+        let (Some(target), Some(asset_name)) = (self.target.clone(), &offer.asset_name) else {
+            return Err(download_error(
+                "This update cannot be installed in the app.".to_owned(),
+            ));
         };
 
-        {
-            let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            Self::discard_work_locked(&mut guard);
-            guard.work_dir = Some(work_dir.clone());
-        }
+        let mut dir = DownloadDir::create().map_err(download_error)?;
+        let package = dir.path.join(asset_name);
+        on_step(UpdatePhase::Downloading, 0);
+        download_verified_asset(client, offer, &package, &self.stopped, |percent| {
+            on_step(UpdatePhase::Downloading, percent);
+        })
+        .await
+        .map_err(download_error)?;
 
-        self.emit_change(&on_change, |s| {
-            s.status = UpdatePhase::Downloading;
-            s.percent = 0;
-            s.error = None;
-            s.error_context = None;
-        });
-
-        let package_path = work_dir.join(&asset_name);
-        let progress_cb = |pct: u8| {
-            self.emit_change(&on_change, |s| {
-                s.percent = pct;
-            });
-        };
-
-        let client = match self.client.as_ref() {
-            Ok(c) => c,
-            Err(err) => {
-                let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-                Self::discard_work_locked(&mut guard);
-                drop(guard);
-                self.emit_change(&on_change, |s| {
-                    s.status = UpdatePhase::Error;
-                    s.percent = 0;
-                    s.error = Some(err.clone());
-                    s.error_context = Some(UpdateErrorContext::Download);
-                });
-                return;
-            }
-        };
-
-        if let Err(err) =
-            download_verified_asset(client, &offer, &package_path, &self.stopped, progress_cb).await
-        {
-            let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            Self::discard_work_locked(&mut guard);
-            drop(guard);
-            self.emit_change(&on_change, |s| {
-                s.status = UpdatePhase::Error;
-                s.percent = 0;
-                s.error = Some(err);
-                s.error_context = Some(UpdateErrorContext::Download);
-            });
-            return;
-        }
-
-        if self.stopped.load(Ordering::Acquire) {
-            let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            Self::discard_work_locked(&mut guard);
-            return;
-        }
-
-        self.emit_change(&on_change, |s| {
-            s.status = UpdatePhase::Preparing;
-            s.percent = 99;
-        });
-
-        let offer_clone = offer.clone();
-        let pkg_clone = package_path.clone();
-        let target_clone = target.clone();
-        let stopped_clone = Arc::clone(&self.stopped);
-        let prep_result = tokio::task::spawn_blocking(move || {
-            prepare_update(&offer_clone, &pkg_clone, &target_clone, &stopped_clone)
+        on_step(UpdatePhase::Preparing, 99);
+        let offer = offer.clone();
+        let stopped = Arc::clone(&self.stopped);
+        let prepared = tokio::task::spawn_blocking(move || {
+            prepare_update(&offer, &package, &target, &stopped)
         })
         .await
         .map_err(|err| format!("Update preparation task failed: {err}"))
-        .and_then(|res| res);
+        .and_then(|res| res)
+        .map_err(|err| (UpdateErrorContext::Install, err))?;
+        // Automatic macOS updates are staged next to the installed app. Others stay in the download.
+        dir.keep = prepared.work == dir.path;
+        Ok(prepared)
+    }
 
-        match prep_result {
-            Ok(prepared) => {
-                // On automatic macOS preparation, the DMG download dir is no longer needed;
-                // only the sibling staged `.PulseScribe-update-*` directory next to target stays.
-                let new_work = prepared.work.clone();
-                if new_work != work_dir {
-                    let _ = fs::remove_dir_all(&work_dir);
-                }
-                if self.stopped.load(Ordering::Acquire) {
-                    let _ = fs::remove_dir_all(&new_work);
-                    let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-                    guard.work_dir = None;
-                    guard.prepared = None;
-                    return;
-                }
-                let automatic = prepared.automatic;
-                let hint = prepared.hint_key().to_owned();
-                {
-                    let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-                    guard.work_dir = Some(new_work);
-                    guard.prepared = Some(prepared);
-                }
-                self.emit_change(&on_change, |s| {
-                    s.status = UpdatePhase::Ready;
-                    s.percent = 100;
-                    s.automatic = automatic;
-                    s.hint = Some(hint);
-                    s.error = None;
-                    s.error_context = None;
-                });
+    /// Make a staged update the one to install, in place of an older one.
+    fn adopt(&self, offer: UpdateOffer, prepared: PreparedUpdate, on_change: &StateListener) {
+        let automatic = prepared.automatic;
+        let hint = prepared.hint_key().to_owned();
+        {
+            let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            // While the helper installs the older one, it still needs its files.
+            if guard.installing || self.stopped.load(Ordering::Acquire) {
+                let _ = fs::remove_dir_all(prepared.work);
+                return;
             }
-            Err(err) => {
-                let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-                Self::discard_work_locked(&mut guard);
-                drop(guard);
-                self.emit_change(&on_change, |s| {
-                    s.status = UpdatePhase::Error;
-                    s.percent = 0;
-                    s.error = Some(err);
-                    s.error_context = Some(UpdateErrorContext::Install);
-                });
-            }
+            Self::discard_prepared_locked(&mut guard);
+            guard.prepared = Some(prepared);
+            guard.offer = Some(offer.clone());
         }
+        self.emit_change(on_change, |s| {
+            s.status = UpdatePhase::Ready;
+            show_offer(s, &offer);
+            s.percent = 100;
+            s.automatic = automatic;
+            s.hint = Some(hint);
+        });
     }
 
     /// Launch the verified prepared update helper, returning `Ok(true)` if the caller should now
@@ -1001,7 +985,7 @@ impl UpdateController {
             // and reset state back to Available so UI/tray do not stay stuck in Ready.
             let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             guard.installing = false;
-            Self::discard_work_locked(&mut guard);
+            Self::discard_prepared_locked(&mut guard);
             guard.snapshot.status = UpdatePhase::Available;
             guard.snapshot.percent = 0;
             guard.snapshot.hint = None;
@@ -1016,9 +1000,18 @@ impl UpdateController {
         self.stopped.store(true, Ordering::Release);
         let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         if !guard.installing && !guard.in_flight {
-            Self::discard_work_locked(&mut guard);
+            Self::discard_prepared_locked(&mut guard);
         }
     }
+}
+
+fn show_offer(snapshot: &mut UpdateStateSnapshot, offer: &UpdateOffer) {
+    snapshot.latest_version = Some(offer.version.clone());
+    snapshot.release_url = Some(offer.release_url.clone());
+    snapshot.release_notes = Some(offer.release_notes.clone()).filter(|notes| !notes.is_empty());
+    snapshot.asset_name = offer.asset_name.clone();
+    snapshot.error = None;
+    snapshot.error_context = None;
 }
 
 struct InFlightGuard<'a> {
@@ -1101,6 +1094,68 @@ mod tests {
         let ctrl = UpdateController::with_target("2.1.0", None);
         assert!(ctrl.begin_install(true).is_err());
         assert!(ctrl.begin_install(false).is_err());
+    }
+
+    fn offer(version: &str) -> UpdateOffer {
+        UpdateOffer {
+            version: version.to_owned(),
+            tag_name: format!("v{version}"),
+            release_url: String::new(),
+            release_notes: String::new(),
+            asset_name: None,
+            asset_url: None,
+            size: None,
+            sha256: None,
+        }
+    }
+
+    fn staged(root: &Path, version: &str) -> PreparedUpdate {
+        let work = root.join(version);
+        fs::create_dir_all(&work).unwrap();
+        PreparedUpdate {
+            package: work.join("PulseScribe.app"),
+            target: root.join("PulseScribe.app"),
+            work,
+            automatic: true,
+        }
+    }
+
+    #[tokio::test]
+    async fn a_ready_update_stays_until_a_newer_one_is_staged() {
+        let root = temp_dir("replace-ready");
+        let listener: StateListener = Arc::new(|_| {});
+        let ctrl = UpdateController::with_target("2.15.0", None);
+        ctrl.adopt(offer("2.16.0"), staged(&root, "2.16.0"), &listener);
+
+        let is_ready = |version: &str| {
+            let snapshot = ctrl.snapshot();
+            snapshot.status == UpdatePhase::Ready
+                && snapshot.latest_version.as_deref() == Some(version)
+                && root.join(version).is_dir()
+        };
+
+        ctrl.replace_ready("2.16.0", Ok(Some(offer("2.16.0"))), &listener)
+            .await;
+        assert!(is_ready("2.16.0") && !ctrl.last_check_failed());
+
+        // Nothing to download for this offer, so staging it fails.
+        ctrl.replace_ready("2.16.0", Ok(Some(offer("2.17.0"))), &listener)
+            .await;
+        assert!(is_ready("2.16.0") && ctrl.last_check_failed());
+
+        ctrl.check_failed.store(false, Ordering::Release);
+        ctrl.replace_ready("2.16.0", Err("offline".to_owned()), &listener)
+            .await;
+        assert!(is_ready("2.16.0") && ctrl.last_check_failed());
+
+        ctrl.adopt(offer("2.17.0"), staged(&root, "2.17.0"), &listener);
+        assert!(is_ready("2.17.0") && !root.join("2.16.0").exists());
+
+        // The install helper is using the files of 2.17.0.
+        ctrl.inner.lock().unwrap().installing = true;
+        ctrl.adopt(offer("2.18.0"), staged(&root, "2.18.0"), &listener);
+        assert!(is_ready("2.17.0") && !root.join("2.18.0").exists());
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[cfg(target_os = "macos")]

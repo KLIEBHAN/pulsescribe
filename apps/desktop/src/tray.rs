@@ -553,7 +553,7 @@ fn handle_tray_menu_event(app: &AppHandle, id: &str) {
             let _ = open_or_focus_window(app, "onboarding");
         }
         MENU_UPDATES_ID => {
-            let _ = open_or_focus_window(app, "diagnostics");
+            let _ = open_or_focus_window(app, "updates");
             let current = state.updater.snapshot().status;
             if matches!(current, UpdatePhase::Idle | UpdatePhase::Error) {
                 spawn_update_check(app.clone(), true);

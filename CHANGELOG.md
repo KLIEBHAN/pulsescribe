@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Update button in the sidebar** – A button at the bottom of the settings window searches for updates, shows
+  the download progress, and installs a ready update. The details are now under General → App instead of
+  Diagnostics, with the time of the last check (#322).
+
+### Changed
+
+- **More reliable update checks** – PulseScribe also checks after the computer wakes up and repeats a failed
+  check once. If a newer version appears while an update is waiting for the restart, it is loaded instead (#322).
+
+### Fixed
+
+- **Own servers that load a model first** – If an OpenAI-compatible server answers that it is busy (HTTP 503),
+  PulseScribe now retries for almost 10 seconds instead of 4. That is enough for most models that have to be
+  loaded first (#318).
+
 ## [2.16.0] - 2026-12-23
 
 ### Changed
