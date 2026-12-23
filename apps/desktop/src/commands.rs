@@ -31,7 +31,7 @@ use pulsescribe_core::{
 };
 use pulsescribe_daemon::{
     effective_model_name, DaemonConfig, FileTranscriptionError, FileTranscriptionProgress,
-    LocalPreviewMode, RecordingMode,
+    HotkeyCaptureStart, LocalPreviewMode, RecordingMode,
 };
 use pulsescribe_local_asr::{
     resolve_model_spec, LocalRuntimeCapabilities, ModelSpec, ModelStatus, DEFAULT_LOCAL_MODEL_ID,
@@ -1256,18 +1256,18 @@ pub fn set_test_hotkey_mode(state: State<'_, DesktopState>, enabled: bool) {
     state.daemon.set_test_hotkey_mode(enabled);
 }
 
-/// Turns the global hotkeys off while the settings record keys. Returns `false` during a dictation.
+/// Turns the global hotkeys off while the settings record keys.
 #[tauri::command]
 pub async fn start_hotkey_capture(
     app: AppHandle,
     state: State<'_, DesktopState>,
-) -> Result<bool, String> {
-    let started = state.daemon.start_hotkey_capture().await;
+) -> Result<HotkeyCaptureStart, String> {
+    let start = state.daemon.start_hotkey_capture().await;
     // A window closed in the meantime has already sent its stop, possibly before this start.
     if app.get_webview_window(MAIN_WINDOW_LABEL).is_none() {
         state.daemon.stop_hotkey_capture();
     }
-    Ok(started)
+    Ok(start)
 }
 
 #[tauri::command]

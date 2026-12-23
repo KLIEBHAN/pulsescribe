@@ -17,6 +17,7 @@ use pulsescribe_core::{
 use pulsescribe_platform::{
     AppDetector, HotkeyBinding, HotkeyCallback, HotkeyEvent, HotkeyRegistration, SoundName,
 };
+use serde::Serialize;
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 
@@ -207,7 +208,7 @@ enum RuntimeCommand {
     StartTest,
     Cancel,
     SetTestHotkeyMode(bool),
-    StartHotkeyCapture(oneshot::Sender<bool>),
+    StartHotkeyCapture(oneshot::Sender<HotkeyCaptureStart>),
     StopHotkeyCapture,
     SetLoading(Option<String>),
     FinishLoading,
@@ -248,6 +249,18 @@ enum RuntimeCommand {
     },
     IdleReset(u64),
     Shutdown(Option<oneshot::Sender<()>>),
+}
+
+/// Answer to [`DaemonHandle::start_hotkey_capture`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HotkeyCaptureStart {
+    /// The global hotkeys are released and every key can be recorded.
+    Ready,
+    /// Like [`Self::Ready`], but macOS does not let PulseScribe listen for Fn.
+    ReadyWithoutFn,
+    /// Nothing changed: a dictation is running, and its hotkey must stay able to stop it.
+    Busy,
 }
 
 /// Thread-safe, cheap-to-clone handle used by Tray, Native Overlay, Tauri WebView, and CLI to
@@ -307,12 +320,10 @@ impl DaemonHandle {
     /// Release the global hotkeys so the settings window can record keys without triggering them.
     /// On macOS, Fn is reported as [`DaemonEvent::CapturedFnKey`] until
     /// [`Self::stop_hotkey_capture`].
-    ///
-    /// Returns `false` during a dictation, whose hotkey must stay able to stop it.
-    pub async fn start_hotkey_capture(&self) -> bool {
+    pub async fn start_hotkey_capture(&self) -> HotkeyCaptureStart {
         let (tx, rx) = oneshot::channel();
         let _ = self.cmd_tx.send(RuntimeCommand::StartHotkeyCapture(tx));
-        rx.await.unwrap_or(false)
+        rx.await.unwrap_or(HotkeyCaptureStart::Busy)
     }
 
     /// Register the configured hotkeys again after [`Self::start_hotkey_capture`].
@@ -687,12 +698,20 @@ impl DaemonActor {
                 Vec::new()
             }
             RuntimeCommand::StartHotkeyCapture(reply_tx) => {
-                let idle = self.state_machine.active_run().is_none();
-                if idle {
+                let start = if self.state_machine.active_run().is_some() {
+                    HotkeyCaptureStart::Busy
+                } else {
                     self.capturing_hotkey = true;
                     self.register_hotkeys().await;
-                }
-                let _ = reply_tx.send(idle);
+                    // Only macOS needs a listener here, see `fn_key_capture`.
+                    if self.platform.platform_kind.is_macos() && self.hotkey_registration.is_none()
+                    {
+                        HotkeyCaptureStart::ReadyWithoutFn
+                    } else {
+                        HotkeyCaptureStart::Ready
+                    }
+                };
+                let _ = reply_tx.send(start);
                 Vec::new()
             }
             RuntimeCommand::StopHotkeyCapture => {

@@ -14,13 +14,13 @@ use pulsescribe_core::{
 };
 use pulsescribe_daemon::{
     ActiveSession, DaemonConfig, DaemonEvent, DaemonPlatform, DaemonRuntime, DaemonRuntimeOptions,
-    DaemonTimings, DictationBackend, IpcClient, IpcCommandKind, IpcPaths, IpcStatus, PipelineEvent,
-    RELOAD_SIGNAL_FILENAME,
+    DaemonTimings, DictationBackend, HotkeyCaptureStart, IpcClient, IpcCommandKind, IpcPaths,
+    IpcStatus, PipelineEvent, RELOAD_SIGNAL_FILENAME,
 };
 use pulsescribe_platform::{
     AppDetector, DefaultPermissionsChecker, HotkeyBackend, HotkeyBinding, HotkeyCallback,
-    HotkeyEvent, HotkeyRegistration, HotkeySource, PlatformError, PlatformKind, SoundName,
-    SoundPlayer,
+    HotkeyEvent, HotkeyRegistration, HotkeySource, PermissionKind, PlatformError, PlatformKind,
+    SoundName, SoundPlayer,
 };
 use tokio::sync::{mpsc, oneshot};
 
@@ -109,6 +109,7 @@ impl SoundPlayer for StubSoundPlayer {
 struct StubHotkeyBackend {
     bindings: Mutex<Vec<HotkeyBinding>>,
     callback: Mutex<Option<HotkeyCallback>>,
+    denied: AtomicBool,
 }
 
 impl StubHotkeyBackend {
@@ -137,6 +138,11 @@ impl HotkeyBackend for StubHotkeyBackend {
         binding: &HotkeyBinding,
         on_event: HotkeyCallback,
     ) -> Result<Box<dyn HotkeyRegistration>, PlatformError> {
+        if self.denied.load(Ordering::Acquire) {
+            return Err(PlatformError::PermissionDenied(
+                PermissionKind::InputMonitoring,
+            ));
+        }
         self.bindings.lock().unwrap().push(binding.clone());
         *self.callback.lock().unwrap() = Some(on_event);
         Ok(Box::new(StubRegistration))
@@ -387,7 +393,10 @@ async fn hotkey_capture_releases_hotkeys_reports_fn_and_restores_them() {
     let handle = runtime.handle();
     let mut events = handle.subscribe();
 
-    assert!(handle.start_hotkey_capture().await);
+    assert_eq!(
+        handle.start_hotkey_capture().await,
+        HotkeyCaptureStart::Ready
+    );
     let fn_only = HotkeyBinding::new(None, Some("fn".into()));
     assert_eq!(
         hotkeys.registered_bindings(),
@@ -405,11 +414,22 @@ async fn hotkey_capture_releases_hotkeys_reports_fn_and_restores_them() {
         assert_eq!(event.unwrap(), DaemonEvent::CapturedFnKey { pressed });
     }
 
+    // Without Input Monitoring the settings learn that Fn cannot be recorded.
+    hotkeys.denied.store(true, Ordering::Release);
+    assert_eq!(
+        handle.start_hotkey_capture().await,
+        HotkeyCaptureStart::ReadyWithoutFn
+    );
+    hotkeys.denied.store(false, Ordering::Release);
+
     // Stopping twice registers the configured hotkeys once; a dictation blocks a new capture.
     handle.stop_hotkey_capture();
     handle.stop_hotkey_capture();
     handle.start_recording();
-    assert!(!handle.start_hotkey_capture().await);
+    assert_eq!(
+        handle.start_hotkey_capture().await,
+        HotkeyCaptureStart::Busy
+    );
     assert_eq!(
         hotkeys.registered_bindings(),
         [configured.clone(), fn_only, configured]

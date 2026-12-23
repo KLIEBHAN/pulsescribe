@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **Recording Fn without Input Monitoring** – On macOS, pressing Fn did nothing if Input Monitoring was
+  not allowed. The settings and the setup wizard now say so next to the field while you record.
+
 ## [2.14.0] - 2026-12-23
 
 ### Changed

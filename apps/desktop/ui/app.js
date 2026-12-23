@@ -971,7 +971,7 @@ function callHotkeyCapture(cmd) {
   return call;
 }
 
-async function startHotkeyCapture(slot, input, button, onChange) {
+async function startHotkeyCapture({ slot, input, button, noteId, onChange }) {
   clearError();
   endHotkeyCapture();
   const capture = {
@@ -986,11 +986,16 @@ async function startHotkeyCapture(slot, input, button, onChange) {
   button.textContent = t("common.cancel");
   input.focus();
   try {
-    if (!(await callHotkeyCapture("start_hotkey_capture"))) throw new Error(t("general.hotkeyRecordBusy"));
+    const start = await callHotkeyCapture("start_hotkey_capture");
+    if (start === "busy") throw new Error(t("general.hotkeyRecordBusy"));
     if (hotkeyCapture !== capture) return;
     // Earlier keys could still trigger the global hotkeys.
     capture.ready = true;
     input.placeholder = t("general.hotkeyRecordPrompt");
+    if (start === "ready_without_fn") {
+      capture.hint = el("span", { className: "badge badge-warning", text: t("general.hotkeyRecordFnBlocked") });
+      document.getElementById(noteId)?.append(capture.hint);
+    }
   } catch (err) {
     if (hotkeyCapture === capture) endHotkeyCapture();
     showError(err);
@@ -1009,6 +1014,7 @@ function endHotkeyCapture({ save = false } = {}) {
   input.readOnly = false;
   input.placeholder = capture.placeholder;
   button.textContent = t("general.hotkeyRecord");
+  capture.hint?.remove();
   // A key that is still held must not type into the field. Blur also validates the value.
   input.blur();
 }
@@ -1061,8 +1067,9 @@ function setHotkeyDraft(slot, value) {
   if (slot.startsWith("secondary_")) syncRecordingModeVisibility();
 }
 
-// Field for a hotkey and the button that records the pressed keys into it. `attrs` go to the field.
-function hotkeyControls(slot, { labelId, onChange, onBlur, ...attrs }) {
+// Field for a hotkey and the button that records the pressed keys into it. `attrs` go to the field,
+// hints about the recording to the element `noteId`.
+function hotkeyControls(slot, { labelId, noteId, onChange, onBlur, ...attrs }) {
   const input = el("input", {
     type: "text",
     ...attrs,
@@ -1083,7 +1090,7 @@ function hotkeyControls(slot, { labelId, onChange, onBlur, ...attrs }) {
     onMousedown: (e) => e.preventDefault(),
     onClick: () => {
       if (hotkeyCapture?.input === input) endHotkeyCapture();
-      else startHotkeyCapture(slot, input, button, onChange);
+      else startHotkeyCapture({ slot, input, button, noteId, onChange });
     },
   });
   return [input, button];
@@ -2092,6 +2099,7 @@ function renderGeneralView() {
       id: `input-${slot.replace("_", "-")}-hotkey`,
       "aria-label": title,
       labelId: `hotkey-title-${slot}`,
+      noteId: `hotkey-note-${slot}`,
       value: d[`${slot}_hotkey`] || "",
       placeholder,
       onChange: (value) => setHotkeyDraft(slot, value),
@@ -3085,6 +3093,7 @@ function renderOnboardingView() {
         className: "input mono",
         id: `wiz-${slot}`,
         labelId: `wiz-label-${slot}`,
+        noteId: `wiz-hotkey-note-${slot}`,
         value: state.onboardingHotkeys[slot],
         onChange: (value) => {
           state.onboardingHotkeys[slot] = value;
@@ -3092,7 +3101,7 @@ function renderOnboardingView() {
           document.getElementById(`wiz-hotkey-note-${slot}`)?.replaceChildren();
         },
       })),
-      el("div", { id: `wiz-hotkey-note-${slot}` }, [wizBadge(state.onboardingHotkeyValidation[slot])]),
+      el("div", { className: "row-note", id: `wiz-hotkey-note-${slot}` }, [wizBadge(state.onboardingHotkeyValidation[slot])]),
     ]);
     panel.append(
       el("div", { className: "panel-row stack" }, [
