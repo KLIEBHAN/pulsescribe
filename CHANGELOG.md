@@ -7,13 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.16.0] - 2026-12-23
+
 ### Changed
 
 - **Clearer overlay** – The overlay has one width, and its status line stays in the same place in every
   state: an icon and the status on the left, level and time on the right. Live text appears above it, larger
-  and with three lines instead of two. Words that may still change are gray.
+  and with three lines instead of two. Words that may still change are gray (#319).
 - **Errors say what to do** – Errors in the overlay show the cause and the next step, with a button for the
-  settings where it helps.
+  settings where it helps (#319).
 
 ## [2.15.0] - 2026-12-23
 

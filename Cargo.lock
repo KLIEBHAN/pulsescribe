@@ -3196,7 +3196,7 @@ dependencies = [
 
 [[package]]
 name = "pulsescribe-audio"
-version = "2.15.0"
+version = "2.16.0"
 dependencies = [
  "cpal",
  "hound",
@@ -3211,7 +3211,7 @@ dependencies = [
 
 [[package]]
 name = "pulsescribe-cli"
-version = "2.15.0"
+version = "2.16.0"
 dependencies = [
  "arboard",
  "clap",
@@ -3227,7 +3227,7 @@ dependencies = [
 
 [[package]]
 name = "pulsescribe-core"
-version = "2.15.0"
+version = "2.16.0"
 dependencies = [
  "chrono",
  "serde",
@@ -3238,7 +3238,7 @@ dependencies = [
 
 [[package]]
 name = "pulsescribe-daemon"
-version = "2.15.0"
+version = "2.16.0"
 dependencies = [
  "bytes",
  "chrono",
@@ -3261,7 +3261,7 @@ dependencies = [
 
 [[package]]
 name = "pulsescribe-desktop"
-version = "2.15.0"
+version = "2.16.0"
 dependencies = [
  "chrono",
  "objc2-foundation",
@@ -3286,7 +3286,7 @@ dependencies = [
 
 [[package]]
 name = "pulsescribe-local-asr"
-version = "2.15.0"
+version = "2.16.0"
 dependencies = [
  "futures-util",
  "libloading 0.9.1",
@@ -3302,7 +3302,7 @@ dependencies = [
 
 [[package]]
 name = "pulsescribe-overlay"
-version = "2.15.0"
+version = "2.16.0"
 dependencies = [
  "objc2",
  "objc2-app-kit",
@@ -3317,7 +3317,7 @@ dependencies = [
 
 [[package]]
 name = "pulsescribe-platform"
-version = "2.15.0"
+version = "2.16.0"
 dependencies = [
  "arboard",
  "objc2",
@@ -3336,7 +3336,7 @@ dependencies = [
 
 [[package]]
 name = "pulsescribe-providers"
-version = "2.15.0"
+version = "2.16.0"
 dependencies = [
  "bytes",
  "futures-util",
