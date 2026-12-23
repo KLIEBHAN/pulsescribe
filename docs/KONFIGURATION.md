@@ -200,6 +200,7 @@ Wird nur ausgewertet, wenn weder `PULSESCRIBE_TOGGLE_HOTKEY` noch `PULSESCRIBE_H
 - **Defaults** (wenn kein Hotkey gesetzt ist):
   - **macOS:** Toggle: *(keiner)* · Hold: `fn` (Globe-Taste)
   - **Windows / Linux:** Toggle: `ctrl+alt+r` · Hold: `ctrl+win`
+- **Einzeltasten (Windows):** Ein Kürzel aus nur einer Taste wie `²`, `f5` oder `capslock` steuert nur PulseScribe, solange es läuft. Die Taste tippt nichts mehr und erreicht keine anderen Programme, die Feststelltaste schaltet nicht um. Kombinationen und Zusatztasten kommen weiterhin in anderen Programmen an.
 - **Tasten-Programme (Windows):** Tasten, die andere Programme wie AutoHotkey oder Stream Deck simulieren, lösen Hotkeys wie echte Tasten aus.
 
 ---
