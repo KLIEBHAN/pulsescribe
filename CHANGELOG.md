@@ -7,11 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.14.0] - 2026-12-23
+
 ### Changed
 
 - **Single-key hotkeys no longer type on Windows** – If a hotkey is just one key, such as `²` or `f5`, the
   key only controls PulseScribe. Holding it no longer fills the active window with characters.
-  Combinations still reach other programs (#303).
+  Combinations still reach other programs (#303, #311).
 
 ## [2.13.0] - 2026-12-23
 
