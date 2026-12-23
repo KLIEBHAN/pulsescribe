@@ -36,6 +36,8 @@ cargo build --release -p pulsescribe-desktop -p pulsescribe-cli
 - **`master` cache warmups:** runs the Full release build with `--no-bundle` to warm Cargo/SwiftPM caches without packaging or verifying a DMG.
 - **`v*` release tags (and manual dispatches with `variant=all`):** builds, packages, and verifies both `PulseScribe-<version>-macOS-arm64-Slim.dmg` and `PulseScribe-<version>-macOS-arm64-Full.dmg` with per-asset `.sha256` files. Publishing runs (`v*` tags or `upload_to_release=true`) sign the releases with the pinned certificate and generate the aggregate `SHA256SUMS.txt`.
 
+GitHub often has no free macOS runner and cancels the job after 15 minutes. [`.github/workflows/rerun-unacquired.yml`](../.github/workflows/rerun-unacquired.yml) then starts it again, up to 20 attempts. Runs with a real failure, outdated runs, and runs of closed pull requests are not repeated.
+
 To rebuild an existing release manually:
 
 ```bash
