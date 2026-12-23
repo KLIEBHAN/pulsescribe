@@ -73,7 +73,7 @@ Bei `PULSESCRIBE_LANGUAGE=auto` oder ungesetzter Sprache aktivieren Deepgram-RES
 | `OPENAI_COMPATIBLE_MODEL`    | `large-v3-turbo`          | Optional. Modellname, den der Server erwartet (Standard ohne Angabe: `whisper-1`)                                                               |
 
 - Unter **Einstellungen → Allgemein** listet **Server-Modell** alle von `GET /models` gemeldeten Modelle (geladen beim Öffnen, nach URL-Änderung oder per **Aktualisieren**); ein eigener Name lässt sich jederzeit eintippen. In der CLI überschreibt `--model` die Variable `OPENAI_COMPATIBLE_MODEL`.
-- Fordert `response_format=json` an, sendet Vokabular als OpenAI-`prompt` (kommagetrennt, bis zu 50 Begriffe / 2.000 Zeichen), wiederholt vorübergehende HTTP-503-Antworten mit begrenztem Backoff (`250 / 500 / 1000 / 2000 ms`) und liest nur `text` (kein SRT/VTT).
+- Fordert `response_format=json` an, sendet Vokabular als OpenAI-`prompt` (kommagetrennt, bis zu 50 Begriffe / 2.000 Zeichen), wiederholt vorübergehende HTTP-503-Antworten mit begrenztem Backoff (`250 / 500 / 1000 / 2000 ms`, gedeckelt bei `2000 ms` über 7 Retries / `9,75 s` gesamt) und liest nur `text` (kein SRT/VTT).
 
 ---
 

@@ -73,7 +73,7 @@ With `PULSESCRIBE_LANGUAGE=auto` or unset, Deepgram REST requests enable [langua
 | `OPENAI_COMPATIBLE_MODEL`    | `large-v3-turbo`          | Optional. Model name expected by your server (defaults to `whisper-1` if unset)                                                        |
 
 - In **Settings → General**, **Server Model** lists models discovered from `GET /models` (loaded on open, URL edit, or **Refresh**), or accepts any custom model name. In the CLI, `--model` overrides `OPENAI_COMPATIBLE_MODEL`.
-- Requests `response_format=json`, passes custom vocabulary as OpenAI `prompt` (comma-separated, up to 50 terms / 2,000 characters), retries transient HTTP 503 busy responses with bounded backoff (`250 / 500 / 1000 / 2000 ms`), and reads only `text` (no SRT/VTT).
+- Requests `response_format=json`, passes custom vocabulary as OpenAI `prompt` (comma-separated, up to 50 terms / 2,000 characters), retries transient HTTP 503 busy responses with bounded backoff (`250 / 500 / 1000 / 2000 ms`, capped at `2000 ms` across 7 retries / `9.75 s` total), and reads only `text` (no SRT/VTT).
 
 ---
 
