@@ -362,10 +362,25 @@ impl WindowsHotkeyMatcher {
         self.has_active_hold() || !self.swallowed_vks.is_empty()
     }
 
-    /// Whether a key pressed by the user must not reach other programs. Ask after `on_key_down` and
-    /// before `on_key_up`, which forgets the key.
-    fn is_swallowed(&self, vk: u16) -> bool {
-        self.swallowed_vks.contains(&vk)
+    /// Handles a keyboard hook message. Returns the hotkey events and whether to withhold the message
+    /// from other programs, or `None` for messages that are not about a key press or release.
+    fn on_key_message<F: FnMut(u16) -> Option<bool>>(
+        &mut self,
+        msg: u32,
+        vk: u16,
+        query_state: F,
+    ) -> Option<(Vec<HotkeyEvent>, bool)> {
+        match msg {
+            WM_KEYDOWN | WM_SYSKEYDOWN => {
+                let events = self.on_key_down(vk, query_state);
+                Some((events, self.swallowed_vks.contains(&vk)))
+            }
+            WM_KEYUP | WM_SYSKEYUP => {
+                let swallow = self.swallowed_vks.contains(&vk);
+                Some((self.on_key_up(vk), swallow))
+            }
+            _ => None,
+        }
     }
 
     /// A key that is a hotkey on its own would otherwise type its character or act in the focused
@@ -561,19 +576,11 @@ unsafe extern "system" fn low_level_keyboard_proc(
                     let Some(state) = slot.as_mut() else {
                         return false;
                     };
-                    let (events, swallow) = match msg {
-                        WM_KEYDOWN | WM_SYSKEYDOWN => {
-                            let mut desktop_accessible = None;
-                            let events = state.matcher.on_key_down(vk, |other| {
-                                query_vk_state_with_desktop_check(&mut desktop_accessible, other)
-                            });
-                            (events, state.matcher.is_swallowed(vk))
-                        }
-                        WM_KEYUP | WM_SYSKEYUP => {
-                            let swallow = state.matcher.is_swallowed(vk);
-                            (state.matcher.on_key_up(vk), swallow)
-                        }
-                        _ => return false,
+                    let mut desktop_accessible = None;
+                    let Some((events, swallow)) = state.matcher.on_key_message(msg, vk, |other| {
+                        query_vk_state_with_desktop_check(&mut desktop_accessible, other)
+                    }) else {
+                        return false;
                     };
                     for event in events {
                         let _ = state.event_tx.send(event);
@@ -925,6 +932,12 @@ mod tests {
     #[test]
     fn matcher_swallows_only_keys_that_are_a_hotkey_on_their_own() {
         let f19 = 0x82;
+        let source = HotkeySource::WindowsHook;
+        let down = vec![HotkeyEvent::HoldDown { source }];
+        let up = vec![HotkeyEvent::HoldUp { source }];
+        // Windows reports a swallowed key as up while it is held.
+        let reported_up = |_| Some(false);
+
         let binding = HotkeyBinding::with_secondary(
             Some("ctrl+alt+r".into()),
             Some("f19".into()),
@@ -933,35 +946,34 @@ mod tests {
         );
         let mut matcher = WindowsHotkeyMatcher::from_binding(&binding).unwrap();
         for vk in [VK_LCONTROL.0, VK_LMENU.0, b'R' as u16, VK_LWIN.0] {
-            matcher.on_key_down(vk, |_| Some(false));
-            assert!(!matcher.is_swallowed(vk));
-            matcher.on_key_up(vk);
+            for msg in [WM_KEYDOWN, WM_KEYUP] {
+                let (_, swallow) = matcher.on_key_message(msg, vk, reported_up).unwrap();
+                assert!(!swallow, "{vk:#x} must reach other programs");
+            }
         }
 
-        let source = HotkeySource::WindowsHook;
-        let down = vec![HotkeyEvent::HoldDown { source }];
-        let up = vec![HotkeyEvent::HoldUp { source }];
-        assert_eq!(matcher.on_key_down(f19, |_| Some(false)), down);
-        assert!(matcher.is_swallowed(f19));
-        // Windows reports the swallowed key as up while it is held, also when another key is pressed.
-        assert!(matcher.reconcile_on_timer(|_| Some(false)).is_empty());
-        assert!(matcher.on_key_down(b'A' as u16, |_| Some(false)).is_empty());
-        assert!(matcher.on_key_down(f19, |_| Some(false)).is_empty());
-        assert!(matcher.is_swallowed(f19));
-        assert_eq!(matcher.on_key_up(f19), up);
-        assert!(!matcher.is_swallowed(f19));
+        // Press, state check, another key, repeat, and release.
+        let mut send = |msg, vk| matcher.on_key_message(msg, vk, reported_up).unwrap();
+        assert_eq!(send(WM_KEYDOWN, f19), (down.clone(), true));
+        assert_eq!(send(WM_KEYDOWN, b'A' as u16), (vec![], false));
+        assert_eq!(send(WM_KEYDOWN, f19), (vec![], true));
+        assert!(matcher.reconcile_on_timer(reported_up).is_empty());
+        assert_eq!(
+            matcher.on_key_message(WM_KEYUP, f19, reported_up),
+            Some((up.clone(), true))
+        );
 
         // The hook misses the release on the secure desktop, so the hold ends there.
-        assert_eq!(matcher.on_key_down(f19, |_| Some(false)), down);
+        assert_eq!(matcher.on_key_down(f19, reported_up), down);
         assert_eq!(matcher.reconcile_on_timer(|_| None), up);
-        assert!(!matcher.is_swallowed(f19));
+        assert!(!matcher.needs_reconcile_timer());
 
         // The same goes for a toggle key. Its next press must trigger again.
         let toggle = HotkeyBinding::new(Some("f19".into()), None);
         let mut toggle_matcher = WindowsHotkeyMatcher::from_binding(&toggle).unwrap();
         for _ in 0..2 {
             assert_eq!(
-                toggle_matcher.on_key_down(f19, |_| Some(false)),
+                toggle_matcher.on_key_down(f19, reported_up),
                 vec![HotkeyEvent::Toggle]
             );
             assert!(toggle_matcher.needs_reconcile_timer());
@@ -970,8 +982,13 @@ mod tests {
         }
 
         // Other programs saw the press of a key held since before the hook, so they get its release.
-        assert_eq!(matcher.on_key_down(f19, |_| Some(true)), down);
-        assert!(!matcher.is_swallowed(f19));
+        let already_down = |_| Some(true);
+        for (msg, events) in [(WM_KEYDOWN, down), (WM_KEYUP, up)] {
+            assert_eq!(
+                matcher.on_key_message(msg, f19, already_down),
+                Some((events, false))
+            );
+        }
     }
 
     #[test]
