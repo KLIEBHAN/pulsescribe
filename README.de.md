@@ -122,7 +122,7 @@ Beide Modi können gleichzeitig aktiv sein.
 
 ### Konfiguration
 
-In `~/.pulsescribe/.env` (oder **Einstellungen → Allgemein**):
+Unter **Einstellungen → Allgemein → Tastenkürzel** auf **Aufzeichnen** klicken und die Tasten drücken, oder `~/.pulsescribe/.env` bearbeiten:
 
 ```bash
 # Hold-to-Record (Push-to-Talk)

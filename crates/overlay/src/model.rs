@@ -76,6 +76,7 @@ impl OverlayCommand {
             DaemonEvent::TranscriptDelivered { .. }
             | DaemonEvent::TestTranscript { .. }
             | DaemonEvent::ConfigReloaded
+            | DaemonEvent::CapturedFnKey { .. }
             | DaemonEvent::OpenSettingsRequested => None,
         }
     }

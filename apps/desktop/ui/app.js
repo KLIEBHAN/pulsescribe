@@ -915,6 +915,171 @@ async function validateHotkeyField(slot, value) {
   });
 }
 
+// Key names from `crates/core/src/hotkey.rs` by physical key.
+const HOTKEY_KEY_NAMES = {
+  ArrowDown: "down", ArrowLeft: "left", ArrowRight: "right", ArrowUp: "up",
+  Backspace: "backspace", CapsLock: "capslock", End: "end", Enter: "enter", Escape: "esc",
+  Home: "home", PageDown: "pagedown", PageUp: "pageup", Space: "space", Tab: "tab",
+};
+const MAC_HOTKEY_KEY_NAMES = {
+  Backquote: "`", Backslash: "\\", BracketLeft: "[", BracketRight: "]", Comma: ",",
+  Delete: "forwarddelete", Equal: "=", Minus: "-", Period: ".", Quote: "'", Semicolon: ";", Slash: "/",
+};
+
+function isWindows() {
+  return state.app?.platform === "windows";
+}
+
+// Name of the pressed key without modifiers, or null if it cannot be part of a hotkey.
+function hotkeyKeyName(e) {
+  if (/^F\d+$/.test(e.code)) return e.code.toLowerCase();
+  if (HOTKEY_KEY_NAMES[e.code]) return HOTKEY_KEY_NAMES[e.code];
+  if (!isWindows()) {
+    // macOS hotkeys are key positions, named after the US layout.
+    return MAC_HOTKEY_KEY_NAMES[e.code] ?? e.code.match(/^(?:Key|Digit)(.)$/)?.[1].toLowerCase() ?? null;
+  }
+  // Windows hotkeys are the characters of the active layout. The number pad has its own key codes.
+  if (e.code === "Delete") return "delete";
+  if (e.code.startsWith("Numpad")) return null;
+  const letterOrDigit = String.fromCharCode(e.keyCode);
+  if (/^[A-Z0-9]$/.test(letterOrDigit)) return letterOrDigit.toLowerCase();
+  return e.key.length === 1 && e.key !== "+" ? e.key.toLowerCase() : null;
+}
+
+function hotkeyModifiers(e) {
+  const windows = isWindows();
+  const altGr = windows && e.getModifierState("AltGraph");
+  return [
+    !windows && e.metaKey && "cmd",
+    (e.ctrlKey || altGr) && "ctrl",
+    (e.altKey || altGr) && "alt",
+    e.shiftKey && "shift",
+    windows && e.metaKey && "win",
+  ].filter(Boolean);
+}
+
+// The hotkey field that is recording keys, or null.
+let hotkeyCapture = null;
+// Runs start and stop one after the other, so a slow start cannot leave the hotkeys turned off.
+let hotkeyCaptureCalls = Promise.resolve();
+
+function callHotkeyCapture(cmd) {
+  const call = hotkeyCaptureCalls.then(() => invoke(cmd));
+  hotkeyCaptureCalls = call.catch(() => {});
+  return call;
+}
+
+async function startHotkeyCapture(slot, input, button) {
+  clearError();
+  endHotkeyCapture();
+  const capture = { slot, input, button, placeholder: input.placeholder, modifiers: [], key: null, fn: false };
+  hotkeyCapture = capture;
+  input.readOnly = true;
+  input.value = "";
+  input.placeholder = t("general.hotkeyRecordPrompt");
+  button.textContent = t("common.cancel");
+  input.focus();
+  try {
+    if (!(await callHotkeyCapture("start_hotkey_capture"))) throw new Error(t("general.hotkeyRecordBusy"));
+  } catch (err) {
+    if (hotkeyCapture === capture) endHotkeyCapture();
+    showError(err);
+  }
+}
+
+// Leaves the field with the recorded hotkey, or with its previous value.
+function endHotkeyCapture({ save = false } = {}) {
+  const capture = hotkeyCapture;
+  if (!capture) return;
+  hotkeyCapture = null;
+  callHotkeyCapture("stop_hotkey_capture").catch(showError);
+  const { slot, input, button } = capture;
+  const previous = state.draft?.[`${slot}_hotkey`] || "";
+  if (save && input.value !== previous) setHotkeyDraft(slot, input.value);
+  else input.value = previous;
+  input.readOnly = false;
+  input.placeholder = capture.placeholder;
+  button.textContent = t("general.hotkeyRecord");
+  // A key that is still held must not type into the field. Blur also validates the value.
+  input.blur();
+}
+
+function showCapturedHotkey(modifiers, key) {
+  hotkeyCapture.modifiers = modifiers;
+  hotkeyCapture.key = key ?? (hotkeyCapture.fn ? "fn" : null);
+  hotkeyCapture.input.value = [...modifiers, hotkeyCapture.key].filter(Boolean).join("+");
+}
+
+// The first released key completes the hotkey. Until then the global hotkeys stay off, so the keys
+// being recorded cannot start a dictation.
+function finishHotkeyOnRelease(remainingModifiers) {
+  const { slot, modifiers, key } = hotkeyCapture;
+  const modifiersOnly = isWindows() && slot.endsWith("hold") && modifiers.length > 1;
+  if (key || modifiersOnly) endHotkeyCapture({ save: true });
+  else showCapturedHotkey(remainingModifiers, null);
+}
+
+function onHotkeyCaptureKey(e) {
+  if (hotkeyCapture?.input !== e.target) return;
+  e.preventDefault();
+  if (e.repeat) return;
+  const modifiers = hotkeyModifiers(e);
+  // macOS sends a single event per press of Caps Lock: keydown for on, keyup for off.
+  const macCapsLock = e.code === "CapsLock" && !isWindows();
+  if (e.type === "keydown" || macCapsLock) {
+    if (e.code === "Escape" && modifiers.length === 0) {
+      endHotkeyCapture();
+      return;
+    }
+    showCapturedHotkey(modifiers, hotkeyKeyName(e));
+  }
+  if (e.type === "keyup" || macCapsLock) finishHotkeyOnRelease(modifiers);
+}
+
+// macOS reports Fn through the daemon because the WebView does not see it.
+function onCapturedFnKey(pressed) {
+  if (!hotkeyCapture) return;
+  hotkeyCapture.fn = pressed;
+  if (!pressed) finishHotkeyOnRelease(hotkeyCapture.modifiers);
+  else if (!hotkeyCapture.key) showCapturedHotkey(hotkeyCapture.modifiers, null);
+}
+
+function setHotkeyDraft(slot, value) {
+  setDraftField(`${slot}_hotkey`, value);
+  if (slot.startsWith("secondary_")) syncRecordingModeVisibility();
+}
+
+function hotkeyControls(slot, label, placeholder) {
+  const input = el("input", {
+    className: "input input-sm mono",
+    id: `input-${slot.replace("_", "-")}-hotkey`,
+    type: "text",
+    "aria-label": label,
+    value: state.draft[`${slot}_hotkey`] || "",
+    placeholder,
+    onInput: (e) => setHotkeyDraft(slot, e.target.value),
+    onKeydown: onHotkeyCaptureKey,
+    onKeyup: onHotkeyCaptureKey,
+    onBlur: () => {
+      if (hotkeyCapture?.input === input) endHotkeyCapture();
+      validateHotkeyField(slot, input.value);
+    },
+  });
+  const button = el("button", {
+    type: "button",
+    className: "btn",
+    text: t("general.hotkeyRecord"),
+    "aria-describedby": `hotkey-title-${slot}`,
+    // Keeps the focus in the field, whose blur would end the recording before the click does.
+    onMousedown: (e) => e.preventDefault(),
+    onClick: () => {
+      if (hotkeyCapture?.input === input) endHotkeyCapture();
+      else startHotkeyCapture(slot, input, button);
+    },
+  });
+  return el("div", { className: "row-ctrl" }, [input, button]);
+}
+
 function applyUiLanguageToDom(nextPref) {
   const { pref, resolved } = setUiLanguagePref(nextPref);
   if (state.app) {
@@ -1907,101 +2072,40 @@ function renderGeneralView() {
     );
   };
 
+  const hotkeyRow = (slot, title, desc, placeholder) => el("div", { className: "panel-row" }, [
+    el("div", { className: "row-copy" }, [
+      el("div", { className: "row-title", id: `hotkey-title-${slot}`, text: title }),
+      el("div", { className: "row-sub", text: desc }),
+      makeHotkeyNoteHost(slot),
+    ]),
+    hotkeyControls(slot, title, placeholder),
+  ]);
+  const secondaryMode = { mode: alternateModeShort };
   const hotkeyPanel = el("div", { className: "panel" }, [
-    el("div", { className: "panel-row" }, [
-      el("div", { className: "row-copy" }, [
-        el("div", { className: "row-title", text: t("general.toggleHotkeyTitle") }),
-        el("div", { className: "row-sub", text: t("general.toggleHotkeyDesc") }),
-        makeHotkeyNoteHost("toggle"),
-      ]),
-      el("div", { className: "row-ctrl" }, [
-        el("input", {
-          className: "input input-sm mono",
-          id: "input-toggle-hotkey",
-          type: "text",
-          "aria-label": t("general.toggleHotkeyTitle"),
-          value: d.toggle_hotkey,
-          placeholder: state.app?.platform === "windows" ? "ctrl+alt+r" : "f19",
-          onInput: (e) => setDraftField("toggle_hotkey", e.target.value),
-          onBlur: (e) => validateHotkeyField("toggle", e.target.value),
-        }),
-      ]),
-    ]),
-    el("div", { className: "panel-row" }, [
-      el("div", { className: "row-copy" }, [
-        el("div", { className: "row-title", text: t("general.holdHotkeyTitle") }),
-        el("div", { className: "row-sub", text: t("general.holdHotkeyDesc") }),
-        makeHotkeyNoteHost("hold"),
-      ]),
-      el("div", { className: "row-ctrl" }, [
-        el("input", {
-          className: "input input-sm mono",
-          id: "input-hold-hotkey",
-          type: "text",
-          "aria-label": t("general.holdHotkeyTitle"),
-          value: d.hold_hotkey,
-          placeholder: state.app?.platform === "windows" ? "ctrl+win" : "fn",
-          onInput: (e) => setDraftField("hold_hotkey", e.target.value),
-          onBlur: (e) => validateHotkeyField("hold", e.target.value),
-        }),
-      ]),
-    ]),
-    el("div", { className: "panel-row" }, [
-      el("div", { className: "row-copy" }, [
-        el("div", {
-          className: "row-title",
-          text: t("general.secondaryToggleHotkeyTitle", { mode: alternateModeShort }),
-        }),
-        el("div", {
-          className: "row-sub",
-          text: t("general.secondaryToggleHotkeyDesc", { mode: alternateModeShort }),
-        }),
-        makeHotkeyNoteHost("secondary_toggle"),
-      ]),
-      el("div", { className: "row-ctrl" }, [
-        el("input", {
-          className: "input input-sm mono",
-          id: "input-secondary-toggle-hotkey",
-          type: "text",
-          "aria-label": t("general.secondaryToggleHotkeyTitle", { mode: alternateModeShort }),
-          value: d.secondary_toggle_hotkey || "",
-          placeholder: t("common.optional"),
-          onInput: (e) => {
-            setDraftField("secondary_toggle_hotkey", e.target.value);
-            syncRecordingModeVisibility();
-          },
-          onBlur: (e) => validateHotkeyField("secondary_toggle", e.target.value),
-        }),
-      ]),
-    ]),
-    el("div", { className: "panel-row" }, [
-      el("div", { className: "row-copy" }, [
-        el("div", {
-          className: "row-title",
-          text: t("general.secondaryHoldHotkeyTitle", { mode: alternateModeShort }),
-        }),
-        el("div", {
-          className: "row-sub",
-          text: t("general.secondaryHoldHotkeyDesc", { mode: alternateModeShort }),
-        }),
-        makeHotkeyNoteHost("secondary_hold"),
-      ]),
-      el("div", { className: "row-ctrl" }, [
-        el("input", {
-          className: "input input-sm mono",
-          id: "input-secondary-hold-hotkey",
-          type: "text",
-          "aria-label": t("general.secondaryHoldHotkeyTitle", { mode: alternateModeShort }),
-          value: d.secondary_hold_hotkey || "",
-          placeholder: t("common.optional"),
-          onInput: (e) => {
-            setDraftField("secondary_hold_hotkey", e.target.value);
-            syncRecordingModeVisibility();
-          },
-          onBlur: (e) => validateHotkeyField("secondary_hold", e.target.value),
-        }),
-      ]),
-    ]),
+    hotkeyRow(
+      "toggle",
+      t("general.toggleHotkeyTitle"),
+      t("general.toggleHotkeyDesc"),
+      isWindows() ? "ctrl+alt+r" : "f19",
+    ),
+    hotkeyRow(
+      "hold",
+      t("general.holdHotkeyTitle"),
+      t("general.holdHotkeyDesc"),
+      isWindows() ? "ctrl+win" : "fn",
+    ),
+    hotkeyRow(
+      "secondary_toggle",
+      t("general.secondaryToggleHotkeyTitle", secondaryMode),
+      t("general.secondaryToggleHotkeyDesc", secondaryMode),
+      t("common.optional"),
+    ),
+    hotkeyRow(
+      "secondary_hold",
+      t("general.secondaryHoldHotkeyTitle", secondaryMode),
+      t("general.secondaryHoldHotkeyDesc", secondaryMode),
+      t("common.optional"),
+    ),
   ]);
 
   // App: overlay, sound, startup, language (the last two apply without saving)
@@ -3528,6 +3632,7 @@ function renderChangelogView() {
 }
 
 function render() {
+  endHotkeyCapture();
   renderTopbarActions();
   let view;
   switch (state.route) {
@@ -3597,6 +3702,10 @@ async function bootstrap() {
   await listen("pulsescribe://daemon-event", async (ev) => {
     const payload = ev.payload;
     if (!payload) return;
+    if (payload.type === "captured_fn_key") {
+      onCapturedFnKey(payload.pressed);
+      return;
+    }
     if (payload.type === "state_changed" || payload.type === "test_transcript" || payload.type === "transcript_delivered") {
       state.app = await invoke("get_app_state");
       updateDaemonBadge();

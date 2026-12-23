@@ -314,6 +314,8 @@ pub fn run() -> i32 {
             commands::start_test_dictation,
             commands::cancel_dictation,
             commands::set_test_hotkey_mode,
+            commands::start_hotkey_capture,
+            commands::stop_hotkey_capture,
             commands::copy_last_transcript,
             commands::set_onboarding_state,
             commands::get_theme_preference,
@@ -488,10 +490,11 @@ pub fn run() -> i32 {
             event: tauri::WindowEvent::Destroyed,
             ..
         } if label == window::MAIN_WINDOW_LABEL => {
-            // Ensure closing onboarding/settings never leaves hotkeys stuck in test mode.
+            // Ensure closing onboarding/settings never leaves hotkeys in test mode or turned off.
             if let Some(state) = app_handle.try_state::<DesktopState>() {
                 state.set_unsaved_changes(false);
                 state.daemon.set_test_hotkey_mode(false);
+                state.daemon.stop_hotkey_capture();
             }
         }
         RunEvent::WindowEvent {
@@ -632,7 +635,9 @@ async fn run_event_bridge(
                             let _ = open_or_focus_window(&handle, "general");
                         });
                     }
-                    DaemonEvent::AudioLevel { .. } | DaemonEvent::InterimText { .. } => {
+                    DaemonEvent::AudioLevel { .. }
+                    | DaemonEvent::InterimText { .. }
+                    | DaemonEvent::CapturedFnKey { .. } => {
                         emit_to_main_if_open(&app, DAEMON_EVENT, &event);
                     }
                 }

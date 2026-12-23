@@ -1256,6 +1256,17 @@ pub fn set_test_hotkey_mode(state: State<'_, DesktopState>, enabled: bool) {
     state.daemon.set_test_hotkey_mode(enabled);
 }
 
+/// Turns the global hotkeys off while the settings record keys. Returns `false` during a dictation.
+#[tauri::command]
+pub async fn start_hotkey_capture(state: State<'_, DesktopState>) -> Result<bool, String> {
+    Ok(state.daemon.start_hotkey_capture().await)
+}
+
+#[tauri::command]
+pub fn stop_hotkey_capture(state: State<'_, DesktopState>) {
+    state.daemon.stop_hotkey_capture();
+}
+
 #[tauri::command]
 pub async fn copy_last_transcript(
     state: State<'_, DesktopState>,
