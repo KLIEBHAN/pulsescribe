@@ -399,10 +399,10 @@ async fn hotkey_capture_releases_hotkeys_reports_fn_and_restores_them() {
     hotkeys.emit(HotkeyEvent::HoldDown { source });
     hotkeys.emit(HotkeyEvent::HoldUp { source });
     for pressed in [true, false] {
-        assert_eq!(
-            events.recv().await.unwrap(),
-            DaemonEvent::CapturedFnKey { pressed }
-        );
+        let event = tokio::time::timeout(Duration::from_secs(2), events.recv())
+            .await
+            .expect("Fn event should arrive");
+        assert_eq!(event.unwrap(), DaemonEvent::CapturedFnKey { pressed });
     }
 
     // Stopping twice registers the configured hotkeys once; a dictation blocks a new capture.

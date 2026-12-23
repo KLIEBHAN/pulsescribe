@@ -973,7 +973,7 @@ async function startHotkeyCapture(slot, input, button) {
   clearError();
   endHotkeyCapture();
   const capture = {
-    slot, input, button, placeholder: input.placeholder, ready: false, modifiers: [], key: null, fn: false,
+    slot, input, button, placeholder: input.placeholder, ready: false, modifiers: [], key: null,
   };
   hotkeyCapture = capture;
   input.readOnly = true;
@@ -1012,7 +1012,8 @@ function endHotkeyCapture({ save = false } = {}) {
 
 function showCapturedHotkey(modifiers, key) {
   hotkeyCapture.modifiers = modifiers;
-  hotkeyCapture.key = key ?? (hotkeyCapture.fn ? "fn" : null);
+  // The previous key is still held, because its release would have completed the hotkey.
+  hotkeyCapture.key = key ?? hotkeyCapture.key;
   hotkeyCapture.input.value = [...modifiers, hotkeyCapture.key].filter(Boolean).join("+");
 }
 
@@ -1045,9 +1046,9 @@ function onHotkeyCaptureKey(e) {
 // macOS reports Fn through the daemon because the WebView does not see it.
 function onCapturedFnKey(pressed) {
   if (!hotkeyCapture?.ready) return;
-  hotkeyCapture.fn = pressed;
-  if (!pressed) finishHotkeyOnRelease(hotkeyCapture.modifiers);
-  else if (!hotkeyCapture.key) showCapturedHotkey(hotkeyCapture.modifiers, null);
+  const { modifiers, key } = hotkeyCapture;
+  if (pressed) showCapturedHotkey(modifiers, key ?? "fn");
+  else finishHotkeyOnRelease(modifiers);
 }
 
 function setHotkeyDraft(slot, value) {
@@ -3712,6 +3713,8 @@ async function bootstrap() {
       onCapturedFnKey(payload.pressed);
       return;
     }
+    // A dictation started elsewhere (menu bar, IPC) needs its hotkeys back to be stopped.
+    if (payload.type === "state_changed" && payload.state === "listening") endHotkeyCapture();
     if (payload.type === "state_changed" || payload.type === "test_transcript" || payload.type === "transcript_delivered") {
       state.app = await invoke("get_app_state");
       updateDaemonBadge();
