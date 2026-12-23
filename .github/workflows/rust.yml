@@ -26,6 +26,22 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  ui:
+    name: Settings UI
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Check syntax
+        run: |
+          for file in apps/desktop/ui/*.js; do
+            echo "$file"
+            node --check --input-type=module < "$file"
+          done
+
+      - name: Run tests
+        run: node --test "apps/desktop/ui-tests/*.test.mjs"
+
   check:
     name: Rust (${{ matrix.os }})
     strategy:
