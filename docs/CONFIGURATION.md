@@ -195,7 +195,7 @@ Only evaluated when neither `PULSESCRIBE_TOGGLE_HOTKEY` nor `PULSESCRIBE_HOLD_HO
 ### Supported Formats & Platform Defaults
 
 - **Formats:** Function keys (`f1`, `f12`, `f19`), single keys (`fn`, `capslock`, `space`, `tab`, `esc`), combinations (`cmd+shift+r`, `ctrl+alt+space`, `ctrl+win`).
-- **Recording:** **Record** under **Settings → General → Hotkeys** enters the pressed keys. Esc cancels.
+- **Recording:** **Record** under **Settings → General → Hotkeys** and in the setup wizard enters the pressed keys. Esc cancels.
 - **Key names on macOS:** Letters and symbols stand for key positions on a US keyboard. On a German keyboard, the key labeled Z is therefore `y`, and Ö is `;`. Recording enters the right name.
 - **Defaults** (when no hotkey is configured):
   - **macOS:** Toggle: *(none)* · Hold: `fn` (Globe key)
