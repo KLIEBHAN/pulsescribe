@@ -7,11 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.16.2] - 2026-12-24
+
 ### Fixed
 
 - **More errors lead to the settings** – The overlay now shows the Settings button for every error that
   settings can fix, for example an invalid provider, a used-up Pro quota, or a rejected key for the
-  refinement server. If macOS blocks the microphone, the button opens the right page of System Settings.
+  refinement server. If macOS blocks the microphone, the button opens the right page of System Settings
+  (#325).
 
 ## [2.16.1] - 2026-12-24
 
