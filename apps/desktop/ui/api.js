@@ -1,7 +1,7 @@
 // Thin Tauri v2 IPC client with a deterministic in-memory browser preview fallback
 // so the UI works identically inside Tauri WebView and in headless/browser verification.
 
-export const FALLBACK_APP_VERSION = "2.16.1";
+export const FALLBACK_APP_VERSION = "2.16.2";
 
 const hasTauri = () => Boolean(window.__TAURI__?.core?.invoke);
 
@@ -570,6 +570,19 @@ function createPreviewStore() {
         });
       case "get_changelog":
         return [
+          {
+            version: "2.16.2",
+            date: "2026-12-24",
+            summary: "More errors lead to the settings",
+            changes: [
+              {
+                title: "More errors lead to the settings",
+                body: "The overlay now shows the Settings button for every error that settings can fix. If macOS blocks the microphone, it opens the right page of System Settings.",
+              },
+            ],
+            note: null,
+            release_url: "https://github.com/KLIEBHAN/pulsescribe/releases/tag/v2.16.2",
+          },
           {
             version: "2.16.1",
             date: "2026-12-24",
