@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.16.1] - 2026-12-24
+
 ### Added
 
 - **Update button in the sidebar** – A button at the bottom of the settings window searches for updates, shows
@@ -22,7 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **In-app updates on Windows** – "Restart & Install" closed PulseScribe, but did not install the update and
   did not start the app again. This affects versions 2.2.0 to 2.16.0, so they need the next installer by hand
-  once. Your settings stay.
+  once. Your settings stay (#323).
 - **Own servers that load a model first** – If an OpenAI-compatible server answers that it is busy (HTTP 503),
   PulseScribe now retries for almost 10 seconds instead of 4. That is enough for most models that have to be
   loaded first (#318).
