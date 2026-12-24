@@ -23,7 +23,7 @@ use std::time::Instant;
 
 use pulsescribe_core::animation::{BAR_GAP, BAR_WIDTH};
 use pulsescribe_core::overlay_style::{
-    clock_width, compute_overlay_layout, hex_to_rgb, OverlayBarMode, OverlayIcon,
+    clock_width, compute_overlay_layout, hex_to_rgb, OverlayAction, OverlayBarMode, OverlayIcon,
     OverlayLayoutParams, BACKGROUND_COLOR, BAR_AREA_WIDTH, BODY_FONT_SIZE, BODY_PADDING_TOP,
     BODY_WIDTH, BORDER_COLOR, BUTTON_COLOR, BUTTON_CORNER_RADIUS, BUTTON_HEIGHT, BUTTON_PADDING_H,
     BUTTON_TEXT_COLOR, DISMISS_SIZE, DIVIDER_COLOR, LINE_HEIGHT, LIVE_TEXT_LINE_HEIGHT,
@@ -677,7 +677,8 @@ enum DrainOutcome {
 
 struct PresentedFrameMeta {
     dpi: u32,
-    settings_hit_rect: Option<DipRect>,
+    /// Button of the presented frame and what it opens.
+    button_hit: Option<(DipRect, OverlayAction)>,
     dismiss_hit_rect: Option<DipRect>,
 }
 
@@ -702,7 +703,7 @@ struct WindowState {
     target_needs_recreate: bool,
     is_visible: bool,
     is_interactive: bool,
-    settings_hit_rect: Option<DipRect>,
+    button_hit: Option<(DipRect, OverlayAction)>,
     dismiss_hit_rect: Option<DipRect>,
     shutting_down: bool,
 }
@@ -765,7 +766,7 @@ impl WindowState {
     fn apply_snapshot(&mut self, snap: OverlaySnapshot, now: Instant) {
         if !snap.visible {
             self.stop_all_timers();
-            self.settings_hit_rect = None;
+            self.button_hit = None;
             self.dismiss_hit_rect = None;
             self.set_interactive(false);
             if self.is_visible {
@@ -901,11 +902,8 @@ impl WindowState {
         }
         let (x, y) = self.card_point(client_x_px, client_y_px);
 
-        let event = if self.settings_hit_rect.is_some_and(|r| r.contains(x, y)) {
-            let snapshot = self.last_snapshot.as_ref();
-            snapshot
-                .and_then(|snap| snap.content.action)
-                .map(OverlayActionEvent::Open)
+        let event = if let Some((_, action)) = self.button_hit.filter(|(r, _)| r.contains(x, y)) {
+            Some(OverlayActionEvent::Open(action))
         } else if self.dismiss_hit_rect.is_some_and(|r| r.contains(x, y)) {
             Some(OverlayActionEvent::Dismissed)
         } else {
@@ -920,7 +918,7 @@ impl WindowState {
             let snap = self.model.snapshot(now);
             self.apply_snapshot(snap, now);
         } else {
-            self.settings_hit_rect = None;
+            self.button_hit = None;
             self.dismiss_hit_rect = None;
             self.set_interactive(false);
         }
@@ -949,7 +947,7 @@ impl WindowState {
             return false;
         }
         let (x, y) = self.card_point(pt.x - win_rect.left, pt.y - win_rect.top);
-        self.settings_hit_rect.is_some_and(|r| r.contains(x, y))
+        self.button_hit.is_some_and(|(r, _)| r.contains(x, y))
             || self.dismiss_hit_rect.is_some_and(|r| r.contains(x, y))
     }
 
@@ -1114,7 +1112,7 @@ impl WindowState {
             Ok(meta) => {
                 self.cancel_paint_retry();
                 self.last_dpi = meta.dpi;
-                self.settings_hit_rect = meta.settings_hit_rect;
+                self.button_hit = meta.button_hit;
                 self.dismiss_hit_rect = meta.dismiss_hit_rect;
                 self.set_interactive(snap.interactive);
                 if !self.is_visible {
@@ -1395,7 +1393,7 @@ impl WindowState {
 
             Ok(PresentedFrameMeta {
                 dpi,
-                settings_hit_rect: button_rect,
+                button_hit: button_rect.zip(snap.content.action),
                 dismiss_hit_rect: dismiss_rect,
             })
         }
@@ -1849,7 +1847,7 @@ fn run_win32_overlay_thread(
         target_needs_recreate: false,
         is_visible: false,
         is_interactive: false,
-        settings_hit_rect: None,
+        button_hit: None,
         dismiss_hit_rect: None,
         shutting_down: false,
     }));
