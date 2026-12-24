@@ -902,7 +902,10 @@ impl WindowState {
         let (x, y) = self.card_point(client_x_px, client_y_px);
 
         let event = if self.settings_hit_rect.is_some_and(|r| r.contains(x, y)) {
-            Some(OverlayActionEvent::OpenSettings)
+            let snapshot = self.last_snapshot.as_ref();
+            snapshot
+                .and_then(|snap| snap.content.action)
+                .map(OverlayActionEvent::Open)
         } else if self.dismiss_hit_rect.is_some_and(|r| r.contains(x, y)) {
             Some(OverlayActionEvent::Dismissed)
         } else {

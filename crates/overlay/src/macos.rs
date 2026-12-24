@@ -45,7 +45,7 @@ use objc2_quartz_core::{
 };
 use pulsescribe_core::animation::{BAR_COUNT, BAR_GAP, BAR_MIN_HEIGHT, BAR_WIDTH};
 use pulsescribe_core::overlay_style::{
-    clock_width, compute_overlay_layout, hex_to_rgb, OverlayBarMode, OverlayIcon,
+    clock_width, compute_overlay_layout, hex_to_rgb, OverlayAction, OverlayBarMode, OverlayIcon,
     OverlayLayoutParams, ShimmerTrack, BACKGROUND_COLOR, BAR_AREA_WIDTH, BODY_FONT_SIZE,
     BODY_PADDING_TOP, BODY_WIDTH, BORDER_COLOR, BUTTON_COLOR, BUTTON_CORNER_RADIUS, BUTTON_HEIGHT,
     BUTTON_PADDING_H, BUTTON_TEXT_COLOR, DISMISS_SIZE, DIVIDER_COLOR, LINE_HEIGHT,
@@ -142,6 +142,8 @@ impl OverlaySink for MacOsOverlaySink {
 struct ButtonTargetIvars {
     queue: Arc<SharedQueue>,
     on_action: Arc<dyn Fn(OverlayActionEvent) + Send + Sync>,
+    /// What the settings button of the message shown right now opens.
+    action: Cell<Option<OverlayAction>>,
 }
 
 define_class!(
@@ -153,7 +155,9 @@ define_class!(
     impl OverlayButtonTarget {
         #[unsafe(method(onSettingsClicked:))]
         fn on_settings_clicked(&self, _sender: Option<&AnyObject>) {
-            (self.ivars().on_action)(OverlayActionEvent::OpenSettings);
+            if let Some(action) = self.ivars().action.get() {
+                (self.ivars().on_action)(OverlayActionEvent::Open(action));
+            }
             self.ivars().queue.push(OverlayCommand::Dismiss);
         }
 
@@ -171,7 +175,11 @@ impl OverlayButtonTarget {
         queue: Arc<SharedQueue>,
         on_action: Arc<dyn Fn(OverlayActionEvent) + Send + Sync>,
     ) -> Retained<Self> {
-        let this = Self::alloc(mtm).set_ivars(ButtonTargetIvars { queue, on_action });
+        let this = Self::alloc(mtm).set_ivars(ButtonTargetIvars {
+            queue,
+            on_action,
+            action: Cell::new(None),
+        });
         unsafe { msg_send![super(this), init] }
     }
 }
@@ -194,7 +202,7 @@ struct OverlayInner {
     meta_label: Retained<NSTextField>,
     settings_button: Retained<NSButton>,
     dismiss_button: Retained<NSButton>,
-    _button_target: Retained<OverlayButtonTarget>,
+    button_target: Retained<OverlayButtonTarget>,
     last_bar_mode: OverlayBarMode,
     last_shimmer: Option<ShimmerTrack>,
     last_icon: Option<OverlayIcon>,
@@ -415,7 +423,7 @@ impl MacOsOverlay {
             meta_label,
             settings_button,
             dismiss_button,
-            _button_target: button_target,
+            button_target,
             last_bar_mode: OverlayBarMode::None,
             last_shimmer: None,
             last_icon: None,
@@ -571,6 +579,7 @@ impl OverlayInner {
         let body_height = self.update_body(snap.body.as_ref());
         self.update_status_label(snap);
 
+        self.button_target.ivars().action.set(snap.content.action);
         let has_button = snap.content.action.is_some();
         let has_meta = !has_button && !snap.display_meta.is_empty();
         self.settings_button.setHidden(!has_button);
