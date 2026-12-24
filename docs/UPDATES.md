@@ -19,9 +19,10 @@ Release notes live in `docs/releases/vX.Y.Z.md`. Keep user-facing release highli
 1. Bump `version` in both `Cargo.toml` (`[workspace.package]`) and `apps/desktop/tauri.conf.json`, refresh `Cargo.lock`, update `CHANGELOG.md` and `docs/releases/vX.Y.Z.md`, and merge via PR after CI passes.
 2. Create and push an annotated Git tag matching `vX.Y.Z`:
    ```bash
-   git tag -a v2.2.0 -F docs/releases/v2.2.0.md
+   git tag -a v2.2.0 --cleanup=verbatim -F docs/releases/v2.2.0.md
    git push origin v2.2.0
    ```
+   The tag message becomes the release notes. Without `--cleanup=verbatim`, Git removes the lines that start with `#`, including the "Install / Update" heading.
 3. [`.github/workflows/rust-installers.yml`](../.github/workflows/rust-installers.yml) validates the tag against `Cargo.toml` and `apps/desktop/tauri.conf.json`, builds and signs:
    - `PulseScribe-X.Y.Z-macOS-arm64-Slim.dmg` & `PulseScribe-X.Y.Z-macOS-arm64-Full.dmg` (signed using the `macos-signing` GitHub environment)
    - `PulseScribe-X.Y.Z-Windows-x64-Slim-Setup.exe` & `PulseScribe-X.Y.Z-Windows-x64-Full-Setup.exe`
