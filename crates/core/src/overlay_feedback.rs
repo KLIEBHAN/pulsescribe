@@ -9,11 +9,12 @@ use serde::{Deserialize, Serialize};
 use crate::daemon_status_feedback::{
     build_daemon_status_hint, build_daemon_status_label, error_code_label,
     infer_daemon_status_error, normalize_daemon_status_text, PRO_LICENSE_INVALID,
+    PRO_QUOTA_EXHAUSTED,
 };
 use crate::overlay_style::{
     OverlayAction, OverlayBarMode, OverlayIcon, OverlayTone, MUTED_TEXT_COLOR, TEXT_COLOR,
 };
-use crate::state::AppState;
+use crate::state::{AppState, DaemonErrorCode};
 use crate::status_de;
 use crate::transcript_delivery::{
     RefineFailure, AUDIO_COPIED, AUDIO_INTERRUPTED, AUDIO_PASTED, AUDIO_PASTE_FAILED_MACOS,
@@ -38,8 +39,6 @@ const FRIENDLY_ERROR_LABELS: [&str; 7] = [
     "missing dependency",
     "something went wrong",
 ];
-
-const SETTINGS_ERROR_LABELS: [&str; 2] = ["missing api key", "microphone unavailable"];
 
 /// Fixed overlay texts of one language.
 struct OverlayCopy {
@@ -383,6 +382,26 @@ fn error_hint(detail: &str, lang: UiLanguage) -> String {
     }
 }
 
+/// Button for an error whose hint sends the user to settings; `message` comes from [`error_text`].
+fn error_action(detail: &str, message: &str) -> Option<OverlayAction> {
+    if [PRO_LICENSE_INVALID, PRO_QUOTA_EXHAUSTED].contains(&message) {
+        return Some(OverlayAction::Settings);
+    }
+    let code = infer_daemon_status_error(detail)?.code;
+    // The message shows the detail instead when it does not stand for the code.
+    if error_code_label(code)? != message {
+        return None;
+    }
+    match code {
+        DaemonErrorCode::MissingApiKey
+        | DaemonErrorCode::InvalidProvider
+        | DaemonErrorCode::MicrophoneUnavailable
+        | DaemonErrorCode::MissingDependency => Some(OverlayAction::Settings),
+        DaemonErrorCode::MicrophonePermission => Some(OverlayAction::MicrophoneSettings),
+        _ => None,
+    }
+}
+
 fn error_content(detail: &str, max_chars: usize, lang: UiLanguage) -> OverlayContent {
     let copy = overlay_copy(lang);
     let warning = |badge: &str, text: String| OverlayContent {
@@ -415,17 +434,31 @@ fn error_content(detail: &str, max_chars: usize, lang: UiLanguage) -> OverlayCon
     if detail == AUDIO_INTERRUPTED {
         return warning(copy.interrupted, delivery_text());
     }
-    if RefineFailure::from_audio_copied_status(detail).is_some() {
+    let button_title = |action: Option<OverlayAction>| match action {
+        Some(_) => copy.settings.to_string(),
+        None => String::new(),
+    };
+    if let Some(failure) = RefineFailure::from_audio_copied_status(detail) {
         let text = match lang {
             UiLanguage::En => detail.to_string(),
             UiLanguage::De => status_de::label(AppState::Error, Some(detail), None),
         };
-        return warning(copy.not_refined, text);
+        let action = matches!(
+            failure,
+            RefineFailure::KeyRejected
+                | RefineFailure::RecordingRejected
+                | RefineFailure::NotConfigured
+        )
+        .then_some(OverlayAction::Settings);
+        return OverlayContent {
+            meta: button_title(action),
+            action,
+            ..warning(copy.not_refined, text)
+        };
     }
 
     let message = error_text(detail, max_chars);
-    let offers_settings = SETTINGS_ERROR_LABELS.contains(&message.to_lowercase().as_str())
-        || message == PRO_LICENSE_INVALID;
+    let action = error_action(detail, &message);
     OverlayContent {
         text: match lang {
             UiLanguage::En => message,
@@ -435,12 +468,8 @@ fn error_content(detail: &str, max_chars: usize, lang: UiLanguage) -> OverlayCon
         badge: copy.error.to_string(),
         tone: Some(OverlayTone::Error),
         dismissible: true,
-        meta: if offers_settings {
-            copy.settings.to_string()
-        } else {
-            String::new()
-        },
-        action: offers_settings.then_some(OverlayAction::Settings),
+        meta: button_title(action),
+        action,
         ..Default::default()
     }
 }
@@ -507,8 +536,6 @@ mod tests {
     fn describe_overlay_content(state: AppState, text: Option<&str>, max: usize) -> OverlayContent {
         super::describe_overlay_content(state, text, max, UiLanguage::En)
     }
-    use crate::daemon_status_feedback::PRO_QUOTA_EXHAUSTED;
-    use crate::state::DaemonErrorCode;
 
     #[test]
     fn transcribing_and_refining_phases_and_done_outcomes_match_contract() {
@@ -738,6 +765,54 @@ mod tests {
     }
 
     #[test]
+    fn errors_have_a_button_if_settings_can_fix_them() {
+        let action = |detail: &str| {
+            let content = describe_overlay_content(AppState::Error, Some(detail), 72);
+            assert_eq!(content.action.is_some(), content.meta == "Settings");
+            content.action
+        };
+        for (code, expected) in [
+            (
+                DaemonErrorCode::InvalidProvider,
+                Some(OverlayAction::Settings),
+            ),
+            (
+                DaemonErrorCode::MissingDependency,
+                Some(OverlayAction::Settings),
+            ),
+            (
+                DaemonErrorCode::MicrophonePermission,
+                Some(OverlayAction::MicrophoneSettings),
+            ),
+            (DaemonErrorCode::Connection, None),
+            (DaemonErrorCode::Timeout, None),
+            (DaemonErrorCode::Busy, None),
+        ] {
+            assert_eq!(
+                action(error_code_label(code).unwrap()),
+                expected,
+                "{code:?}"
+            );
+        }
+        for failure in RefineFailure::ALL {
+            let expected = matches!(
+                failure,
+                RefineFailure::KeyRejected
+                    | RefineFailure::RecordingRejected
+                    | RefineFailure::NotConfigured
+            )
+            .then_some(OverlayAction::Settings);
+            assert_eq!(
+                action(&failure.audio_copied_status()),
+                expected,
+                "{failure:?}"
+            );
+        }
+        assert_eq!(action("custom failure"), None);
+        assert_eq!(action(PASTE_FAILED_MACOS), None);
+    }
+
+    #[test]
     fn errors_offer_settings_link_and_handle_delivery_failures() {
         let missing_key =
             describe_overlay_content(AppState::Error, Some("DEEPGRAM_API_KEY missing"), 72);
@@ -814,6 +889,6 @@ mod tests {
         assert_eq!(pro_license.action, Some(OverlayAction::Settings));
         let pro_quota = describe_overlay_content(AppState::Error, Some(PRO_QUOTA_EXHAUSTED), 72);
         assert_eq!(pro_quota.text, PRO_QUOTA_EXHAUSTED);
-        assert_eq!(pro_quota.action, None);
+        assert_eq!(pro_quota.action, Some(OverlayAction::Settings));
     }
 }

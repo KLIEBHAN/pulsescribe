@@ -14,6 +14,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
+use pulsescribe_core::overlay_style::OverlayAction;
 use pulsescribe_core::paths::AppPaths;
 use pulsescribe_core::PreferencesStore;
 use pulsescribe_daemon::{
@@ -23,7 +24,9 @@ use pulsescribe_daemon::{
 };
 use pulsescribe_local_asr::{DownloadProgress, LocalAsrManager, ModelDownloader};
 use pulsescribe_overlay::{OverlayActionEvent, OverlayCommand, OverlayHandle};
-use pulsescribe_platform::{SingleInstanceGuard, SingleInstanceOutcome};
+use pulsescribe_platform::{
+    PermissionKind, PermissionsChecker, SingleInstanceGuard, SingleInstanceOutcome,
+};
 use tauri::{AppHandle, Manager, RunEvent};
 
 use crate::state::DesktopState;
@@ -134,14 +137,23 @@ enum NativeOverlayOwner {
     None,
 }
 
-fn spawn_native_overlay(app_handle: AppHandle) -> (Option<NativeOverlayOwner>, OverlayHandle) {
+fn spawn_native_overlay(
+    app_handle: AppHandle,
+    permissions: Arc<dyn PermissionsChecker>,
+) -> (Option<NativeOverlayOwner>, OverlayHandle) {
     let on_action = move |event: OverlayActionEvent| {
-        if matches!(event, OverlayActionEvent::OpenSettings) {
-            let handle = app_handle.clone();
-            let _ = app_handle.run_on_main_thread(move || {
-                let _ = open_or_focus_window(&handle, "general");
-            });
+        let OverlayActionEvent::Open(action) = event else {
+            return;
+        };
+        // Only macOS has a privacy page to open; elsewhere PulseScribe's own settings help most.
+        if cfg!(target_os = "macos") && action == OverlayAction::MicrophoneSettings {
+            let _ = permissions.open_privacy_settings(PermissionKind::Microphone);
+            return;
         }
+        let handle = app_handle.clone();
+        let _ = app_handle.run_on_main_thread(move || {
+            let _ = open_or_focus_window(&handle, "general");
+        });
     };
 
     #[cfg(target_os = "macos")]
@@ -377,7 +389,8 @@ pub fn run() -> i32 {
             .set_activation_policy(tauri::ActivationPolicy::Accessory);
     }
 
-    let (mut overlay_owner, overlay_handle) = spawn_native_overlay(app.handle().clone());
+    let (mut overlay_owner, overlay_handle) =
+        spawn_native_overlay(app.handle().clone(), Arc::clone(&permissions));
 
     let (_, initial_ui_lang) = load_ui_language_pref(&store);
     overlay_handle.send(OverlayCommand::SetLanguage(initial_ui_lang));

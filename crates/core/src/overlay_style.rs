@@ -142,13 +142,17 @@ pub enum OverlayIcon {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum OverlayAction {
+    /// PulseScribe's own settings window.
     Settings,
+    /// Microphone access in the privacy settings of the operating system.
+    MicrophoneSettings,
 }
 
 impl OverlayAction {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Settings => "settings",
+            Self::MicrophoneSettings => "microphone_settings",
         }
     }
 }

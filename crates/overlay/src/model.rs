@@ -13,7 +13,7 @@ use pulsescribe_core::overlay_feedback::{
     describe_overlay_content, is_recording_clock_state, OverlayContent,
 };
 use pulsescribe_core::overlay_style::{
-    shimmer_track, OverlayBarMode, ShimmerTrack, LIVE_TEXT_LINES,
+    shimmer_track, OverlayAction, OverlayBarMode, ShimmerTrack, LIVE_TEXT_LINES,
 };
 use pulsescribe_core::overlay_text::{format_recording_duration, wrap_interim_text, InterimLines};
 use pulsescribe_core::{AppState, DaemonStatusError, UiLanguage};
@@ -80,7 +80,8 @@ impl OverlayCommand {
 /// Interactive click callbacks emitted by the overlay back to the desktop shell.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum OverlayActionEvent {
-    OpenSettings,
+    /// Click on the button of an error.
+    Open(OverlayAction),
     Dismissed,
 }
 
@@ -563,7 +564,6 @@ impl OverlayModel {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pulsescribe_core::overlay_style::OverlayAction;
     use pulsescribe_core::DaemonErrorCode;
 
     const LINE_CHARS: usize = 44;
