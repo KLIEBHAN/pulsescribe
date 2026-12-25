@@ -3264,7 +3264,6 @@ name = "pulsescribe-desktop"
 version = "2.16.2"
 dependencies = [
  "chrono",
- "objc2-foundation",
  "pulsescribe-audio",
  "pulsescribe-core",
  "pulsescribe-daemon",
@@ -3312,7 +3311,6 @@ dependencies = [
  "objc2-foundation",
  "objc2-quartz-core",
  "pulsescribe-core",
- "pulsescribe-daemon",
  "tracing",
  "windows 0.62.2",
 ]

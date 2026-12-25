@@ -23,7 +23,7 @@ use pulsescribe_daemon::{
     LiveDictationBackend, LocalPreloadObserver,
 };
 use pulsescribe_local_asr::{DownloadProgress, LocalAsrManager, ModelDownloader};
-use pulsescribe_overlay::{OverlayActionEvent, OverlayCommand, OverlayHandle};
+use pulsescribe_overlay::{OverlayCommand, OverlayHandle};
 use pulsescribe_platform::{
     PermissionKind, PermissionsChecker, SingleInstanceGuard, SingleInstanceOutcome,
 };
@@ -143,10 +143,7 @@ fn spawn_native_overlay(
     app_handle: AppHandle,
     permissions: Arc<dyn PermissionsChecker>,
 ) -> (Option<NativeOverlayOwner>, OverlayHandle) {
-    let on_action = move |event: OverlayActionEvent| {
-        let OverlayActionEvent::Open(action) = event else {
-            return;
-        };
+    let on_action = move |action: OverlayAction| {
         // Only macOS has a privacy page to open; elsewhere PulseScribe's own settings help most.
         if cfg!(target_os = "macos") && action == OverlayAction::MicrophoneSettings {
             let _ = permissions.open_privacy_settings(PermissionKind::Microphone);
@@ -160,16 +157,10 @@ fn spawn_native_overlay(
 
     #[cfg(target_os = "macos")]
     {
-        match objc2_foundation::MainThreadMarker::new() {
-            Some(mtm) => match pulsescribe_overlay::macos::MacOsOverlay::new(mtm, on_action) {
-                Ok((overlay, handle)) => (Some(NativeOverlayOwner::MacOs(overlay)), handle),
-                Err(err) => {
-                    tracing::warn!(error = %err, "macOS overlay unavailable; falling back to noop");
-                    (None, OverlayHandle::noop())
-                }
-            },
-            None => {
-                tracing::warn!("macOS overlay requested off main thread; falling back to noop");
+        match pulsescribe_overlay::macos::MacOsOverlay::new(on_action) {
+            Ok((overlay, handle)) => (Some(NativeOverlayOwner::MacOs(overlay)), handle),
+            Err(err) => {
+                tracing::warn!(error = %err, "macOS overlay unavailable; falling back to noop");
                 (None, OverlayHandle::noop())
             }
         }
@@ -631,60 +622,72 @@ async fn run_event_bridge(
 
     loop {
         match events.recv().await {
-            Ok(event) => {
-                if overlay_enabled {
-                    overlay.apply_daemon_event(&event);
+            Ok(event) => match &event {
+                DaemonEvent::StateChanged {
+                    state,
+                    detail,
+                    error,
+                    ..
+                } => {
+                    if overlay_enabled {
+                        overlay.send(OverlayCommand::ApplyState {
+                            state: *state,
+                            detail: detail.clone(),
+                            error: error.clone(),
+                        });
+                    }
+                    if let Some(st) = app.try_state::<DesktopState>() {
+                        st.update_status(|s| {
+                            s.state = *state;
+                            s.detail = detail.clone();
+                            s.error = error.clone();
+                        });
+                    }
+                    schedule_tray_update(&app, &tray, *state, detail.clone(), error.clone());
+                    emit_to_main_if_open(&app, DAEMON_EVENT, &event);
                 }
-                match &event {
-                    DaemonEvent::StateChanged {
-                        state,
-                        detail,
-                        error,
-                        ..
-                    } => {
-                        if let Some(st) = app.try_state::<DesktopState>() {
-                            st.update_status(|s| {
-                                s.state = *state;
-                                s.detail = detail.clone();
-                                s.error = error.clone();
-                            });
-                        }
-                        schedule_tray_update(&app, &tray, *state, detail.clone(), error.clone());
-                        emit_to_main_if_open(&app, DAEMON_EVENT, &event);
+                DaemonEvent::TranscriptDelivered { text, .. } => {
+                    if let Some(st) = app.try_state::<DesktopState>() {
+                        st.update_status(|s| s.last_transcript = Some(text.clone()));
                     }
-                    DaemonEvent::TranscriptDelivered { text, .. } => {
-                        if let Some(st) = app.try_state::<DesktopState>() {
-                            st.update_status(|s| s.last_transcript = Some(text.clone()));
-                        }
-                        emit_to_main_if_open(&app, DAEMON_EVENT, &event);
-                    }
-                    DaemonEvent::TestTranscript { text, error, .. } => {
-                        if let Some(st) = app.try_state::<DesktopState>() {
-                            st.update_status(|s| {
-                                s.last_test_transcript = Some(text.clone());
-                                s.last_test_error = error.clone();
-                            });
-                        }
-                        emit_to_main_if_open(&app, DAEMON_EVENT, &event);
-                    }
-                    DaemonEvent::ConfigReloaded => {
-                        let reloaded = daemon.config();
-                        overlay_enabled = reloaded.overlay_enabled;
-                        if !overlay_enabled {
-                            overlay.dismiss();
-                        }
-                        backend.sync_local_preload_state(&reloaded);
-                        backend.sync_deepgram_warm_state(&reloaded).await;
-                        emit_to_main_if_open(&app, DAEMON_EVENT, &event);
-                        emit_to_transcribe_if_open(&app, TRANSCRIBE_CONTEXT_CHANGED_EVENT, &());
-                    }
-                    DaemonEvent::AudioLevel { .. }
-                    | DaemonEvent::InterimText { .. }
-                    | DaemonEvent::CapturedFnKey { .. } => {
-                        emit_to_main_if_open(&app, DAEMON_EVENT, &event);
-                    }
+                    emit_to_main_if_open(&app, DAEMON_EVENT, &event);
                 }
-            }
+                DaemonEvent::TestTranscript { text, error, .. } => {
+                    if let Some(st) = app.try_state::<DesktopState>() {
+                        st.update_status(|s| {
+                            s.last_test_transcript = Some(text.clone());
+                            s.last_test_error = error.clone();
+                        });
+                    }
+                    emit_to_main_if_open(&app, DAEMON_EVENT, &event);
+                }
+                DaemonEvent::ConfigReloaded => {
+                    let reloaded = daemon.config();
+                    overlay_enabled = reloaded.overlay_enabled;
+                    if !overlay_enabled {
+                        overlay.dismiss();
+                    }
+                    backend.sync_local_preload_state(&reloaded);
+                    backend.sync_deepgram_warm_state(&reloaded).await;
+                    emit_to_main_if_open(&app, DAEMON_EVENT, &event);
+                    emit_to_transcribe_if_open(&app, TRANSCRIBE_CONTEXT_CHANGED_EVENT, &());
+                }
+                DaemonEvent::AudioLevel { level } => {
+                    if overlay_enabled {
+                        overlay.send(OverlayCommand::AudioLevel(*level));
+                    }
+                    emit_to_main_if_open(&app, DAEMON_EVENT, &event);
+                }
+                DaemonEvent::InterimText { text, .. } => {
+                    if overlay_enabled {
+                        overlay.send(OverlayCommand::InterimText(text.clone()));
+                    }
+                    emit_to_main_if_open(&app, DAEMON_EVENT, &event);
+                }
+                DaemonEvent::CapturedFnKey { .. } => {
+                    emit_to_main_if_open(&app, DAEMON_EVENT, &event);
+                }
+            },
             Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
                 tracing::debug!(skipped, "desktop event bridge lagged; resyncing");
                 let current_state = daemon.state();

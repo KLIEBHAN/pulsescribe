@@ -6,8 +6,14 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 
+[[bin]]
+name = "pulsescribe-daemon"
+path = "src/main.rs"
+required-features = ["daemon-bin"]
+
 [features]
-default = []
+default = ["daemon-bin"]
+daemon-bin = ["dep:clap", "dep:tracing-subscriber"]
 local-whisper = ["pulsescribe-local-asr/local-whisper"]
 local-sherpa = ["pulsescribe-local-asr/local-sherpa"]
 local-coreml = ["pulsescribe-local-asr/local-coreml"]
@@ -16,7 +22,7 @@ all-local = ["pulsescribe-local-asr/all-local"]
 [dependencies]
 bytes.workspace = true
 chrono.workspace = true
-clap.workspace = true
+clap = { workspace = true, optional = true }
 pulsescribe-audio = { path = "../audio" }
 pulsescribe-core = { path = "../core" }
 pulsescribe-local-asr = { path = "../local-asr" }
@@ -28,7 +34,7 @@ serde_json.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true
-tracing-subscriber.workspace = true
+tracing-subscriber = { workspace = true, optional = true }
 
 [dev-dependencies]
 futures-util.workspace = true

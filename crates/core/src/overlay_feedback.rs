@@ -4,8 +4,6 @@
 //! bar mode, outcome badge, text, recovery hint, right-aligned meta, clickable action, and
 //! dismissibility.
 
-use serde::{Deserialize, Serialize};
-
 use crate::daemon_status_feedback::{
     build_daemon_status_hint, build_daemon_status_label, error_code_label,
     infer_daemon_status_error, normalize_daemon_status_text, PRO_LICENSE_INVALID,
@@ -25,20 +23,8 @@ use crate::ui_language::UiLanguage;
 
 /// How long daemons keep `AppState::Error` before returning to `Idle`.
 pub const ERROR_FEEDBACK_SECONDS: f64 = 4.0;
-/// Suffix appended to a `TRANSCRIBING` payload when a `REFINING` phase follows.
-pub const THEN_REFINING: &str = ", then refining";
 /// Detail payload while encoding and copying a recorded audio file (no transcription).
 pub const SAVING_AUDIO: &str = "Saving audio…";
-
-const FRIENDLY_ERROR_LABELS: [&str; 7] = [
-    "missing api key",
-    "pulsescribe is busy",
-    "transcription timed out",
-    "microphone unavailable",
-    "could not reach the transcription service",
-    "missing dependency",
-    "something went wrong",
-];
 
 /// Fixed overlay texts of one language.
 struct OverlayCopy {
@@ -48,7 +34,6 @@ struct OverlayCopy {
     transcribing: &'static str,
     refining: &'static str,
     saving_audio: &'static str,
-    step_one: &'static str,
     step_two: &'static str,
     pasted: &'static str,
     copied: &'static str,
@@ -74,7 +59,6 @@ const COPY_EN: OverlayCopy = OverlayCopy {
     transcribing: "Transcribing…",
     refining: "Refining…",
     saving_audio: SAVING_AUDIO,
-    step_one: "1 of 2",
     step_two: "2 of 2",
     pasted: "Pasted",
     copied: "Copied",
@@ -100,7 +84,6 @@ const COPY_DE: OverlayCopy = OverlayCopy {
     transcribing: "Transkribiere…",
     refining: "Bearbeite Text…",
     saving_audio: "Speichere Audiodatei…",
-    step_one: "1 von 2",
     step_two: "2 von 2",
     pasted: "Eingefügt",
     copied: "Kopiert",
@@ -132,7 +115,7 @@ pub const fn is_recording_clock_state(state: AppState) -> bool {
 }
 
 /// One overlay frame: bar mode, optional outcome badge, text, hint, meta, and action.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct OverlayContent {
     pub bars: OverlayBarMode,
     pub text: String,
@@ -140,11 +123,9 @@ pub struct OverlayContent {
     pub hint: String,
     /// Name of the outcome; empty while a recording is in progress.
     pub badge: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tone: Option<OverlayTone>,
     pub dismissible: bool,
     pub meta: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub action: Option<OverlayAction>,
 }
 
@@ -165,18 +146,6 @@ impl OverlayContent {
             (None, _) => (OverlayIcon::Waveform, MUTED_TEXT_COLOR),
         }
     }
-}
-
-/// Build a `TRANSCRIBING` payload signaling whether a `REFINING` phase follows.
-pub fn transcribing_status(detail: Option<&str>, refine: bool) -> Option<String> {
-    if !refine {
-        return detail.map(ToOwned::to_owned);
-    }
-    let base = detail.filter(|s| !s.is_empty()).unwrap_or("Transcribing");
-    Some(format!(
-        "{}{THEN_REFINING}",
-        base.trim_end_matches([' ', '.', '…'])
-    ))
 }
 
 fn truncate_overlay_text(text: &str, max_chars: usize) -> String {
@@ -237,15 +206,12 @@ fn error_text(detail: &str, max_chars: usize) -> String {
     }
     let raw_label = build_daemon_status_label(AppState::Error, detail, true, max_chars);
     let normalized = normalize_daemon_status_text(Some(&raw_label));
-    let label = if !normalized.is_empty()
-        && (normalized != detail
-            || FRIENDLY_ERROR_LABELS.contains(&normalized.to_lowercase().as_str()))
-    {
-        normalized
+    let label = if normalized.is_empty() {
+        detail
     } else {
-        detail.to_string()
+        &normalized
     };
-    truncate_overlay_text(strip_error_prefix(&label), max_chars)
+    truncate_overlay_text(strip_error_prefix(label), max_chars)
 }
 
 /// German text for an error `message` built by [`error_text`]. Details without a known
@@ -512,9 +478,6 @@ pub fn describe_overlay_content(
             let text = truncate_overlay_text(&ensure_progress_ellipsis(&label), max_chars);
             progress(OverlayBarMode::Line, &text, "")
         }
-        AppState::Transcribing if detail.ends_with(THEN_REFINING) => {
-            progress(OverlayBarMode::Phase1, copy.transcribing, copy.step_one)
-        }
         AppState::Transcribing => progress(OverlayBarMode::Line, copy.transcribing, ""),
         AppState::Refining => progress(OverlayBarMode::Phase2, copy.refining, copy.step_two),
         AppState::Done => done_content(&detail, lang),
@@ -539,16 +502,10 @@ mod tests {
 
     #[test]
     fn transcribing_and_refining_phases_and_done_outcomes_match_contract() {
-        assert_eq!(
-            transcribing_status(Some("Deepgram"), false),
-            Some("Deepgram".to_string())
-        );
-        let marked = transcribing_status(Some("Deepgram…"), true).unwrap();
-        assert_eq!(marked, "Deepgram, then refining");
-
-        let phase1 = describe_overlay_content(AppState::Transcribing, Some(&marked), 72);
-        assert_eq!(phase1.bars, OverlayBarMode::Phase1);
-        assert_eq!(phase1.meta, "1 of 2");
+        let transcribing = describe_overlay_content(AppState::Transcribing, Some("Deepgram"), 72);
+        assert_eq!(transcribing.bars, OverlayBarMode::Line);
+        assert_eq!(transcribing.text, "Transcribing…");
+        assert_eq!(transcribing.meta, "");
 
         let phase2 = describe_overlay_content(AppState::Refining, None, 72);
         assert_eq!(phase2.bars, OverlayBarMode::Phase2);
@@ -634,13 +591,6 @@ mod tests {
                 "",
                 "Lade parakeet (1/3, 45%)…",
                 "",
-            ),
-            (
-                AppState::Transcribing,
-                Some("Transcribing, then refining"),
-                "",
-                "Transkribiere…",
-                "1 von 2",
             ),
             (AppState::Refining, None, "", "Bearbeite Text…", "2 von 2"),
             (

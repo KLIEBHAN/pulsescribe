@@ -80,8 +80,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::model::{
-    OverlayActionEvent, OverlayBody, OverlayCommand, OverlayModel, OverlaySnapshot, OverlayText,
-    OverlayTimerMode,
+    OverlayBody, OverlayCommand, OverlayModel, OverlaySnapshot, OverlayText, OverlayTimerMode,
 };
 use crate::{OverlayHandle, OverlaySink};
 
@@ -112,7 +111,7 @@ const MAX_PAINT_RETRIES: u8 = 20;
 
 static CLASS_SEQ: AtomicIsize = AtomicIsize::new(1);
 
-type ActionCallback = Arc<dyn Fn(OverlayActionEvent) + Send + Sync>;
+type ActionCallback = Arc<dyn Fn(OverlayAction) + Send + Sync>;
 
 #[derive(Debug, Clone, Copy)]
 struct DipRect {
@@ -299,7 +298,7 @@ pub struct WindowsOverlay {
 impl WindowsOverlay {
     /// Spawn the Windows overlay UI thread and return `(WindowsOverlay, OverlayHandle)`.
     pub fn spawn(
-        on_action: impl Fn(OverlayActionEvent) + Send + Sync + 'static,
+        on_action: impl Fn(OverlayAction) + Send + Sync + 'static,
     ) -> Result<(Self, OverlayHandle), String> {
         let queue = Arc::new(SharedQueue::new()?);
         let handle = OverlayHandle::from_sink(Arc::new(WindowsOverlaySink {
@@ -332,11 +331,6 @@ impl WindowsOverlay {
                 Err("Windows overlay thread exited before completing initialization".to_owned())
             }
         }
-    }
-
-    /// Return a cloneable handle for pushing daemon events to this overlay.
-    pub fn handle(&self) -> OverlayHandle {
-        self.handle.clone()
     }
 }
 
@@ -964,25 +958,25 @@ impl WindowState {
     }
 
     /// Resolve a left click, synchronously dismiss the currently displayed message (never racing
-    /// with a newer `ApplyState` waiting in the queue), and return `(callback, event)` to invoke
-    /// AFTER dropping `RefMut`.
+    /// with a newer `ApplyState` waiting in the queue), and return `(callback, action)` to invoke
+    /// AFTER dropping `RefMut` when the action button was clicked.
     fn on_left_click(
         &mut self,
         client_x_px: i32,
         client_y_px: i32,
-    ) -> Option<(ActionCallback, OverlayActionEvent)> {
+    ) -> Option<(ActionCallback, OverlayAction)> {
         if !self.is_interactive || self.shutting_down {
             return None;
         }
         let (x, y) = self.card_point(client_x_px, client_y_px);
 
-        let event = if let Some((_, action)) = self.button_hit.filter(|(r, _)| r.contains(x, y)) {
-            Some(OverlayActionEvent::Open(action))
-        } else if self.dismiss_hit_rect.is_some_and(|r| r.contains(x, y)) {
-            Some(OverlayActionEvent::Dismissed)
-        } else {
-            None
-        }?;
+        let action = self
+            .button_hit
+            .filter(|(r, _)| r.contains(x, y))
+            .map(|(_, action)| action);
+        if action.is_none() && !self.dismiss_hit_rect.is_some_and(|r| r.contains(x, y)) {
+            return None;
+        }
 
         let now = Instant::now();
         if self
@@ -996,7 +990,7 @@ impl WindowState {
             self.dismiss_hit_rect = None;
             self.set_interactive(false);
         }
-        Some((Arc::clone(&self.on_action), event))
+        action.map(|action| (Arc::clone(&self.on_action), action))
     }
 
     /// Convert window pixels to DIPs relative to the top left corner of the card.
@@ -1699,14 +1693,9 @@ unsafe fn draw_meter(
                 brush,
             );
         }
-        OverlayBarMode::Phase1 | OverlayBarMode::Phase2 => {
-            let (c1, c2) = mode.phase_step_colors().unwrap_or(("#ececec", "#3a3a3a"));
-            let step1_hex = if animations_enabled && mode == OverlayBarMode::Phase1 {
-                SHIMMER_ACTIVE_STEP_COLOR
-            } else {
-                c1
-            };
-            let step2_hex = if animations_enabled && mode == OverlayBarMode::Phase2 {
+        OverlayBarMode::Phase2 => {
+            let (step1_hex, c2) = mode.phase_step_colors().unwrap_or(("#6f6f6f", "#ececec"));
+            let step2_hex = if animations_enabled {
                 SHIMMER_ACTIVE_STEP_COLOR
             } else {
                 c2
