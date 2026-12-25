@@ -788,19 +788,11 @@ impl PromptsStore {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::{SystemTime, UNIX_EPOCH};
 
-    fn unique_store(tag: &str) -> (PromptsStore, PathBuf) {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let dir = std::env::temp_dir().join(format!(
-            "pulsescribe-core-prompts-{tag}-{}-{nanos}",
-            std::process::id()
-        ));
-        fs::create_dir_all(&dir).unwrap();
-        (PromptsStore::new(&dir), dir)
+    fn temp_store() -> (PromptsStore, tempfile::TempDir) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = PromptsStore::new(dir.path());
+        (store, dir)
     }
 
     #[test]
@@ -868,7 +860,7 @@ mod tests {
 
     #[test]
     fn store_loads_partial_falls_back_on_corrupt_and_resets() {
-        let (store, dir) = unique_store("lifecycle");
+        let (store, dir) = temp_store();
         assert_eq!(store.load(), PromptsConfig::defaults());
 
         let mut overrides = PromptOverrides::default();
@@ -894,7 +886,7 @@ mod tests {
         );
 
         // Malformed TOML falls back to defaults silently.
-        let prompts_path = dir.join("prompts.toml");
+        let prompts_path = dir.path().join("prompts.toml");
         fs::write(&prompts_path, "[prompts.email\nbroken =").unwrap();
         store.invalidate_cache();
         assert_eq!(store.load(), PromptsConfig::defaults());
@@ -904,8 +896,6 @@ mod tests {
         assert!(!prompts_path.exists());
         // Idempotent second reset succeeds.
         store.reset_to_defaults().unwrap();
-
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -964,8 +954,8 @@ mod tests {
     fn load_does_not_cache_transient_io_failures() {
         use std::os::unix::fs::PermissionsExt;
 
-        let (store, dir) = unique_store("transient-io");
-        let path = dir.join("prompts.toml");
+        let (store, dir) = temp_store();
+        let path = dir.path().join("prompts.toml");
         fs::write(&path, "[prompts.chat]\nprompt = \"Custom chat\"\n").unwrap();
 
         fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).unwrap();
@@ -977,8 +967,6 @@ mod tests {
         } else {
             fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
         }
-
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[cfg(unix)]
@@ -989,14 +977,8 @@ mod tests {
         let mode_of =
             |path: &std::path::Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
 
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let dir = std::env::temp_dir().join(format!(
-            "pulsescribe-core-prompts-perms-{}-{nanos}",
-            std::process::id()
-        ));
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("config");
         let store = PromptsStore::new(&dir);
         let prompts_path = dir.join("prompts.toml");
 
@@ -1017,7 +999,5 @@ mod tests {
         store.save_overrides(&ov).unwrap();
         assert_eq!(mode_of(&dir), 0o700);
         assert_eq!(mode_of(&prompts_path), 0o600);
-
-        let _ = fs::remove_dir_all(&dir);
     }
 }

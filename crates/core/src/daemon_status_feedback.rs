@@ -595,6 +595,93 @@ mod tests {
     use super::*;
 
     #[test]
+    fn infer_daemon_status_error_maps_all_error_codes() {
+        let cases = [
+            (None, None),
+            (Some("   "), None),
+            (
+                Some("DEEPGRAM_API_KEY not configured"),
+                Some((
+                    DaemonErrorCode::MissingApiKey,
+                    "DEEPGRAM_API_KEY not configured",
+                )),
+            ),
+            (
+                Some("Already recording"),
+                Some((DaemonErrorCode::Busy, "Already recording")),
+            ),
+            (
+                Some("Transcription timed out after 30s"),
+                Some((
+                    DaemonErrorCode::Timeout,
+                    "Transcription timed out after 30s",
+                )),
+            ),
+            (
+                Some("Unbekannter Refine-Provider 'bar'"),
+                Some((
+                    DaemonErrorCode::InvalidProvider,
+                    "Unbekannter Refine-Provider 'bar'",
+                )),
+            ),
+            (
+                Some("Input Monitoring permission missing"),
+                Some((
+                    DaemonErrorCode::InputMonitoring,
+                    "Input Monitoring permission missing",
+                )),
+            ),
+            (
+                Some("Accessibility access permission required"),
+                Some((
+                    DaemonErrorCode::AccessibilityPermission,
+                    "Accessibility access permission required",
+                )),
+            ),
+            (
+                Some("Microphone permission denied"),
+                Some((
+                    DaemonErrorCode::MicrophonePermission,
+                    "Microphone permission denied",
+                )),
+            ),
+            (
+                Some("WASAPI audio input device disconnected"),
+                Some((
+                    DaemonErrorCode::MicrophoneUnavailable,
+                    "WASAPI audio input device disconnected",
+                )),
+            ),
+            (
+                Some("WebSocket connection failed"),
+                Some((DaemonErrorCode::Connection, "WebSocket connection failed")),
+            ),
+            (
+                Some("  WebSocket\n  connection   failed  "),
+                Some((DaemonErrorCode::Connection, "WebSocket connection failed")),
+            ),
+            (
+                Some("Missing dependency: ffmpeg"),
+                Some((
+                    DaemonErrorCode::MissingDependency,
+                    "Missing dependency: ffmpeg",
+                )),
+            ),
+            (
+                Some("Unexpected backend failure"),
+                Some((DaemonErrorCode::Unknown, "Unexpected backend failure")),
+            ),
+        ];
+
+        for (input, expected) in cases {
+            let inferred = infer_daemon_status_error(input);
+            let actual = inferred.map(|e| (e.code, e.detail));
+            let expected = expected.map(|(code, detail)| (code, Some(detail.to_string())));
+            assert_eq!(actual, expected, "input={input:?}");
+        }
+    }
+
+    #[test]
     fn error_classification_and_structured_errors_match_contract() {
         let err = DaemonStatusError::new(
             DaemonErrorCode::InvalidProvider,
