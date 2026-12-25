@@ -1,16 +1,12 @@
 //! Shared mathematical animation model for PulseScribe recording overlays.
 //!
-//! Mirrors `ui/animation.py`: two-layer level smoothing, Adaptive Gain Control (AGC),
-//! traveling wave + Gaussian envelope for `AppState::Recording`, fixed linear meter
-//! for `AppState::Listening`, and zero-allocation `[f64; BAR_COUNT]` frames.
+//! Two-layer level smoothing, Adaptive Gain Control (AGC), traveling wave +
+//! Gaussian envelope for `AppState::Recording`, fixed linear meter for
+//! `AppState::Listening`, and zero-allocation `[f64; BAR_COUNT]` frames.
 
 use std::f64::consts::{FRAC_PI_2, TAU};
 
 use crate::state::AppState;
-
-/// Target animation refresh rate for the recording overlay.
-pub const FPS: u32 = 60;
-pub const FRAME_MS: u32 = 1000 / FPS;
 
 /// Bar geometry constants (pixels).
 pub const BAR_COUNT: usize = 10;
@@ -19,7 +15,7 @@ pub const BAR_GAP: f64 = 3.0;
 pub const BAR_MIN_HEIGHT: f64 = 3.0;
 pub const BAR_MAX_HEIGHT: f64 = 24.0;
 
-/// Audio thresholds mirrored from `config.py` for the fixed listening meter.
+/// Audio thresholds for the fixed listening meter.
 pub const VAD_THRESHOLD: f64 = 0.010;
 pub const LISTENING_NOISE_GATE: f64 = 0.0015;
 
@@ -58,11 +54,9 @@ pub const LISTENING_LEVEL_SPAN: f64 = 8.4;
 pub const LISTENING_LEVEL_EPSILON: f64 = 0.03;
 
 const CENTER_INDEX: f64 = (BAR_COUNT - 1) as f64 / 2.0;
+const LISTENING_SPAN: f64 = VAD_THRESHOLD - LISTENING_NOISE_GATE;
 
 fn gaussian(distance: f64, sigma: f64) -> f64 {
-    if sigma <= 0.0 {
-        return 0.0;
-    }
     let x = distance / sigma;
     (-0.5 * x * x).exp()
 }
@@ -70,9 +64,6 @@ fn gaussian(distance: f64, sigma: f64) -> f64 {
 /// Symmetric height emphasis factors (center bars taller than edges).
 pub fn height_factors() -> [f64; BAR_COUNT] {
     let mut factors = [1.0; BAR_COUNT];
-    if BAR_COUNT <= 1 {
-        return factors;
-    }
     for (i, slot) in factors.iter_mut().enumerate() {
         let emphasis = (((i as f64 - CENTER_INDEX).abs() / CENTER_INDEX) * FRAC_PI_2)
             .cos()
@@ -82,9 +73,7 @@ pub fn height_factors() -> [f64; BAR_COUNT] {
     factors
 }
 
-/// Static low listening row heights at zero level (`round(BAR_MIN_HEIGHT + 5 * f)`).
-pub fn listening_bar_rest_heights() -> [f64; BAR_COUNT] {
-    let factors = height_factors();
+fn listening_bar_rest_heights_from(factors: &[f64; BAR_COUNT]) -> [f64; BAR_COUNT] {
     let mut rest = [BAR_MIN_HEIGHT; BAR_COUNT];
     for i in 0..BAR_COUNT {
         rest[i] = (BAR_MIN_HEIGHT + 5.0 * factors[i]).round_ties_even();
@@ -92,46 +81,34 @@ pub fn listening_bar_rest_heights() -> [f64; BAR_COUNT] {
     rest
 }
 
+/// Static low listening row heights at zero level (`round(BAR_MIN_HEIGHT + 5 * f)`).
+pub fn listening_bar_rest_heights() -> [f64; BAR_COUNT] {
+    listening_bar_rest_heights_from(&height_factors())
+}
+
 /// Map raw RMS to `0.0..=1.0` for the listening row on a fixed linear scale without AGC.
 pub fn listening_level(rms: f64) -> f64 {
     if !rms.is_finite() {
         return 0.0;
     }
-    let span = VAD_THRESHOLD - LISTENING_NOISE_GATE;
-    if span <= 0.0 {
-        return 0.0;
-    }
-    ((rms - LISTENING_NOISE_GATE) / span).clamp(0.0, 1.0)
+    ((rms - LISTENING_NOISE_GATE) / LISTENING_SPAN).clamp(0.0, 1.0)
 }
 
 /// Listening row heights for a `0.0..=1.0` `listening_level` (rest heights at `<= 0.0`).
 pub fn listening_bar_heights(level: f64) -> [f64; BAR_COUNT] {
-    let rest = listening_bar_rest_heights();
-    if !level.is_finite() || level <= 0.0 {
-        return rest;
-    }
     let factors = height_factors();
+    let mut heights = listening_bar_rest_heights_from(&factors);
+    if !level.is_finite() || level <= 0.0 {
+        return heights;
+    }
     let scale = level.min(1.0) * LISTENING_LEVEL_SPAN;
-    let mut heights = [0.0; BAR_COUNT];
     for i in 0..BAR_COUNT {
-        heights[i] = rest[i] + scale * factors[i];
+        heights[i] += scale * factors[i];
     }
     heights
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct FrameCacheKey {
-    is_recording: bool,
-    t_bits: u64,
-    level_bits: u64,
-}
-
-fn canonical_bits(value: f64) -> u64 {
-    let normalized = if value == 0.0 { 0.0 } else { value };
-    normalized.to_bits()
-}
-
-/// Encapsulates smoothing, AGC, and cached frame math for the recording overlay.
+/// Encapsulates smoothing, AGC, and frame math for the recording overlay.
 #[derive(Debug, Clone)]
 pub struct AnimationLogic {
     smoothed_level: f64,
@@ -139,7 +116,6 @@ pub struct AnimationLogic {
     agc_peak: f64,
     normalized_level: f64,
     height_factors: [f64; BAR_COUNT],
-    frame_cache: Option<(FrameCacheKey, [f64; BAR_COUNT])>,
 }
 
 impl Default for AnimationLogic {
@@ -156,7 +132,6 @@ impl AnimationLogic {
             agc_peak: AGC_MIN_PEAK,
             normalized_level: 0.0,
             height_factors: height_factors(),
-            frame_cache: None,
         }
     }
 
@@ -172,10 +147,6 @@ impl AnimationLogic {
         self.normalized_level
     }
 
-    pub fn agc_peak(&self) -> f64 {
-        self.agc_peak
-    }
-
     /// Update the two-layer audio level smoother, clamping out-of-range and non-finite inputs.
     pub fn update_level(&mut self, target_level: f64) {
         let target = if target_level.is_finite() {
@@ -183,13 +154,6 @@ impl AnimationLogic {
         } else {
             0.0
         };
-
-        if !self.smoothed_level.is_finite() {
-            self.smoothed_level = 0.0;
-        }
-        if !self.level_smoothed.is_finite() {
-            self.level_smoothed = 0.0;
-        }
 
         let alpha = if target > self.smoothed_level {
             SMOOTHING_ALPHA_RISE
@@ -204,18 +168,10 @@ impl AnimationLogic {
             LEVEL_SMOOTHING_FALL
         };
         self.level_smoothed += alpha2 * (self.smoothed_level - self.level_smoothed);
-        self.frame_cache = None;
     }
 
     /// Update Adaptive Gain Control and compute `normalized_level`.
     pub fn update_agc(&mut self) {
-        if !self.level_smoothed.is_finite() {
-            self.level_smoothed = 0.0;
-        }
-        if !self.agc_peak.is_finite() {
-            self.agc_peak = AGC_MIN_PEAK;
-        }
-
         let gated = (self.level_smoothed - VISUAL_NOISE_GATE).max(0.0);
         if gated > self.agc_peak {
             self.agc_peak = gated;
@@ -224,15 +180,10 @@ impl AnimationLogic {
         }
 
         let reference_peak = (self.agc_peak * AGC_HEADROOM).max(AGC_MIN_PEAK);
-        let normalized = if reference_peak > 0.0 {
-            gated / reference_peak
-        } else {
-            0.0
-        };
+        let normalized = gated / reference_peak;
 
         let shaped = normalized.min(1.0).powf(VISUAL_EXPONENT) * VISUAL_GAIN;
         self.normalized_level = shaped.min(1.0);
-        self.frame_cache = None;
     }
 
     /// Listening row heights derived from the smoothed level (call `update_level` first).
@@ -246,36 +197,18 @@ impl AnimationLogic {
             <= LISTENING_LEVEL_EPSILON
     }
 
-    /// Return cached normalized `[0.0..=1.0]` bar values for the given time `t` and `state`.
-    pub fn calculate_frame_normalized(&mut self, t: f64, state: AppState) -> [f64; BAR_COUNT] {
-        let is_recording = state == AppState::Recording;
-        let effective_level = if is_recording {
-            self.normalized_level
-        } else {
-            0.0
-        };
-        let key = FrameCacheKey {
-            is_recording,
-            t_bits: canonical_bits(t),
-            level_bits: canonical_bits(effective_level),
-        };
-        if let Some((cached_key, cached_values)) = self.frame_cache {
-            if cached_key == key {
-                return cached_values;
-            }
-        }
-        let values = if is_recording {
+    /// Return normalized `[0.0..=1.0]` bar values for the given time `t` and `state`.
+    pub fn calculate_frame_normalized(&self, t: f64, state: AppState) -> [f64; BAR_COUNT] {
+        if state == AppState::Recording {
             self.build_recording_frame_values(t)
         } else {
             [0.0; BAR_COUNT]
-        };
-        self.frame_cache = Some((key, values));
-        values
+        }
     }
 
     /// Return concrete pixel bar heights for all bars in one call.
     pub fn calculate_frame_heights(
-        &mut self,
+        &self,
         t: f64,
         state: AppState,
         min_height: f64,
@@ -291,22 +224,6 @@ impl AnimationLogic {
             heights[i] = min_height + height_range * normalized[i];
         }
         heights
-    }
-
-    /// Return the pixel bar height for index `i` using default min/max bar heights.
-    pub fn calculate_bar_height(&mut self, i: usize, t: f64, state: AppState) -> f64 {
-        if i >= BAR_COUNT {
-            return BAR_MIN_HEIGHT;
-        }
-        self.calculate_frame_heights(t, state, BAR_MIN_HEIGHT, BAR_MAX_HEIGHT)[i]
-    }
-
-    /// Return the normalized `0.0..=1.0` height for index `i`.
-    pub fn calculate_bar_normalized(&mut self, i: usize, t: f64, state: AppState) -> f64 {
-        if i >= BAR_COUNT {
-            return 0.0;
-        }
-        self.calculate_frame_normalized(t, state)[i]
     }
 
     fn build_recording_frame_values(&self, t: f64) -> [f64; BAR_COUNT] {

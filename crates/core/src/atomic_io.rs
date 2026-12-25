@@ -1,7 +1,7 @@
 //! Crash-safe atomic file writing helpers.
 //!
-//! Mirrors `utils/atomic_io.py`: writes to a sibling temporary file in the same
-//! directory and atomically renames it into place so config files are never truncated.
+//! Writes to a sibling temporary file in the same directory and atomically
+//! renames it into place so config files are never truncated.
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
@@ -34,7 +34,7 @@ pub fn write_text_atomic_restricted(path: &Path, content: &str) -> io::Result<()
         tmp_file.write_all(content.as_bytes())?;
         tmp_file.sync_all()?;
         drop(tmp_file);
-        replace_file(&tmp_path, path)
+        fs::rename(&tmp_path, path)
     })();
 
     if let Err(err) = write_result {
@@ -70,10 +70,6 @@ fn create_unique_temp_file(parent: &Path, file_name: &str) -> io::Result<(File, 
         io::ErrorKind::AlreadyExists,
         "failed to allocate unique temporary file for atomic write",
     ))
-}
-
-fn replace_file(tmp_path: &Path, target: &Path) -> io::Result<()> {
-    fs::rename(tmp_path, target)
 }
 
 #[cfg(test)]

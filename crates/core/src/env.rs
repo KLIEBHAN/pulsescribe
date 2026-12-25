@@ -1,6 +1,4 @@
 //! `.env` parsing, formatting, precedence resolution, and line-preserving updates.
-//!
-//! Mirrors `utils/env.py` and the `.env` mutation helpers in `utils/preferences.py`.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::OsString;
@@ -21,8 +19,6 @@ pub enum EnvError {
 }
 
 /// Parse common boolean string representations (`1/true/yes/on`, `0/false/no/off`).
-///
-/// Mirrors `utils.env.parse_bool`.
 pub fn parse_bool(value: Option<&str>) -> Option<bool> {
     let normalized = value?.trim().to_ascii_lowercase();
     match normalized.as_str() {
@@ -32,13 +28,6 @@ pub fn parse_bool(value: Option<&str>) -> Option<bool> {
     }
 }
 
-/// Parse a trimmed base-10 integer from an optional environment value.
-///
-/// Mirrors `utils.env.get_env_int`.
-pub fn parse_int(value: Option<&str>) -> Option<i64> {
-    value?.trim().parse::<i64>().ok()
-}
-
 /// Parse one `.env` line with `python-dotenv`-compatible `export`, quote, and inline comment handling.
 ///
 /// Delegates to [`parse_dotenv_line`] so read and write paths parse assignments identically.
@@ -46,9 +35,7 @@ pub fn parse_env_line(raw_line: &str) -> Option<(String, String)> {
     parse_dotenv_line(raw_line)
 }
 
-/// Parse one `.env` line with `python-dotenv`-compatible key and quote handling.
-///
-/// Mirrors `utils.env.parse_env_line_with_dotenv`:
+/// Parse one `.env` line with `python-dotenv`-compatible key and quote handling:
 /// - accepts `export` followed by spaces or tabs,
 /// - strips single quotes around assignment keys (`'OPENAI_API_KEY'=secret`),
 /// - unescapes double-quoted (`\"`, `\\`, `\n`, `\r`, `\t`) and single-quoted values.
@@ -231,8 +218,6 @@ fn expand_dotenv_variables(
 }
 
 /// Format one canonical `KEY=value` line, single-quoting values with dotenv syntax.
-///
-/// Mirrors `utils.preferences._format_env_assignment`.
 pub fn format_env_assignment(key: &str, value: &str) -> Result<String, EnvError> {
     if key.trim().is_empty() || key.contains('=') || key.contains('\n') || key.contains('\r') {
         return Err(EnvError::InvalidKey);
@@ -251,8 +236,7 @@ pub fn format_env_assignment(key: &str, value: &str) -> Result<String, EnvError>
 
 /// Read one `.env` file via the lightweight line parser (lossy UTF-8 tolerant).
 ///
-/// Mirrors `utils.env.read_env_file_values`. When `first_wins` is `true`, duplicate
-/// keys keep their first definition (matching `preferences.read_env_file`).
+/// When `first_wins` is `true`, duplicate keys keep their first definition.
 pub fn read_env_file_values(path: &Path, first_wins: bool) -> BTreeMap<String, String> {
     let bytes = match fs::read(path) {
         Ok(bytes) => bytes,
@@ -279,8 +263,6 @@ pub fn parse_env_str(content: &str, first_wins: bool) -> BTreeMap<String, String
 
 /// Parse `.env` text with `python-dotenv` variable expansion (`${VAR}`, `${VAR:-default}`),
 /// keeping `PULSESCRIBE_INPUT_DEVICE` strictly literal.
-///
-/// Mirrors `utils.env._read_dotenv_values`.
 pub fn parse_dotenv_str(
     content: &str,
     process_env: &BTreeMap<String, String>,
@@ -316,8 +298,6 @@ pub fn read_dotenv_values(
 }
 
 /// Collect `.env` values with precedence `local < user` and dotenv variable expansion.
-///
-/// Mirrors `utils.env.collect_env_values`.
 pub fn collect_env_values(
     user_config_dir: &Path,
     local_env_path: Option<&Path>,
@@ -375,9 +355,7 @@ where
         .collect()
 }
 
-/// Apply `.env` updates in file order, then append new keys in update order.
-///
-/// Mirrors `utils.preferences._apply_env_updates_to_lines`:
+/// Apply `.env` updates in file order, then append new keys in update order:
 /// - Uses `parse_dotenv_line` for assignment-key matching (including single-quoted keys
 ///   and `export` with tabs/spaces).
 /// - Batch updates (`preserve_following_duplicates == false`) canonicalize assignments

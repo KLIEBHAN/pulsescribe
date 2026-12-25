@@ -1,8 +1,7 @@
 //! Shared custom vocabulary loader and validator (`~/.pulsescribe/vocabulary.json`).
 //!
-//! Mirrors `utils/vocabulary.py` with instance-scoped file-signature caching,
-//! serialized read-modify-write persistence, `0600` atomic writes on Unix, and
-//! preservation of unknown top-level JSON keys for Python coexistence.
+//! Instance-scoped file-signature caching, serialized read-modify-write persistence,
+//! `0600` atomic writes on Unix, and preservation of unknown top-level JSON keys.
 
 use std::collections::HashSet;
 use std::fs::File;
@@ -42,12 +41,6 @@ pub struct VocabularyInputAnalysis {
     pub duplicate_count: usize,
     pub exceeds_local_limit: bool,
     pub exceeds_deepgram_limit: bool,
-}
-
-impl VocabularyInputAnalysis {
-    pub fn keyword_count(&self) -> usize {
-        self.keywords.len()
-    }
 }
 
 /// Loaded or persisted vocabulary JSON state together with validation issues
@@ -93,137 +86,7 @@ struct CachedVocabulary {
     issues: Vec<String>,
 }
 
-/// Non-Cherokee Unicode scalar values whose full case folding (CaseFolding.txt C+F)
-/// differs from `char::to_lowercase()`, sorted by codepoint for binary search.
-const CASEFOLD_OVERRIDES: &[(char, &str)] = &[
-    ('\u{00B5}', "\u{03BC}"),
-    ('\u{00DF}', "ss"),
-    ('\u{0149}', "\u{02BC}n"),
-    ('\u{017F}', "s"),
-    ('\u{01F0}', "j\u{030C}"),
-    ('\u{0345}', "\u{03B9}"),
-    ('\u{0390}', "\u{03B9}\u{0308}\u{0301}"),
-    ('\u{03B0}', "\u{03C5}\u{0308}\u{0301}"),
-    ('\u{03C2}', "\u{03C3}"),
-    ('\u{03D0}', "\u{03B2}"),
-    ('\u{03D1}', "\u{03B8}"),
-    ('\u{03D5}', "\u{03C6}"),
-    ('\u{03D6}', "\u{03C0}"),
-    ('\u{03F0}', "\u{03BA}"),
-    ('\u{03F1}', "\u{03C1}"),
-    ('\u{03F5}', "\u{03B5}"),
-    ('\u{0587}', "\u{0565}\u{0582}"),
-    ('\u{1C80}', "\u{0432}"),
-    ('\u{1C81}', "\u{0434}"),
-    ('\u{1C82}', "\u{043E}"),
-    ('\u{1C83}', "\u{0441}"),
-    ('\u{1C84}', "\u{0442}"),
-    ('\u{1C85}', "\u{0442}"),
-    ('\u{1C86}', "\u{044A}"),
-    ('\u{1C87}', "\u{0463}"),
-    ('\u{1C88}', "\u{A64B}"),
-    ('\u{1E96}', "h\u{0331}"),
-    ('\u{1E97}', "t\u{0308}"),
-    ('\u{1E98}', "w\u{030A}"),
-    ('\u{1E99}', "y\u{030A}"),
-    ('\u{1E9A}', "a\u{02BE}"),
-    ('\u{1E9B}', "\u{1E61}"),
-    ('\u{1E9E}', "ss"),
-    ('\u{1F50}', "\u{03C5}\u{0313}"),
-    ('\u{1F52}', "\u{03C5}\u{0313}\u{0300}"),
-    ('\u{1F54}', "\u{03C5}\u{0313}\u{0301}"),
-    ('\u{1F56}', "\u{03C5}\u{0313}\u{0342}"),
-    ('\u{1F80}', "\u{1F00}\u{03B9}"),
-    ('\u{1F81}', "\u{1F01}\u{03B9}"),
-    ('\u{1F82}', "\u{1F02}\u{03B9}"),
-    ('\u{1F83}', "\u{1F03}\u{03B9}"),
-    ('\u{1F84}', "\u{1F04}\u{03B9}"),
-    ('\u{1F85}', "\u{1F05}\u{03B9}"),
-    ('\u{1F86}', "\u{1F06}\u{03B9}"),
-    ('\u{1F87}', "\u{1F07}\u{03B9}"),
-    ('\u{1F88}', "\u{1F00}\u{03B9}"),
-    ('\u{1F89}', "\u{1F01}\u{03B9}"),
-    ('\u{1F8A}', "\u{1F02}\u{03B9}"),
-    ('\u{1F8B}', "\u{1F03}\u{03B9}"),
-    ('\u{1F8C}', "\u{1F04}\u{03B9}"),
-    ('\u{1F8D}', "\u{1F05}\u{03B9}"),
-    ('\u{1F8E}', "\u{1F06}\u{03B9}"),
-    ('\u{1F8F}', "\u{1F07}\u{03B9}"),
-    ('\u{1F90}', "\u{1F20}\u{03B9}"),
-    ('\u{1F91}', "\u{1F21}\u{03B9}"),
-    ('\u{1F92}', "\u{1F22}\u{03B9}"),
-    ('\u{1F93}', "\u{1F23}\u{03B9}"),
-    ('\u{1F94}', "\u{1F24}\u{03B9}"),
-    ('\u{1F95}', "\u{1F25}\u{03B9}"),
-    ('\u{1F96}', "\u{1F26}\u{03B9}"),
-    ('\u{1F97}', "\u{1F27}\u{03B9}"),
-    ('\u{1F98}', "\u{1F20}\u{03B9}"),
-    ('\u{1F99}', "\u{1F21}\u{03B9}"),
-    ('\u{1F9A}', "\u{1F22}\u{03B9}"),
-    ('\u{1F9B}', "\u{1F23}\u{03B9}"),
-    ('\u{1F9C}', "\u{1F24}\u{03B9}"),
-    ('\u{1F9D}', "\u{1F25}\u{03B9}"),
-    ('\u{1F9E}', "\u{1F26}\u{03B9}"),
-    ('\u{1F9F}', "\u{1F27}\u{03B9}"),
-    ('\u{1FA0}', "\u{1F60}\u{03B9}"),
-    ('\u{1FA1}', "\u{1F61}\u{03B9}"),
-    ('\u{1FA2}', "\u{1F62}\u{03B9}"),
-    ('\u{1FA3}', "\u{1F63}\u{03B9}"),
-    ('\u{1FA4}', "\u{1F64}\u{03B9}"),
-    ('\u{1FA5}', "\u{1F65}\u{03B9}"),
-    ('\u{1FA6}', "\u{1F66}\u{03B9}"),
-    ('\u{1FA7}', "\u{1F67}\u{03B9}"),
-    ('\u{1FA8}', "\u{1F60}\u{03B9}"),
-    ('\u{1FA9}', "\u{1F61}\u{03B9}"),
-    ('\u{1FAA}', "\u{1F62}\u{03B9}"),
-    ('\u{1FAB}', "\u{1F63}\u{03B9}"),
-    ('\u{1FAC}', "\u{1F64}\u{03B9}"),
-    ('\u{1FAD}', "\u{1F65}\u{03B9}"),
-    ('\u{1FAE}', "\u{1F66}\u{03B9}"),
-    ('\u{1FAF}', "\u{1F67}\u{03B9}"),
-    ('\u{1FB2}', "\u{1F70}\u{03B9}"),
-    ('\u{1FB3}', "\u{03B1}\u{03B9}"),
-    ('\u{1FB4}', "\u{03AC}\u{03B9}"),
-    ('\u{1FB6}', "\u{03B1}\u{0342}"),
-    ('\u{1FB7}', "\u{03B1}\u{0342}\u{03B9}"),
-    ('\u{1FBC}', "\u{03B1}\u{03B9}"),
-    ('\u{1FBE}', "\u{03B9}"),
-    ('\u{1FC2}', "\u{1F74}\u{03B9}"),
-    ('\u{1FC3}', "\u{03B7}\u{03B9}"),
-    ('\u{1FC4}', "\u{03AE}\u{03B9}"),
-    ('\u{1FC6}', "\u{03B7}\u{0342}"),
-    ('\u{1FC7}', "\u{03B7}\u{0342}\u{03B9}"),
-    ('\u{1FCC}', "\u{03B7}\u{03B9}"),
-    ('\u{1FD2}', "\u{03B9}\u{0308}\u{0300}"),
-    ('\u{1FD3}', "\u{03B9}\u{0308}\u{0301}"),
-    ('\u{1FD6}', "\u{03B9}\u{0342}"),
-    ('\u{1FD7}', "\u{03B9}\u{0308}\u{0342}"),
-    ('\u{1FE2}', "\u{03C5}\u{0308}\u{0300}"),
-    ('\u{1FE3}', "\u{03C5}\u{0308}\u{0301}"),
-    ('\u{1FE4}', "\u{03C1}\u{0313}"),
-    ('\u{1FE6}', "\u{03C5}\u{0342}"),
-    ('\u{1FE7}', "\u{03C5}\u{0308}\u{0342}"),
-    ('\u{1FF2}', "\u{1F7C}\u{03B9}"),
-    ('\u{1FF3}', "\u{03C9}\u{03B9}"),
-    ('\u{1FF4}', "\u{03CE}\u{03B9}"),
-    ('\u{1FF6}', "\u{03C9}\u{0342}"),
-    ('\u{1FF7}', "\u{03C9}\u{0342}\u{03B9}"),
-    ('\u{1FFC}', "\u{03C9}\u{03B9}"),
-    ('\u{FB00}', "ff"),
-    ('\u{FB01}', "fi"),
-    ('\u{FB02}', "fl"),
-    ('\u{FB03}', "ffi"),
-    ('\u{FB04}', "ffl"),
-    ('\u{FB05}', "st"),
-    ('\u{FB06}', "st"),
-    ('\u{FB13}', "\u{0574}\u{0576}"),
-    ('\u{FB14}', "\u{0574}\u{0565}"),
-    ('\u{FB15}', "\u{0574}\u{056B}"),
-    ('\u{FB16}', "\u{057E}\u{0576}"),
-    ('\u{FB17}', "\u{0574}\u{056D}"),
-];
-
-/// Full Unicode case-folding key matching Python `str.casefold()`.
+/// Case-folding key for keyword deduplication and fuzzy matching.
 pub(crate) fn casefold_key(keyword: &str) -> String {
     if keyword.is_ascii() {
         return keyword.to_ascii_lowercase();
@@ -231,54 +94,18 @@ pub(crate) fn casefold_key(keyword: &str) -> String {
     let mut out = String::with_capacity(keyword.len());
     for ch in keyword.chars() {
         match ch {
-            '\u{13A0}'..='\u{13F5}' => out.push(ch),
-            '\u{13F8}'..='\u{13FD}' => {
-                if let Some(folded) = char::from_u32(ch as u32 - 8) {
-                    out.push(folded);
-                }
-            }
-            '\u{AB70}'..='\u{ABBF}' => {
-                if let Some(folded) = char::from_u32(ch as u32 - 0x97D0) {
-                    out.push(folded);
-                }
-            }
-            _ => {
-                if let Ok(idx) = CASEFOLD_OVERRIDES.binary_search_by_key(&ch, |&(k, _)| k) {
-                    out.push_str(CASEFOLD_OVERRIDES[idx].1);
-                } else {
-                    out.extend(ch.to_lowercase());
-                }
-            }
+            'ß' | 'ẞ' => out.push_str("ss"),
+            'ſ' => out.push('s'),
+            'ﬀ' => out.push_str("ff"),
+            'ﬁ' => out.push_str("fi"),
+            'ﬂ' => out.push_str("fl"),
+            'ﬃ' => out.push_str("ffi"),
+            'ﬄ' => out.push_str("ffl"),
+            'ﬅ' | 'ﬆ' => out.push_str("st"),
+            _ => out.extend(ch.to_lowercase()),
         }
     }
     out
-}
-
-fn split_lines(text: &str) -> Vec<&str> {
-    let bytes = text.as_bytes();
-    let mut lines = Vec::new();
-    let mut start = 0;
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'\n' {
-            lines.push(&text[start..i]);
-            i += 1;
-            start = i;
-        } else if bytes[i] == b'\r' {
-            lines.push(&text[start..i]);
-            i += 1;
-            if i < bytes.len() && bytes[i] == b'\n' {
-                i += 1;
-            }
-            start = i;
-        } else {
-            i += 1;
-        }
-    }
-    if start < bytes.len() {
-        lines.push(&text[start..]);
-    }
-    lines
 }
 
 fn dedupe_keywords(keywords: Vec<String>) -> Vec<String> {
@@ -401,16 +228,11 @@ pub fn split_vocabulary_text(raw_text: Option<&str>) -> Vec<String> {
     let Some(raw) = raw_text else {
         return Vec::new();
     };
-    let mut parts = Vec::new();
-    for line in split_lines(raw) {
-        for chunk in line.split(',') {
-            let keyword = chunk.trim();
-            if !keyword.is_empty() {
-                parts.push(keyword.to_string());
-            }
-        }
-    }
-    parts
+    raw.split(['\n', '\r', ','])
+        .map(str::trim)
+        .filter(|keyword| !keyword.is_empty())
+        .map(ToOwned::to_owned)
+        .collect()
 }
 
 /// Analyze vocabulary editor text using the same normalization and warnings as persistence.
@@ -487,22 +309,7 @@ impl VocabularyStore {
         let vocab_file = self.paths.vocabulary_file();
         let stat_signature = match build_file_signature(&vocab_file) {
             Ok(sig) => sig,
-            Err(err) if err.kind() == io::ErrorKind::NotFound => {
-                self.invalidate_cache();
-                return VocabularyState {
-                    data: empty_vocabulary_object(),
-                    issues: Vec::new(),
-                    signature: None,
-                };
-            }
-            Err(err) => {
-                self.invalidate_cache();
-                return VocabularyState {
-                    data: empty_vocabulary_object(),
-                    issues: vec![format!("The vocabulary file could not be read: {err}")],
-                    signature: None,
-                };
-            }
+            Err(err) => return self.read_error_state(err),
         };
 
         {
@@ -522,44 +329,17 @@ impl VocabularyStore {
         // read errors are never cached and concurrent replacements stay consistent.
         let mut file = match File::open(&vocab_file) {
             Ok(file) => file,
-            Err(err) if err.kind() == io::ErrorKind::NotFound => {
-                self.invalidate_cache();
-                return VocabularyState {
-                    data: empty_vocabulary_object(),
-                    issues: Vec::new(),
-                    signature: None,
-                };
-            }
-            Err(err) => {
-                self.invalidate_cache();
-                return VocabularyState {
-                    data: empty_vocabulary_object(),
-                    issues: vec![format!("The vocabulary file could not be read: {err}")],
-                    signature: None,
-                };
-            }
+            Err(err) => return self.read_error_state(err),
         };
 
         let signature = match file.metadata() {
             Ok(meta) => file_signature_from_metadata(&meta),
-            Err(err) => {
-                self.invalidate_cache();
-                return VocabularyState {
-                    data: empty_vocabulary_object(),
-                    issues: vec![format!("The vocabulary file could not be read: {err}")],
-                    signature: None,
-                };
-            }
+            Err(err) => return self.read_error_state(err),
         };
 
         let mut raw_bytes = Vec::new();
         if let Err(err) = file.read_to_end(&mut raw_bytes) {
-            self.invalidate_cache();
-            return VocabularyState {
-                data: empty_vocabulary_object(),
-                issues: vec![format!("The vocabulary file could not be read: {err}")],
-                signature: None,
-            };
+            return self.read_error_state(err);
         }
 
         let (data, issues) = match String::from_utf8(raw_bytes) {
@@ -578,19 +358,23 @@ impl VocabularyStore {
         }
     }
 
-    /// Load the normalized vocabulary JSON object (always containing `"keywords"`).
-    pub fn load(&self) -> Map<String, Value> {
-        self.load_state().data
+    fn read_error_state(&self, err: io::Error) -> VocabularyState {
+        self.invalidate_cache();
+        let issues = if err.kind() == io::ErrorKind::NotFound {
+            Vec::new()
+        } else {
+            vec![format!("The vocabulary file could not be read: {err}")]
+        };
+        VocabularyState {
+            data: empty_vocabulary_object(),
+            issues,
+            signature: None,
+        }
     }
 
     /// Load only the normalized keyword strings.
     pub fn load_keywords(&self) -> Vec<String> {
         self.load_state().keywords()
-    }
-
-    /// Validate the vocabulary file and return warning messages.
-    pub fn validate(&self) -> Vec<String> {
-        self.load_state().issues
     }
 
     /// Normalize and persist keywords atomically (`0600` on Unix), preserving unknown
@@ -663,11 +447,6 @@ impl VocabularyStore {
         })
     }
 
-    /// Normalize and persist keywords atomically.
-    pub fn save<S: AsRef<str>>(&self, keywords: &[S]) -> Result<(), VocabularyError> {
-        self.save_state(keywords).map(|_| ())
-    }
-
     fn update_cache(&self, signature: FileSignature, data: &Map<String, Value>, issues: &[String]) {
         let mut guard = self.cache.lock().unwrap_or_else(|e| e.into_inner());
         *guard = Some(CachedVocabulary {
@@ -716,7 +495,7 @@ mod tests {
         );
         assert_eq!(analysis.input_count, 9);
         assert_eq!(analysis.duplicate_count, 4);
-        assert_eq!(analysis.keyword_count(), 5);
+        assert_eq!(analysis.keywords.len(), 5);
         assert_eq!(analysis.issues, vec!["4 duplicate keywords found."]);
         assert!(!analysis.exceeds_local_limit);
         assert!(!analysis.exceeds_deepgram_limit);
@@ -735,7 +514,7 @@ mod tests {
     fn store_preserves_extra_fields_skips_noop_and_handles_corrupt_files() {
         let (store, dir) = unique_store("store");
         assert!(store.load_keywords().is_empty());
-        assert!(store.validate().is_empty());
+        assert!(store.load_state().issues.is_empty());
 
         fs::write(
             store.paths().vocabulary_file(),
@@ -773,7 +552,7 @@ mod tests {
             .unwrap();
         assert_eq!(noop.signature, Some(sig_before));
         assert_eq!(noop.issues, vec!["1 duplicate keywords found."]);
-        assert!(store.validate().is_empty());
+        assert!(store.load_state().issues.is_empty());
 
         // Corrupt UTF-8 and corrupt JSON recover safely.
         fs::write(store.paths().vocabulary_file(), [0xff, 0xfe, 0x00]).unwrap();
@@ -787,7 +566,7 @@ mod tests {
         let repaired = store.save_state::<&str>(&[]).unwrap();
         assert!(repaired.keywords().is_empty());
         assert!(repaired.issues.is_empty());
-        assert!(store.validate().is_empty());
+        assert!(store.load_state().issues.is_empty());
 
         let _ = fs::remove_dir_all(&dir);
     }
@@ -829,7 +608,7 @@ mod tests {
             let load_err = store.load_state();
             assert!(load_err.keywords().is_empty());
             assert_eq!(load_err.signature, None);
-            assert!(store.save(&["NewWord"]).is_err());
+            assert!(store.save_state(&["NewWord"]).is_err());
 
             // After restoring read permissions, load retries cleanly and extra_field is intact.
             fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();

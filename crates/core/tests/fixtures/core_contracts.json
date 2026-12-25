@@ -528,16 +528,6 @@
       "input": "WebSocket connection failed",
       "expected_code": "connection",
       "expected_detail": "WebSocket connection failed"
-    },
-    {
-      "input": "No module named 'sounddevice'",
-      "expected_code": "microphone_unavailable",
-      "expected_detail": "No module named 'sounddevice'"
-    },
-    {
-      "input": "module 'x' has no attribute 'y'",
-      "expected_code": "unknown",
-      "expected_detail": "module 'x' has no attribute 'y'"
     }
   ],
   "hotkey_macos_validation": [

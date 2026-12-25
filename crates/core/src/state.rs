@@ -1,6 +1,4 @@
 //! Core daemon lifecycle states and structured status errors.
-//!
-//! Mirrors `utils/state.py` so Python and Rust share identical wire/display values.
 
 use std::fmt;
 
@@ -25,23 +23,6 @@ pub enum AppState {
     Error,
 }
 
-impl AppState {
-    /// Canonical snake_case identifier matching `utils.state.AppState.value`.
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Idle => "idle",
-            Self::Loading => "loading",
-            Self::Listening => "listening",
-            Self::Recording => "recording",
-            Self::Transcribing => "transcribing",
-            Self::Refining => "refining",
-            Self::Done => "done",
-            Self::NoSpeech => "no_speech",
-            Self::Error => "error",
-        }
-    }
-}
-
 /// Structured error categories surfaced by the dictation daemon.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -60,7 +41,7 @@ pub enum DaemonErrorCode {
 }
 
 impl DaemonErrorCode {
-    /// Canonical snake_case identifier matching `utils.state.DaemonErrorCode.value`.
+    /// Canonical snake_case identifier for this error category.
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::MissingApiKey => "missing_api_key",
@@ -74,30 +55,6 @@ impl DaemonErrorCode {
             Self::Connection => "connection",
             Self::MissingDependency => "missing_dependency",
             Self::Unknown => "unknown",
-        }
-    }
-}
-
-/// Event kinds exchanged between the dictation daemon and UI surfaces.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum MessageType {
-    StatusUpdate,
-    TranscriptResult,
-    AudioLevel,
-    Error,
-    /// Live text of a recording that is still running.
-    InterimText,
-}
-
-impl MessageType {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::StatusUpdate => "status_update",
-            Self::TranscriptResult => "transcript_result",
-            Self::AudioLevel => "audio_level",
-            Self::Error => "error",
-            Self::InterimText => "interim_text",
         }
     }
 }
@@ -129,21 +86,3 @@ impl fmt::Display for DaemonStatusError {
 }
 
 impl std::error::Error for DaemonStatusError {}
-
-/// Typed message envelope mirroring `utils.state.DaemonMessage`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DaemonMessage<T = serde_json::Value> {
-    #[serde(rename = "type")]
-    pub message_type: MessageType,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub payload: Option<T>,
-}
-
-impl<T> DaemonMessage<T> {
-    pub fn new(message_type: MessageType, payload: Option<T>) -> Self {
-        Self {
-            message_type,
-            payload,
-        }
-    }
-}

@@ -1,9 +1,7 @@
-//! Transcript history storage (`~/.pulsescribe/history.jsonl`), rotation, and viewers.
+//! Transcript history storage (`~/.pulsescribe/history.jsonl`), rotation, and readers.
 //!
-//! Mirrors `utils/history.py` and the tail/offset readers in `utils/log_tail.py`:
-//! serialized rotation + append under a per-store write mutex, bounded tail-first
-//! reads with full-read fallback, incremental offset reads, and display/welcome
-//! formatting matching both Windows and macOS history views.
+//! Serialized rotation + append under a per-store write mutex and bounded
+//! tail-first reads with full-read fallback.
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
@@ -11,13 +9,14 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use chrono::Local;
+use serde::Serialize;
 use serde_json::{Map, Value};
 use thiserror::Error;
 
 use crate::atomic_io::write_text_atomic_restricted;
-use crate::paths::{build_file_signature, AppPaths, FileSignature};
+use crate::paths::AppPaths;
 
-/// Default history file rotation threshold (10 MiB, matching `MAX_HISTORY_SIZE_MB = 10`).
+/// Default history file rotation threshold (10 MiB).
 pub const MAX_HISTORY_SIZE_MB: usize = 10;
 pub const MAX_HISTORY_SIZE_BYTES: usize = MAX_HISTORY_SIZE_MB * 1024 * 1024;
 
@@ -43,21 +42,26 @@ pub struct HistorySaveOutcome {
     /// `false` if the input text was empty and nothing was written.
     pub saved: bool,
     /// Optional maintenance warning if size-based rotation could not complete.
-    /// Callers can retry maintenance via `HistoryStore::rotate_if_needed()` without
-    /// appending the transcript a second time.
     pub rotation_warning: Option<String>,
 }
 
+fn is_none_or_empty(value: &Option<String>) -> bool {
+    value.as_deref().is_none_or(str::is_empty)
+}
+
 /// One persisted JSONL transcript record in `~/.pulsescribe/history.jsonl`.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct TranscriptEntry {
     pub timestamp: String,
     pub text: String,
+    #[serde(skip_serializing_if = "is_none_or_empty")]
     pub mode: Option<String>,
+    #[serde(skip_serializing_if = "is_none_or_empty")]
     pub language: Option<String>,
+    #[serde(skip_serializing_if = "is_none_or_empty")]
     pub app: Option<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub refined: bool,
-    pub extra: Map<String, Value>,
 }
 
 impl TranscriptEntry {
@@ -89,95 +93,44 @@ impl TranscriptEntry {
             language: non_empty_opt(language),
             app: non_empty_opt(app_context),
             refined,
-            extra: Map::new(),
         }
     }
 
-    /// Parse any JSON object into a `TranscriptEntry`, ignoring non-object payloads
-    /// and tolerating missing/legacy fields just like Python's `_coerce_transcript_entry`.
-    pub fn from_json_value(value: Value) -> Option<Self> {
-        let Value::Object(mut obj) = value else {
-            return None;
-        };
-
-        let timestamp = obj
-            .remove("timestamp")
-            .map(value_to_string_or_empty)
-            .unwrap_or_default();
-        let text = obj
-            .remove("text")
-            .map(value_to_string_or_empty)
-            .unwrap_or_default();
-        let mode = obj
-            .remove("mode")
-            .map(value_to_string_or_empty)
-            .filter(|s| !s.is_empty());
-        let language = obj
-            .remove("language")
-            .map(value_to_string_or_empty)
-            .filter(|s| !s.is_empty());
-        let app = obj
-            .remove("app")
-            .map(value_to_string_or_empty)
-            .filter(|s| !s.is_empty());
-        let refined = obj.remove("refined").is_some_and(value_is_truthy);
-
-        Some(Self {
-            timestamp,
-            text,
-            mode,
-            language,
-            app,
-            refined,
-            extra: obj,
-        })
-    }
-
     /// Parse a single JSONL line into a `TranscriptEntry`, returning `None` for
-    /// blank lines, malformed JSON, or non-object JSON values.
+    /// blank lines, malformed JSON, or non-object JSON values while tolerating
+    /// legacy string/bool/number/missing fields.
     pub fn from_json_line(line: &str) -> Option<Self> {
         let trimmed = line.trim();
         if trimmed.is_empty() {
             return None;
         }
-        let value: Value = serde_json::from_str(trimmed).ok()?;
-        Self::from_json_value(value)
-    }
+        let Value::Object(mut obj) = serde_json::from_str::<Value>(trimmed).ok()? else {
+            return None;
+        };
+        let take_str = |obj: &mut Map<String, Value>, key: &str| {
+            obj.remove(key)
+                .map(value_to_string_or_empty)
+                .unwrap_or_default()
+        };
+        let take_opt = |obj: &mut Map<String, Value>, key: &str| {
+            obj.remove(key)
+                .map(value_to_string_or_empty)
+                .filter(|s| !s.is_empty())
+        };
 
-    /// Convert to a JSON object omitting empty optional fields and `refined == false`.
-    pub fn to_json_value(&self) -> Value {
-        let mut obj = Map::new();
-        obj.insert(
-            "timestamp".to_string(),
-            Value::String(self.timestamp.clone()),
-        );
-        obj.insert("text".to_string(), Value::String(self.text.clone()));
-        if let Some(mode) = self.mode.as_deref().filter(|s| !s.is_empty()) {
-            obj.insert("mode".to_string(), Value::String(mode.to_string()));
-        }
-        if let Some(language) = self.language.as_deref().filter(|s| !s.is_empty()) {
-            obj.insert("language".to_string(), Value::String(language.to_string()));
-        }
-        if let Some(app) = self.app.as_deref().filter(|s| !s.is_empty()) {
-            obj.insert("app".to_string(), Value::String(app.to_string()));
-        }
-        if self.refined {
-            obj.insert("refined".to_string(), Value::Bool(true));
-        }
-        for (key, value) in &self.extra {
-            if !matches!(
-                key.as_str(),
-                "timestamp" | "text" | "mode" | "language" | "app" | "refined"
-            ) {
-                obj.insert(key.clone(), value.clone());
-            }
-        }
-        Value::Object(obj)
+        Some(Self {
+            timestamp: take_str(&mut obj, "timestamp"),
+            text: take_str(&mut obj, "text"),
+            mode: take_opt(&mut obj, "mode"),
+            language: take_opt(&mut obj, "language"),
+            app: take_opt(&mut obj, "app"),
+            refined: obj.remove("refined").is_some_and(value_is_truthy),
+        })
     }
 
     /// Serialize as a single compact UTF-8 JSON line (without trailing newline).
     pub fn to_json_line(&self) -> Result<String, HistoryError> {
-        Ok(serde_json::to_string(&self.to_json_value())?)
+        Ok(serde_json::to_string(self)?)
     }
 }
 
@@ -204,33 +157,6 @@ fn value_is_truthy(value: Value) -> bool {
         Value::Array(a) => !a.is_empty(),
         Value::Object(o) => !o.is_empty(),
     }
-}
-
-fn split_lines(text: &str) -> Vec<&str> {
-    let bytes = text.as_bytes();
-    let mut lines = Vec::new();
-    let mut start = 0;
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'\n' {
-            lines.push(&text[start..i]);
-            i += 1;
-            start = i;
-        } else if bytes[i] == b'\r' {
-            lines.push(&text[start..i]);
-            i += 1;
-            if i < bytes.len() && bytes[i] == b'\n' {
-                i += 1;
-            }
-            start = i;
-        } else {
-            i += 1;
-        }
-    }
-    if start < bytes.len() {
-        lines.push(&text[start..]);
-    }
-    lines
 }
 
 /// Keep the newest JSONL lines that still fit within `max_size_bytes`.
@@ -328,10 +254,7 @@ fn read_tail_lines(
     }
 
     let text = String::from_utf8_lossy(&data);
-    let mut lines: Vec<String> = split_lines(&text)
-        .into_iter()
-        .map(ToOwned::to_owned)
-        .collect();
+    let mut lines: Vec<String> = text.lines().map(ToOwned::to_owned).collect();
     if truncated_from_start && !matches!(data.first(), Some(b'\n' | b'\r')) && !lines.is_empty() {
         lines.remove(0);
     }
@@ -377,15 +300,6 @@ impl HistoryStore {
             max_size_bytes: max_size_bytes.max(1),
             write_lock: Mutex::new(()),
         }
-    }
-
-    /// Create a store pointing at the current user's `~/.pulsescribe/`.
-    pub fn default_user() -> Option<Self> {
-        AppPaths::default_user().map(|paths| Self {
-            paths,
-            max_size_bytes: MAX_HISTORY_SIZE_BYTES,
-            write_lock: Mutex::new(()),
-        })
     }
 
     pub fn paths(&self) -> &AppPaths {
@@ -462,13 +376,6 @@ impl HistoryStore {
         })
     }
 
-    /// Run size-based history rotation under the write lock without appending a new entry.
-    /// Returns `Ok(true)` if the file was rewritten to drop older entries, `Ok(false)` otherwise.
-    pub fn rotate_if_needed(&self) -> Result<bool, HistoryError> {
-        let _write_guard = self.write_lock.lock().unwrap_or_else(|e| e.into_inner());
-        self.rotate_if_needed_locked(&self.paths.history_file())
-    }
-
     fn rotate_if_needed_locked(&self, history_file: &Path) -> Result<bool, HistoryError> {
         let meta = match fs::metadata(history_file) {
             Ok(meta) => meta,
@@ -482,7 +389,7 @@ impl HistoryStore {
 
         let raw_bytes = fs::read(history_file)?;
         let raw_text = String::from_utf8_lossy(&raw_bytes);
-        let lines: Vec<&str> = split_lines(&raw_text);
+        let lines: Vec<&str> = raw_text.lines().collect();
         let kept = select_recent_lines_within_bytes(&lines, self.max_size_bytes);
         if !kept.is_empty() && kept.len() < lines.len() {
             let mut content = kept.join("\n");
@@ -494,30 +401,14 @@ impl HistoryStore {
         Ok(false)
     }
 
-    /// Return up to `count` most recent valid transcript entries (newest first)
-    /// together with the observed file signature.
-    pub fn get_recent_transcripts_with_signature(
-        &self,
-        count: usize,
-    ) -> (Vec<TranscriptEntry>, Option<FileSignature>) {
-        if count == 0 {
-            return (Vec::new(), None);
-        }
-
-        let history_file = self.paths.history_file();
-        let Ok(signature) = build_file_signature(&history_file) else {
-            return (Vec::new(), None);
-        };
-
-        let entries = self
-            .load_recent_entries(&history_file, count)
-            .unwrap_or_default();
-        (entries, Some(signature))
-    }
-
     /// Return up to `count` most recent valid transcript entries (newest first).
     pub fn get_recent_transcripts(&self, count: usize) -> Vec<TranscriptEntry> {
-        self.get_recent_transcripts_with_signature(count).0
+        if count == 0 {
+            return Vec::new();
+        }
+        let history_file = self.paths.history_file();
+        self.load_recent_entries(&history_file, count)
+            .unwrap_or_default()
     }
 
     fn load_recent_entries(
@@ -539,52 +430,8 @@ impl HistoryStore {
 
         let full_bytes = fs::read(history_file)?;
         let full_text = String::from_utf8_lossy(&full_bytes);
-        let full_lines = split_lines(&full_text);
+        let full_lines: Vec<&str> = full_text.lines().collect();
         Ok(parse_recent_entries(&full_lines, count))
-    }
-
-    /// Read newly appended transcript entries starting at `start_offset` in file order.
-    ///
-    /// Returns an empty list if the file is missing, unchanged, or if the appended
-    /// delta exceeds `max_bytes` (signaling callers to fall back to a tail reload).
-    pub fn read_transcripts_from_offset(
-        &self,
-        start_offset: u64,
-        max_bytes: Option<usize>,
-    ) -> Vec<TranscriptEntry> {
-        if max_bytes == Some(0) {
-            return Vec::new();
-        }
-        let history_file = self.paths.history_file();
-        let Ok(mut file) = File::open(&history_file) else {
-            return Vec::new();
-        };
-        let Ok(file_size) = file.seek(SeekFrom::End(0)) else {
-            return Vec::new();
-        };
-        if start_offset >= file_size {
-            return Vec::new();
-        }
-        let read_size = file_size - start_offset;
-        if let Some(limit) = max_bytes {
-            if read_size > limit as u64 {
-                return Vec::new();
-            }
-        }
-        if file.seek(SeekFrom::Start(start_offset)).is_err() {
-            return Vec::new();
-        }
-
-        let mut buf = Vec::with_capacity(usize::try_from(read_size).unwrap_or(0));
-        if file.take(read_size).read_to_end(&mut buf).is_err() {
-            return Vec::new();
-        }
-
-        let text = String::from_utf8_lossy(&buf);
-        split_lines(&text)
-            .into_iter()
-            .filter_map(TranscriptEntry::from_json_line)
-            .collect()
     }
 
     /// Remove the newest matching transcript entry atomically under the serialized write lock.
@@ -600,7 +447,7 @@ impl HistoryStore {
         };
 
         let raw_text = String::from_utf8_lossy(&raw_bytes);
-        let mut lines: Vec<&str> = split_lines(&raw_text);
+        let mut lines: Vec<&str> = raw_text.lines().collect();
         let mut removed = false;
         for idx in (0..lines.len()).rev() {
             if let Some(entry) = TranscriptEntry::from_json_line(lines[idx]) {
@@ -731,7 +578,7 @@ mod tests {
     }
 
     #[test]
-    fn save_load_offset_and_clear_roundtrip() {
+    fn save_load_delete_and_clear_roundtrip() {
         let (store, dir) = unique_store("roundtrip", MAX_HISTORY_SIZE_BYTES);
 
         let empty_outcome = store
@@ -752,7 +599,6 @@ mod tests {
             .unwrap();
         assert!(first_outcome.saved);
         assert_eq!(first_outcome.rotation_warning, None);
-        let first_offset = fs::metadata(store.paths().history_file()).unwrap().len();
 
         let second_outcome = store
             .save_transcript("Second line", Some(""), Some(""), false, Some(""))
@@ -760,8 +606,7 @@ mod tests {
         assert!(second_outcome.saved);
         assert_eq!(second_outcome.rotation_warning, None);
 
-        let (recent, sig) = store.get_recent_transcripts_with_signature(10);
-        assert!(sig.is_some());
+        let recent = store.get_recent_transcripts(10);
         assert_eq!(recent.len(), 2);
         assert_eq!(recent[0].text, "Second line");
         assert_eq!(recent[0].mode, None);
@@ -771,14 +616,6 @@ mod tests {
         assert_eq!(recent[1].language.as_deref(), Some("en"));
         assert_eq!(recent[1].app.as_deref(), Some("Slack"));
         assert!(recent[1].refined);
-
-        // Incremental read from offset returns only the appended entry in file order.
-        let appended = store.read_transcripts_from_offset(first_offset, Some(4096));
-        assert_eq!(appended.len(), 1);
-        assert_eq!(appended[0].text, "Second line");
-        assert!(store
-            .read_transcripts_from_offset(first_offset, Some(4))
-            .is_empty());
 
         // Delete removes exactly the matching entry and keeps the others.
         let (first_ts, first_text) = (recent[1].timestamp.clone(), recent[1].text.clone());
@@ -864,9 +701,11 @@ mod tests {
             let recent = store.get_recent_transcripts(10);
             assert_eq!(recent[0].text, "second-entry-triggers-rotation");
 
-            // Restoring directory permissions allows maintenance rotation without re-appending.
+            // Restoring directory permissions allows rotation to succeed.
             fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
-            assert!(store.rotate_if_needed().unwrap());
+            assert!(store
+                .rotate_if_needed_locked(&store.paths().history_file())
+                .unwrap());
             let after_rotate = store.get_recent_transcripts(10);
             assert_eq!(after_rotate.len(), 1);
             assert_eq!(after_rotate[0].text, "second-entry-triggers-rotation");
@@ -1033,7 +872,7 @@ mod tests {
         fs::write(&history_path, oversized).unwrap();
         fs::set_permissions(&history_path, fs::Permissions::from_mode(0o644)).unwrap();
         assert_eq!(mode_of(&history_path), 0o644);
-        assert!(store.rotate_if_needed().unwrap());
+        assert!(store.rotate_if_needed_locked(&history_path).unwrap());
         assert_eq!(mode_of(&history_path), 0o600);
 
         let _ = fs::remove_dir_all(&dir);
