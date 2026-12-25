@@ -350,7 +350,7 @@ PulseScribe 2.4.2 – Fast preview and layout polish
         );
 
         // 2. Desktop UI fallback version constant must match workspace Cargo.toml version,
-        //    and app.js must consume it instead of hardcoding version literals.
+        //    and UI modules must consume it instead of hardcoding version literals.
         let api_js = std::fs::read_to_string(manifest_dir.join("ui/api.js"))
             .expect("read apps/desktop/ui/api.js");
         let expected_const = format!("export const FALLBACK_APP_VERSION = \"{pkg_version}\";");
@@ -359,15 +359,28 @@ PulseScribe 2.4.2 – Fast preview and layout polish
             "apps/desktop/ui/api.js must declare `{expected_const}`"
         );
 
-        let app_js = std::fs::read_to_string(manifest_dir.join("ui/app.js"))
-            .expect("read apps/desktop/ui/app.js");
+        let ui_dir = manifest_dir.join("ui");
+        let mut references_fallback = false;
+        for entry in std::fs::read_dir(&ui_dir).expect("read apps/desktop/ui") {
+            let path = entry.expect("read apps/desktop/ui entry").path();
+            if path.extension().and_then(|e| e.to_str()) != Some("js") {
+                continue;
+            }
+            let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            let content = std::fs::read_to_string(&path)
+                .unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
+            assert!(
+                !content.contains("app.version || \""),
+                "{} must not hardcode fallback version literals",
+                path.display()
+            );
+            if file_name != "api.js" && content.contains("FALLBACK_APP_VERSION") {
+                references_fallback = true;
+            }
+        }
         assert!(
-            app_js.contains("FALLBACK_APP_VERSION"),
-            "apps/desktop/ui/app.js must reference FALLBACK_APP_VERSION"
-        );
-        assert!(
-            !app_js.contains("app.version || \""),
-            "apps/desktop/ui/app.js must not hardcode fallback version literals"
+            references_fallback,
+            "at least one apps/desktop/ui/*.js module (other than api.js) must reference FALLBACK_APP_VERSION"
         );
 
         // 3. Stable releases must have matching release notes (`docs/releases/vX.Y.Z.md`)
