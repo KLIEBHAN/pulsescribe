@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock, RwLockReadGuard};
 
 use pulsescribe_core::paths::AppPaths;
+use pulsescribe_core::{lock_unpoisoned, read_unpoisoned, write_unpoisoned};
 use serde::{Deserialize, Serialize};
 
 use crate::cache::{InstalledModel, ModelCache};
@@ -152,7 +153,7 @@ impl LocalAsrManager {
     /// Unload any cached local ASR engine (both offline and streaming preview) to release RAM.
     pub fn unload(&self) {
         let evicted = {
-            let mut guard = self.active.lock().unwrap_or_else(|e| e.into_inner());
+            let mut guard = lock_unpoisoned(&self.active);
             guard.generation = guard.generation.wrapping_add(1);
             guard.slot.take()
         };
@@ -166,10 +167,7 @@ impl LocalAsrManager {
         #[cfg(feature = "local-sherpa")]
         {
             let evicted = {
-                let mut guard = self
-                    .streaming_preview
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner());
+                let mut guard = lock_unpoisoned(&self.streaming_preview);
                 guard.generation = guard.generation.wrapping_add(1);
                 guard.model.take()
             };
@@ -179,7 +177,7 @@ impl LocalAsrManager {
 
     /// Return the currently loaded offline model identifier, if any.
     pub fn loaded_model_id(&self) -> Option<String> {
-        let guard = self.active.lock().unwrap_or_else(|e| e.into_inner());
+        let guard = lock_unpoisoned(&self.active);
         guard.slot.as_ref().map(|slot| slot.key.model_id.clone())
     }
 
@@ -281,28 +279,19 @@ impl LocalAsrManager {
 
             let model = 'load: {
                 let expected_gen = {
-                    let guard = self
-                        .streaming_preview
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner());
+                    let guard = lock_unpoisoned(&self.streaming_preview);
                     if let Some(cached) = guard.model.as_ref() {
                         break 'load Arc::clone(cached);
                     }
                     guard.generation
                 };
 
-                let load_guard = self
-                    .streaming_load_gate
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner());
+                let load_guard = lock_unpoisoned(&self.streaming_load_gate);
                 if cancel_flag.is_some_and(|f| f.load(Ordering::Acquire)) {
                     return Err(LocalAsrError::Cancelled);
                 }
                 {
-                    let guard = self
-                        .streaming_preview
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner());
+                    let guard = lock_unpoisoned(&self.streaming_preview);
                     if let Some(cached) = guard.model.as_ref() {
                         break 'load Arc::clone(cached);
                     }
@@ -328,10 +317,7 @@ impl LocalAsrManager {
                 }
 
                 let still_current = {
-                    let mut guard = self
-                        .streaming_preview
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner());
+                    let mut guard = lock_unpoisoned(&self.streaming_preview);
                     if guard.generation == expected_gen {
                         guard.model = Some(Arc::clone(&loaded));
                         true
@@ -497,7 +483,7 @@ impl LocalAsrManager {
     }
 
     fn cached_engine_or_gen(&self, key: &LoadedEngineKey) -> Result<Arc<dyn LocalAsrEngine>, u64> {
-        let guard = self.active.lock().unwrap_or_else(|e| e.into_inner());
+        let guard = lock_unpoisoned(&self.active);
         if let Some(slot) = guard.slot.as_ref() {
             if slot.key == *key {
                 return Ok(Arc::clone(&slot.engine));
@@ -527,7 +513,7 @@ impl LocalAsrManager {
             // Fast path: cache hit under shared `in_use` guard without waiting on `load_gate`.
             // Capture `expected_gen` before waiting on `load_gate` so a concurrent `unload()`
             // prevents a queued pre-unload request from repopulating the cache.
-            let read_guard = self.in_use.read().unwrap_or_else(|e| e.into_inner());
+            let read_guard = read_unpoisoned(&self.in_use);
             let expected_gen = match self.cached_engine_or_gen(key) {
                 Ok(engine) => return Ok((engine, read_guard)),
                 Err(gen) => gen,
@@ -535,7 +521,7 @@ impl LocalAsrManager {
             drop(read_guard);
 
             // Serialize cache misses so two concurrent loads never double peak RAM.
-            let load_guard = self.load_gate.lock().unwrap_or_else(|e| e.into_inner());
+            let load_guard = lock_unpoisoned(&self.load_gate);
             if cancel_flag.is_some_and(|f| f.load(Ordering::Acquire)) {
                 return Err(LocalAsrError::Cancelled);
             }
@@ -553,13 +539,13 @@ impl LocalAsrManager {
 
             // Wait for any in-flight `transcribe()` calls to drop their `Arc` before evicting
             // the previous model and allocating replacement weights.
-            let write_guard = self.in_use.write().unwrap_or_else(|e| e.into_inner());
+            let write_guard = write_unpoisoned(&self.in_use);
             if cancel_flag.is_some_and(|f| f.load(Ordering::Acquire)) {
                 return Err(LocalAsrError::Cancelled);
             }
 
             let evicted = {
-                let mut guard = self.active.lock().unwrap_or_else(|e| e.into_inner());
+                let mut guard = lock_unpoisoned(&self.active);
                 if guard.generation != expected_gen {
                     drop(guard);
                     drop(write_guard);
@@ -574,7 +560,7 @@ impl LocalAsrManager {
             let engine = self.execute_load_plan(&plan)?;
             let cancelled_during_load = cancel_flag.is_some_and(|f| f.load(Ordering::Acquire));
             {
-                let mut guard = self.active.lock().unwrap_or_else(|e| e.into_inner());
+                let mut guard = lock_unpoisoned(&self.active);
                 if guard.generation == expected_gen && !cancelled_during_load {
                     guard.slot = Some(LoadedEngineSlot {
                         key: key.clone(),
@@ -592,7 +578,7 @@ impl LocalAsrManager {
                 drop(load_guard);
                 return Err(LocalAsrError::Cancelled);
             }
-            let read_guard = self.in_use.read().unwrap_or_else(|e| e.into_inner());
+            let read_guard = read_unpoisoned(&self.in_use);
             drop(load_guard);
 
             return Ok((engine, read_guard));

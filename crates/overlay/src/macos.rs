@@ -42,6 +42,7 @@ use objc2_quartz_core::{
     CAAnimation, CABasicAnimation, CAGradientLayer, CALayer, CAMediaTiming, CATransaction,
 };
 use pulsescribe_core::animation::{BAR_COUNT, BAR_GAP, BAR_MIN_HEIGHT, BAR_WIDTH};
+use pulsescribe_core::lock_unpoisoned;
 use pulsescribe_core::overlay_style::{
     clock_width, compute_overlay_layout, hex_to_rgb, OverlayAction, OverlayBarMode, OverlayIcon,
     OverlayLayoutParams, ShimmerTrack, BACKGROUND_COLOR, BAR_AREA_WIDTH, BODY_FONT_SIZE,
@@ -108,23 +109,23 @@ impl SharedQueue {
     }
 
     fn attach_wakeup(&self, run_loop: CFRetained<CFRunLoop>, source: CFRetained<CFRunLoopSource>) {
-        let mut guard = self.wakeup.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = lock_unpoisoned(&self.wakeup);
         *guard = Some(SendRunLoopWakeup { run_loop, source });
     }
 
     fn close(&self) {
         {
-            let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            let mut inner = lock_unpoisoned(&self.inner);
             inner.closed = true;
             inner.commands.clear();
         }
-        let mut guard = self.wakeup.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = lock_unpoisoned(&self.wakeup);
         *guard = None;
     }
 
     fn push(&self, cmd: OverlayCommand) {
         {
-            let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            let mut inner = lock_unpoisoned(&self.inner);
             if inner.closed {
                 return;
             }
@@ -136,7 +137,7 @@ impl SharedQueue {
             }
             inner.commands.push_back(cmd);
         }
-        let guard = self.wakeup.lock().unwrap_or_else(|e| e.into_inner());
+        let guard = lock_unpoisoned(&self.wakeup);
         if let Some(wakeup) = guard.as_ref() {
             wakeup.source.signal();
             wakeup.run_loop.wake_up();
@@ -144,7 +145,7 @@ impl SharedQueue {
     }
 
     fn drain(&self) -> Vec<OverlayCommand> {
-        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let mut inner = lock_unpoisoned(&self.inner);
         inner.commands.drain(..).collect()
     }
 }

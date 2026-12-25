@@ -42,6 +42,8 @@ use std::ptr::{self, NonNull};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
+use pulsescribe_core::lock_unpoisoned;
+
 use crate::cache::InstalledModel;
 use crate::catalog::{LocalEngineKind, ModelSpec};
 use crate::{
@@ -198,7 +200,7 @@ impl LocalAsrEngine for CoreMlParakeetEngine {
             LocalAsrError::Inference("audio buffer exceeds maximum CoreML sample count".to_owned())
         })?;
 
-        let guard = self.handle.lock().unwrap_or_else(|e| e.into_inner());
+        let guard = lock_unpoisoned(&self.handle);
         if request.cancel_flag.load(Ordering::Acquire) {
             return Err(LocalAsrError::Cancelled);
         }

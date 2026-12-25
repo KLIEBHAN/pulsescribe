@@ -9,6 +9,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, Once};
 
+use pulsescribe_core::lock_unpoisoned;
 use whisper_rs::{
     FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters, WhisperState,
 };
@@ -108,7 +109,7 @@ impl LocalAsrEngine for WhisperEngine {
         // raw abort callback instead; `request.cancel_flag` strictly outlives `state.full`.
         attach_cancel_callback(&mut params, &request.cancel_flag);
 
-        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let mut state = lock_unpoisoned(&self.state);
         if request.cancel_flag.load(Ordering::Acquire) {
             return Err(LocalAsrError::Cancelled);
         }

@@ -15,6 +15,7 @@ use thiserror::Error;
 
 use crate::atomic_io::write_text_atomic_restricted;
 use crate::paths::AppPaths;
+use crate::sync::lock_unpoisoned;
 
 /// Default history file rotation threshold (10 MiB).
 pub const MAX_HISTORY_SIZE_MB: usize = 10;
@@ -348,7 +349,7 @@ impl HistoryStore {
         let mut record = entry.to_json_line()?;
         record.push('\n');
 
-        let _write_guard = self.write_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let _write_guard = lock_unpoisoned(&self.write_lock);
         let history_file = self.paths.history_file();
 
         self.paths.ensure_config_dir()?;
@@ -438,7 +439,7 @@ impl HistoryStore {
     ///
     /// Uses lossy UTF-8 decoding so a stray non-UTF-8 byte in `history.jsonl` never prevents deletion.
     pub fn delete_entry(&self, timestamp: &str, text: &str) -> Result<bool, HistoryError> {
-        let _write_guard = self.write_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let _write_guard = lock_unpoisoned(&self.write_lock);
         let history_file = self.paths.history_file();
         let raw_bytes = match fs::read(&history_file) {
             Ok(bytes) => bytes,
@@ -473,7 +474,7 @@ impl HistoryStore {
 
     /// Delete `history.jsonl` if it exists under the serialized write lock.
     pub fn clear(&self) -> Result<(), HistoryError> {
-        let _write_guard = self.write_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let _write_guard = lock_unpoisoned(&self.write_lock);
         match fs::remove_file(self.paths.history_file()) {
             Ok(()) => Ok(()),
             Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),

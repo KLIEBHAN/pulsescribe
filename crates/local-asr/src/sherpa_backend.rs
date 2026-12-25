@@ -10,6 +10,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 
+use pulsescribe_core::lock_unpoisoned;
+
 use crate::catalog::{
     resolve_canary_language, resolve_cohere_language, resolve_qwen3_language, LocalEngineKind,
     ModelSpec,
@@ -349,7 +351,7 @@ impl LocalAsrEngine for SherpaOfflineEngine {
             LOCAL_ASR_SAMPLE_RATE,
             segment_limit_seconds(self.engine_kind),
         );
-        let guard = self.recognizer.lock().unwrap_or_else(|e| e.into_inner());
+        let guard = lock_unpoisoned(&self.recognizer);
         let mut parts = Vec::with_capacity(pieces.len());
         for piece in pieces {
             if request.cancel_flag.load(Ordering::Acquire) {

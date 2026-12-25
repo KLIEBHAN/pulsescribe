@@ -7,7 +7,83 @@ use std::path::Path;
 
 use thiserror::Error;
 
-const LITERAL_INPUT_DEVICE_KEY: &str = "PULSESCRIBE_INPUT_DEVICE";
+/// Canonical environment-variable key names shared across PulseScribe crates.
+pub mod keys {
+    // Provider & API keys
+    pub const DEEPGRAM_API_KEY: &str = "DEEPGRAM_API_KEY";
+    pub const GEMINI_API_KEY: &str = "GEMINI_API_KEY";
+    pub const GROQ_API_KEY: &str = "GROQ_API_KEY";
+    pub const OPENAI_API_KEY: &str = "OPENAI_API_KEY";
+    pub const OPENAI_COMPATIBLE_API_KEY: &str = "OPENAI_COMPATIBLE_API_KEY";
+    pub const OPENAI_COMPATIBLE_BASE_URL: &str = "OPENAI_COMPATIBLE_BASE_URL";
+    pub const OPENAI_COMPATIBLE_MODEL: &str = "OPENAI_COMPATIBLE_MODEL";
+    pub const OPENROUTER_API_KEY: &str = "OPENROUTER_API_KEY";
+    pub const OPENROUTER_PROVIDER_ORDER: &str = "OPENROUTER_PROVIDER_ORDER";
+    pub const OPENROUTER_ALLOW_FALLBACKS: &str = "OPENROUTER_ALLOW_FALLBACKS";
+
+    // Core, daemon, CLI, and desktop settings
+    pub const PULSESCRIBE_MODE: &str = "PULSESCRIBE_MODE";
+    pub const PULSESCRIBE_MODEL: &str = "PULSESCRIBE_MODEL";
+    pub const PULSESCRIBE_LOCAL_MODEL: &str = "PULSESCRIBE_LOCAL_MODEL";
+    pub const PULSESCRIBE_LANGUAGE: &str = "PULSESCRIBE_LANGUAGE";
+    pub const PULSESCRIBE_INPUT_DEVICE: &str = "PULSESCRIBE_INPUT_DEVICE";
+    pub const PULSESCRIBE_RECORDING_MODE: &str = "PULSESCRIBE_RECORDING_MODE";
+    pub const PULSESCRIBE_STREAMING: &str = "PULSESCRIBE_STREAMING";
+    pub const PULSESCRIBE_LOCAL_PREVIEW: &str = "PULSESCRIBE_LOCAL_PREVIEW";
+    pub const PULSESCRIBE_OVERLAY: &str = "PULSESCRIBE_OVERLAY";
+    pub const PULSESCRIBE_SOUND: &str = "PULSESCRIBE_SOUND";
+    pub const PULSESCRIBE_AUTO_PASTE: &str = "PULSESCRIBE_AUTO_PASTE";
+    pub const PULSESCRIBE_AUDIO_AUTO_PASTE: &str = "PULSESCRIBE_AUDIO_AUTO_PASTE";
+    pub const PULSESCRIBE_SHOW_RTF: &str = "PULSESCRIBE_SHOW_RTF";
+    pub const PULSESCRIBE_CONTEXT: &str = "PULSESCRIBE_CONTEXT";
+    pub const PULSESCRIBE_APP_CONTEXTS: &str = "PULSESCRIBE_APP_CONTEXTS";
+    pub const PULSESCRIBE_VOICE_COMMANDS: &str = "PULSESCRIBE_VOICE_COMMANDS";
+    pub const PULSESCRIBE_TRANSCRIBING_TIMEOUT: &str = "PULSESCRIBE_TRANSCRIBING_TIMEOUT";
+
+    // Hotkey settings
+    pub const PULSESCRIBE_HOTKEY: &str = "PULSESCRIBE_HOTKEY";
+    pub const PULSESCRIBE_HOTKEY_MODE: &str = "PULSESCRIBE_HOTKEY_MODE";
+    pub const PULSESCRIBE_TOGGLE_HOTKEY: &str = "PULSESCRIBE_TOGGLE_HOTKEY";
+    pub const PULSESCRIBE_HOLD_HOTKEY: &str = "PULSESCRIBE_HOLD_HOTKEY";
+    pub const PULSESCRIBE_SECONDARY_TOGGLE_HOTKEY: &str = "PULSESCRIBE_SECONDARY_TOGGLE_HOTKEY";
+    pub const PULSESCRIBE_SECONDARY_HOLD_HOTKEY: &str = "PULSESCRIBE_SECONDARY_HOLD_HOTKEY";
+
+    // LLM refinement settings
+    pub const PULSESCRIBE_REFINE: &str = "PULSESCRIBE_REFINE";
+    pub const PULSESCRIBE_AUDIO_REFINE: &str = "PULSESCRIBE_AUDIO_REFINE";
+    pub const PULSESCRIBE_REFINE_PROVIDER: &str = "PULSESCRIBE_REFINE_PROVIDER";
+    pub const PULSESCRIBE_REFINE_MODEL: &str = "PULSESCRIBE_REFINE_MODEL";
+    pub const PULSESCRIBE_REFINE_BASE_URL: &str = "PULSESCRIBE_REFINE_BASE_URL";
+    pub const PULSESCRIBE_REFINE_API_KEY: &str = "PULSESCRIBE_REFINE_API_KEY";
+    pub const PULSESCRIBE_REFINE_REASONING_EFFORT: &str = "PULSESCRIBE_REFINE_REASONING_EFFORT";
+
+    // Deepgram streaming tuning
+    pub const PULSESCRIBE_DEEPGRAM_WARM_WEBSOCKET: &str = "PULSESCRIBE_DEEPGRAM_WARM_WEBSOCKET";
+    pub const PULSESCRIBE_DEEPGRAM_KEEPALIVE_INTERVAL_SECONDS: &str =
+        "PULSESCRIBE_DEEPGRAM_KEEPALIVE_INTERVAL_SECONDS";
+    pub const PULSESCRIBE_DEEPGRAM_KEEPALIVE_SEND_TIMEOUT: &str =
+        "PULSESCRIBE_DEEPGRAM_KEEPALIVE_SEND_TIMEOUT";
+    pub const PULSESCRIBE_DEEPGRAM_FINALIZE_SEND_TIMEOUT: &str =
+        "PULSESCRIBE_DEEPGRAM_FINALIZE_SEND_TIMEOUT";
+    pub const PULSESCRIBE_DEEPGRAM_CLOSE_STREAM_SEND_TIMEOUT: &str =
+        "PULSESCRIBE_DEEPGRAM_CLOSE_STREAM_SEND_TIMEOUT";
+    pub const PULSESCRIBE_DEEPGRAM_CLOSE_TIMEOUT: &str = "PULSESCRIBE_DEEPGRAM_CLOSE_TIMEOUT";
+    pub const PULSESCRIBE_DEEPGRAM_TAIL_PADDING_SECONDS: &str =
+        "PULSESCRIBE_DEEPGRAM_TAIL_PADDING_SECONDS";
+    pub const PULSESCRIBE_DEEPGRAM_EMPTY_FINALIZE_GRACE_SECONDS: &str =
+        "PULSESCRIBE_DEEPGRAM_EMPTY_FINALIZE_GRACE_SECONDS";
+
+    /// Secret API-key setting names exposed in desktop settings payloads.
+    pub const API_KEY_NAMES: &[&str] = &[
+        DEEPGRAM_API_KEY,
+        OPENAI_API_KEY,
+        GROQ_API_KEY,
+        OPENROUTER_API_KEY,
+        GEMINI_API_KEY,
+        OPENAI_COMPATIBLE_API_KEY,
+        PULSESCRIBE_REFINE_API_KEY,
+    ];
+}
 
 /// Errors returned when validating or formatting `.env` assignments.
 #[derive(Debug, Error, PartialEq, Eq)]
@@ -273,7 +349,7 @@ pub fn parse_dotenv_str(
             continue;
         };
         // Device names are literal identifiers, never dotenv interpolation templates.
-        let value = if key == LITERAL_INPUT_DEVICE_KEY {
+        let value = if key == keys::PULSESCRIBE_INPUT_DEVICE {
             raw_value
         } else {
             expand_dotenv_variables(&raw_value, &values, process_env)
@@ -484,7 +560,7 @@ mod tests {
     #[test]
     fn format_env_assignment_rejects_line_breaks_and_quotes_specials() {
         assert_eq!(
-            format_env_assignment("PULSESCRIBE_MODE", "local").unwrap(),
+            format_env_assignment(keys::PULSESCRIBE_MODE, "local").unwrap(),
             "PULSESCRIBE_MODE=local"
         );
         assert_eq!(
@@ -532,7 +608,9 @@ mod tests {
             &process_env,
         );
         assert_eq!(
-            export_tab.get(LITERAL_INPUT_DEVICE_KEY).map(String::as_str),
+            export_tab
+                .get(keys::PULSESCRIBE_INPUT_DEVICE)
+                .map(String::as_str),
             Some("Mic ($HOME)")
         );
         assert_eq!(
@@ -542,7 +620,9 @@ mod tests {
 
         let quoted_key = parse_dotenv_str("'PULSESCRIBE_INPUT_DEVICE'=Mic ($HOME)\n", &process_env);
         assert_eq!(
-            quoted_key.get(LITERAL_INPUT_DEVICE_KEY).map(String::as_str),
+            quoted_key
+                .get(keys::PULSESCRIBE_INPUT_DEVICE)
+                .map(String::as_str),
             Some("Mic ($HOME)")
         );
 
@@ -552,7 +632,7 @@ mod tests {
         );
         assert_eq!(
             braced_export_tab
-                .get(LITERAL_INPUT_DEVICE_KEY)
+                .get(keys::PULSESCRIBE_INPUT_DEVICE)
                 .map(String::as_str),
             Some("Mic (${HOME})")
         );
@@ -561,7 +641,7 @@ mod tests {
             parse_dotenv_str("'PULSESCRIBE_INPUT_DEVICE'=Mic (${HOME})\n", &process_env);
         assert_eq!(
             braced_quoted_key
-                .get(LITERAL_INPUT_DEVICE_KEY)
+                .get(keys::PULSESCRIBE_INPUT_DEVICE)
                 .map(String::as_str),
             Some("Mic (${HOME})")
         );

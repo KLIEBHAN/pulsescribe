@@ -19,6 +19,7 @@ pub mod preferences;
 pub mod prompts;
 pub mod state;
 pub mod status_de;
+pub mod sync;
 pub mod transcript_delivery;
 pub mod ui_language;
 pub mod vocabulary;
@@ -32,9 +33,12 @@ pub use hotkey::{
 pub use preferences::{HotkeyKind, PreferencesStore};
 pub use prompts::PromptsStore;
 pub use state::{AppState, DaemonErrorCode, DaemonStatusError};
+pub use sync::{lock_unpoisoned, read_unpoisoned, write_unpoisoned};
 pub use transcript_delivery::{
     DeliveryOutcome, FilePasteResult, TranscriptClipboardBackend, TranscriptDelivery,
 };
-pub use ui_language::UiLanguage;
+pub use ui_language::{
+    load_ui_language_pref, normalize_ui_language_pref, resolve_ui_language, UiLanguage,
+};
 pub use vocabulary::VocabularyStore;
 pub use vocabulary_correction::apply_vocabulary_corrections;

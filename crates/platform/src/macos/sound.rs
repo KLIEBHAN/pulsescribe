@@ -13,8 +13,9 @@ use objc2_audio_toolbox::{
     AudioServicesPlaySystemSound, SystemSoundID,
 };
 use objc2_core_foundation::{CFString, CFURLPathStyle, CFURL};
+use pulsescribe_core::lock_unpoisoned;
 
-use crate::{lock_unpoisoned, SoundName, SoundPlayer};
+use crate::{SoundName, SoundPlayer};
 
 #[derive(Debug, Default)]
 struct SoundCache {

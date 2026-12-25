@@ -12,6 +12,7 @@ use std::ptr;
 use std::sync::{Arc, Mutex};
 
 use libloading::{Library, Symbol};
+use pulsescribe_core::lock_unpoisoned;
 
 use crate::LocalAsrError;
 
@@ -768,7 +769,7 @@ impl OnlineRecognizerHandle {
         recognizer: &Arc<Mutex<Self>>,
         language: Option<&str>,
     ) -> Result<OnlineStreamHandle, LocalAsrError> {
-        let guard = recognizer.lock().unwrap_or_else(|e| e.into_inner());
+        let guard = lock_unpoisoned(recognizer);
         let raw_recognizer = guard.raw as *const SherpaOnnxOnlineRecognizer;
         // SAFETY: `raw_recognizer` is a live non-null `SherpaOnnxOnlineRecognizer` serialized by
         // `guard`.
@@ -830,7 +831,7 @@ impl OnlineStreamHandle {
         let n = i32::try_from(samples.len()).map_err(|_| {
             LocalAsrError::Inference("audio chunk exceeds i32 sample limit".to_owned())
         })?;
-        let guard = self.recognizer.lock().unwrap_or_else(|e| e.into_inner());
+        let guard = lock_unpoisoned(&self.recognizer);
         let recognizer = guard.raw as *const SherpaOnnxOnlineRecognizer;
         let stream = self.raw as *const SherpaOnnxOnlineStream;
         // SAFETY: `stream` and `recognizer` are live valid handles serialized by `guard`, and
@@ -846,7 +847,7 @@ impl OnlineStreamHandle {
     }
 
     pub(crate) fn text(&self) -> Result<String, LocalAsrError> {
-        let guard = self.recognizer.lock().unwrap_or_else(|e| e.into_inner());
+        let guard = lock_unpoisoned(&self.recognizer);
         let recognizer = guard.raw as *const SherpaOnnxOnlineRecognizer;
         let stream = self.raw as *const SherpaOnnxOnlineStream;
         // SAFETY: `recognizer` and `stream` are live valid handles serialized by `guard`; the
@@ -877,7 +878,7 @@ impl OnlineStreamHandle {
 
 impl Drop for OnlineStreamHandle {
     fn drop(&mut self) {
-        let guard = self.recognizer.lock().unwrap_or_else(|e| e.into_inner());
+        let guard = lock_unpoisoned(&self.recognizer);
         // SAFETY: `self.raw` is a non-null stream pointer owned exclusively by `self` and never
         // used again after `Drop`; `guard` keeps both `SherpaApi` and the parent recognizer alive.
         #[allow(unsafe_code)]

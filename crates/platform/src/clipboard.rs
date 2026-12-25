@@ -7,9 +7,9 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::Duration;
 
-use pulsescribe_core::{FilePasteResult, TranscriptClipboardBackend};
+use pulsescribe_core::{lock_unpoisoned, FilePasteResult, TranscriptClipboardBackend};
 
-use crate::{lock_unpoisoned, PlatformError, PlatformKind};
+use crate::{PlatformError, PlatformKind};
 
 /// Opaque monotonic change counter / sequence number from the OS clipboard.
 ///

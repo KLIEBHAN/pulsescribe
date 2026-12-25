@@ -6,18 +6,16 @@ use std::str::FromStr;
 
 use clap::builder::{PossibleValuesParser, TypedValueParser};
 use clap::{Parser, ValueEnum};
+use pulsescribe_core::env::keys::{
+    PULSESCRIBE_LANGUAGE, PULSESCRIBE_LOCAL_MODEL, PULSESCRIBE_MODE, PULSESCRIBE_MODEL,
+    PULSESCRIBE_REFINE, PULSESCRIBE_REFINE_MODEL, PULSESCRIBE_REFINE_PROVIDER,
+};
 use pulsescribe_core::env::parse_bool;
-use pulsescribe_providers::refine::{REFINE_MODEL_ENV_VAR, REFINE_PROVIDER_ENV_VAR};
 use pulsescribe_providers::{RefineProviderKind, ResponseFormat};
 
 use crate::CliError;
 
-const MODE_ENV_VAR: &str = "PULSESCRIBE_MODE";
-const MODEL_ENV_VAR: &str = "PULSESCRIBE_MODEL";
-const LOCAL_MODEL_ENV_VAR: &str = "PULSESCRIBE_LOCAL_MODEL";
-const LANGUAGE_ENV_VAR: &str = "PULSESCRIBE_LANGUAGE";
 const DEBUG_ENV_VAR: &str = "PULSESCRIBE_DEBUG";
-const REFINE_ENV_VAR: &str = "PULSESCRIBE_REFINE";
 
 const RESPONSE_FORMAT_VALUES: [&str; 4] = ["text", "json", "srt", "vtt"];
 const REFINE_PROVIDER_VALUES: [&str; 5] = [
@@ -122,7 +120,7 @@ pub struct CliArgs {
     /// Ausgabeformat (nur OpenAI)
     #[arg(
         long = "format",
-        default_value_t = ResponseFormat::Text,
+        default_value = "text",
         value_parser = PossibleValuesParser::new(RESPONSE_FORMAT_VALUES)
             .try_map(|s| s.parse::<ResponseFormat>())
     )]
@@ -197,10 +195,10 @@ pub fn resolve_cli_options(
 ) -> Result<ResolvedCliOptions, CliError> {
     let mode = match args.mode {
         Some(explicit) => explicit,
-        None => match non_empty_env(env_map, MODE_ENV_VAR) {
+        None => match non_empty_env(env_map, PULSESCRIBE_MODE) {
             Some(raw) => raw.parse::<TranscriptionMode>().map_err(|_| {
                 CliError::InvalidArguments(format!(
-                    "Ungültiger Wert in {MODE_ENV_VAR}: '{raw}'. Unterstützt: openai, local, deepgram, groq, openai_compatible"
+                    "Ungültiger Wert in {PULSESCRIBE_MODE}: '{raw}'. Unterstützt: openai, local, deepgram, groq, openai_compatible"
                 ))
             })?,
             None => TranscriptionMode::Deepgram,
@@ -209,10 +207,10 @@ pub fn resolve_cli_options(
 
     let refine_provider = match args.refine_provider {
         Some(explicit) => Some(explicit),
-        None => match non_empty_env(env_map, REFINE_PROVIDER_ENV_VAR) {
+        None => match non_empty_env(env_map, PULSESCRIBE_REFINE_PROVIDER) {
             Some(raw) => Some(raw.parse::<RefineProviderKind>().map_err(|_| {
                 CliError::InvalidArguments(format!(
-                    "Ungültiger Wert in {REFINE_PROVIDER_ENV_VAR}: '{raw}'. Unterstützt: openai, openrouter, groq, gemini, openai_compatible"
+                    "Ungültiger Wert in {PULSESCRIBE_REFINE_PROVIDER}: '{raw}'. Unterstützt: openai, openrouter, groq, gemini, openai_compatible"
                 ))
             })?),
             None => None,
@@ -220,14 +218,17 @@ pub fn resolve_cli_options(
     };
 
     let model = if mode == TranscriptionMode::Local {
-        resolve_string_opt(args.model.as_deref(), env_map, LOCAL_MODEL_ENV_VAR)
-            .or_else(|| resolve_string_opt(None, env_map, MODEL_ENV_VAR))
+        resolve_string_opt(args.model.as_deref(), env_map, PULSESCRIBE_LOCAL_MODEL)
+            .or_else(|| resolve_string_opt(None, env_map, PULSESCRIBE_MODEL))
     } else {
-        resolve_string_opt(args.model.as_deref(), env_map, MODEL_ENV_VAR)
+        resolve_string_opt(args.model.as_deref(), env_map, PULSESCRIBE_MODEL)
     };
-    let language = resolve_string_opt(args.language.as_deref(), env_map, LANGUAGE_ENV_VAR);
-    let refine_model =
-        resolve_string_opt(args.refine_model.as_deref(), env_map, REFINE_MODEL_ENV_VAR);
+    let language = resolve_string_opt(args.language.as_deref(), env_map, PULSESCRIBE_LANGUAGE);
+    let refine_model = resolve_string_opt(
+        args.refine_model.as_deref(),
+        env_map,
+        PULSESCRIBE_REFINE_MODEL,
+    );
 
     // `--no-refine` always disables refinement; otherwise `--refine` or `PULSESCRIBE_REFINE` enables it.
     let refine = if args.no_refine {
@@ -235,7 +236,7 @@ pub fn resolve_cli_options(
     } else if args.refine {
         true
     } else {
-        parse_bool(env_map.get(REFINE_ENV_VAR).map(String::as_str)).unwrap_or(false)
+        parse_bool(env_map.get(PULSESCRIBE_REFINE).map(String::as_str)).unwrap_or(false)
     };
 
     let debug =
@@ -292,11 +293,14 @@ mod tests {
         assert_eq!(args.response_format, ResponseFormat::Text);
 
         let mut env = BTreeMap::new();
-        env.insert(MODE_ENV_VAR.to_string(), "groq".to_string());
-        env.insert(MODEL_ENV_VAR.to_string(), "whisper-large-v3".to_string());
-        env.insert(REFINE_ENV_VAR.to_string(), "true".to_string());
+        env.insert(PULSESCRIBE_MODE.to_string(), "groq".to_string());
         env.insert(
-            REFINE_PROVIDER_ENV_VAR.to_string(),
+            PULSESCRIBE_MODEL.to_string(),
+            "whisper-large-v3".to_string(),
+        );
+        env.insert(PULSESCRIBE_REFINE.to_string(), "true".to_string());
+        env.insert(
+            PULSESCRIBE_REFINE_PROVIDER.to_string(),
             "openrouter".to_string(),
         );
         env.insert(DEBUG_ENV_VAR.to_string(), "1".to_string());
@@ -333,7 +337,10 @@ mod tests {
         assert!(!overridden.refine);
 
         // Local mode prioritizes PULSESCRIBE_LOCAL_MODEL over PULSESCRIBE_MODEL, with CLI highest.
-        env.insert(LOCAL_MODEL_ENV_VAR.to_string(), "parakeet-v3".to_string());
+        env.insert(
+            PULSESCRIBE_LOCAL_MODEL.to_string(),
+            "parakeet-v3".to_string(),
+        );
         let local_args = parse(&["pulsescribe", "sample.wav", "--mode", "local"]);
         let local_resolved = resolve_cli_options(&local_args, &env).unwrap();
         assert_eq!(local_resolved.model.as_deref(), Some("parakeet-v3"));
@@ -354,9 +361,9 @@ mod tests {
     fn rejects_invalid_env_mode_and_cli_enum_values() {
         let args = parse(&["pulsescribe", "sample.wav"]);
         let mut env = BTreeMap::new();
-        env.insert(MODE_ENV_VAR.to_string(), "invalid".to_string());
+        env.insert(PULSESCRIBE_MODE.to_string(), "invalid".to_string());
         let err = resolve_cli_options(&args, &env).unwrap_err().to_string();
-        assert!(err.contains("PULSESCRIBE_MODE"));
+        assert!(err.contains(PULSESCRIBE_MODE));
         assert!(err.contains("invalid"));
 
         assert!(CliArgs::try_parse_from(["pulsescribe", "sample.wav", "--format", "xml"]).is_err());
