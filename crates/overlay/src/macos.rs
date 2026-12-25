@@ -1,6 +1,6 @@
 //! Native macOS 60 FPS non-activating floating overlay (`NSPanel` + Core Animation `CALayer`).
 //!
-//! Every `unsafe` FFI/AppKit call in `crates/overlay` is isolated to this module.
+//! Every `unsafe` FFI/AppKit call in `crates/overlay` on macOS is isolated to this module.
 //! - Uses `NSPanel` with `NonactivatingPanel` + level `25` (`kCGStatusWindowLevel` / above
 //!   normal & fullscreen windows) and `orderFrontRegardless()` so showing/updating NEVER steals
 //!   keyboard focus.
@@ -9,8 +9,6 @@
 //! - Adaptive `CFRunLoopTimer` (60 Hz active / 24 Hz decay / invalidated at rest -> 0 FPS idle).
 //! - GPU-composited `CAGradientLayer` shimmer (`CABasicAnimation`) during `Loading`,
 //!   `Transcribing`, and `Refining` (0 CPU timer wakeups; disabled when macOS Reduce Motion is on).
-
-#![allow(unsafe_code)]
 
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
@@ -25,7 +23,7 @@ use objc2::runtime::AnyObject;
 use objc2::{define_class, msg_send, sel, AnyThread, DefinedClass, MainThreadOnly};
 use objc2_app_kit::{
     NSAttributedStringNSStringDrawing, NSBackingStoreType, NSBaselineOffsetAttributeName, NSButton,
-    NSCellImagePosition, NSColor, NSFont, NSFontAttributeName, NSFontWeightMedium,
+    NSCellImagePosition, NSColor, NSFont, NSFontAttributeName, NSFontWeight, NSFontWeightMedium,
     NSFontWeightRegular, NSFontWeightSemibold, NSForegroundColorAttributeName, NSImage,
     NSImageSymbolConfiguration, NSImageView, NSLineBreakMode, NSMutableParagraphStyle, NSPanel,
     NSParagraphStyleAttributeName, NSScreen, NSTextAlignment, NSTextField, NSView,
@@ -33,8 +31,8 @@ use objc2_app_kit::{
 };
 use objc2_core_foundation::{
     kCFRunLoopCommonModes, kCFRunLoopDefaultMode, CFAbsoluteTimeGetCurrent, CFRetained, CFRunLoop,
-    CFRunLoopSource, CFRunLoopSourceContext, CFRunLoopTimer, CFRunLoopTimerContext, CGPoint,
-    CGRect, CGSize,
+    CFRunLoopMode, CFRunLoopSource, CFRunLoopSourceContext, CFRunLoopTimer, CFRunLoopTimerContext,
+    CGPoint, CGRect, CGSize,
 };
 use objc2_core_graphics::CGColor;
 use objc2_foundation::{
@@ -79,18 +77,30 @@ struct SendRunLoopWakeup {
 
 // SAFETY: `CFRunLoopSourceSignal` and `CFRunLoopWakeUp` are documented thread-safe Core Foundation
 // functions explicitly designed to signal a `CFRunLoop` from background worker threads.
+#[allow(unsafe_code)]
 unsafe impl Send for SendRunLoopWakeup {}
+// SAFETY: `SendRunLoopWakeup` is only accessed while holding `SharedQueue::wakeup`, and only via
+// thread-safe Core Foundation wakeup functions (`CFRunLoopSourceSignal`, `CFRunLoopWakeUp`).
+#[allow(unsafe_code)]
 unsafe impl Sync for SendRunLoopWakeup {}
 
+struct QueueInner {
+    commands: VecDeque<OverlayCommand>,
+    closed: bool,
+}
+
 struct SharedQueue {
-    commands: Mutex<VecDeque<OverlayCommand>>,
+    inner: Mutex<QueueInner>,
     wakeup: Mutex<Option<SendRunLoopWakeup>>,
 }
 
 impl SharedQueue {
     fn new() -> Self {
         Self {
-            commands: Mutex::new(VecDeque::new()),
+            inner: Mutex::new(QueueInner {
+                commands: VecDeque::new(),
+                closed: false,
+            }),
             wakeup: Mutex::new(None),
         }
     }
@@ -100,21 +110,29 @@ impl SharedQueue {
         *guard = Some(SendRunLoopWakeup { run_loop, source });
     }
 
-    fn detach_wakeup(&self) {
+    fn close(&self) {
+        {
+            let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            inner.closed = true;
+            inner.commands.clear();
+        }
         let mut guard = self.wakeup.lock().unwrap_or_else(|e| e.into_inner());
         *guard = None;
     }
 
     fn push(&self, cmd: OverlayCommand) {
         {
-            let mut q = self.commands.lock().unwrap_or_else(|e| e.into_inner());
+            let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            if inner.closed {
+                return;
+            }
             // Coalesce consecutive AudioLevel updates so a burst never builds a backlog.
             if matches!(cmd, OverlayCommand::AudioLevel(_))
-                && matches!(q.back(), Some(OverlayCommand::AudioLevel(_)))
+                && matches!(inner.commands.back(), Some(OverlayCommand::AudioLevel(_)))
             {
-                let _ = q.pop_back();
+                let _ = inner.commands.pop_back();
             }
-            q.push_back(cmd);
+            inner.commands.push_back(cmd);
         }
         let guard = self.wakeup.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(wakeup) = guard.as_ref() {
@@ -124,8 +142,8 @@ impl SharedQueue {
     }
 
     fn drain(&self) -> Vec<OverlayCommand> {
-        let mut q = self.commands.lock().unwrap_or_else(|e| e.into_inner());
-        q.drain(..).collect()
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        inner.commands.drain(..).collect()
     }
 }
 
@@ -146,6 +164,9 @@ struct ButtonTargetIvars {
     action: Cell<Option<OverlayAction>>,
 }
 
+// SAFETY: `OverlayButtonTarget` inherits directly from `NSObject`, is restricted to the AppKit
+// main thread (`MainThreadOnly`), and both ObjC target/action methods match the standard
+// `- (void)selector:(id)sender` signature and catch all panics before returning to AppKit.
 define_class!(
     #[unsafe(super(NSObject))]
     #[thread_kind = MainThreadOnly]
@@ -155,16 +176,32 @@ define_class!(
     impl OverlayButtonTarget {
         #[unsafe(method(onSettingsClicked:))]
         fn on_settings_clicked(&self, _sender: Option<&AnyObject>) {
-            if let Some(action) = self.ivars().action.get() {
-                (self.ivars().on_action)(OverlayActionEvent::Open(action));
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                if let Some(action) = self.ivars().action.get() {
+                    (self.ivars().on_action)(OverlayActionEvent::Open(action));
+                }
+                self.ivars().queue.push(OverlayCommand::Dismiss);
+            }));
+            if let Err(payload) = result {
+                tracing::error!(
+                    panic = %panic_payload_message(&*payload),
+                    "pulsescribe-overlay: panic caught in onSettingsClicked: callback"
+                );
             }
-            self.ivars().queue.push(OverlayCommand::Dismiss);
         }
 
         #[unsafe(method(onDismissClicked:))]
         fn on_dismiss_clicked(&self, _sender: Option<&AnyObject>) {
-            (self.ivars().on_action)(OverlayActionEvent::Dismissed);
-            self.ivars().queue.push(OverlayCommand::Dismiss);
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                (self.ivars().on_action)(OverlayActionEvent::Dismissed);
+                self.ivars().queue.push(OverlayCommand::Dismiss);
+            }));
+            if let Err(payload) = result {
+                tracing::error!(
+                    panic = %panic_payload_message(&*payload),
+                    "pulsescribe-overlay: panic caught in onDismissClicked: callback"
+                );
+            }
         }
     }
 );
@@ -180,7 +217,12 @@ impl OverlayButtonTarget {
             on_action,
             action: Cell::new(None),
         });
-        unsafe { msg_send![super(this), init] }
+        // SAFETY: `this` is a freshly allocated `OverlayButtonTarget` whose ivars were initialized
+        // above; sending `-[NSObject init]` to `super(this)` completes Objective-C initialization.
+        #[allow(unsafe_code)]
+        unsafe {
+            msg_send![super(this), init]
+        }
     }
 }
 
@@ -263,7 +305,12 @@ impl MacOsOverlay {
                 | NSWindowCollectionBehavior::Stationary,
         );
         // Prevent AppKit from freeing the panel early behind our `Retained<NSPanel>`.
-        unsafe { panel.setReleasedWhenClosed(false) };
+        // SAFETY: We retain ownership of `panel` via `Retained<NSPanel>` and close it explicitly in
+        // `teardown()`, so disabling `releasedWhenClosed` prevents a double-release by AppKit.
+        #[allow(unsafe_code)]
+        unsafe {
+            panel.setReleasedWhenClosed(false);
+        }
 
         let root_view = NSView::initWithFrame(NSView::alloc(mtm), initial_rect);
         root_view.setWantsLayer(true);
@@ -313,7 +360,12 @@ impl MacOsOverlay {
         let transparent_hl = cg_color_from_hex(SHIMMER_HIGHLIGHT_COLOR, 0.0);
         let solid_hl = cg_color_from_hex(SHIMMER_HIGHLIGHT_COLOR, 0.92);
         let colors = build_cgcolor_array(&[&transparent_hl, &solid_hl, &transparent_hl]);
-        unsafe { shimmer_gradient.setColors(Some(&colors)) };
+        // SAFETY: `CAGradientLayer::setColors` expects an `NSArray` of `CGColor` objects, which is
+        // what `build_cgcolor_array` constructs.
+        #[allow(unsafe_code)]
+        unsafe {
+            shimmer_gradient.setColors(Some(&colors));
+        }
         shimmer_clip.addSublayer(&shimmer_gradient);
         root_layer.addSublayer(&shimmer_clip);
 
@@ -349,7 +401,7 @@ impl MacOsOverlay {
         let meta_label = NSTextField::labelWithString(&NSString::from_str(""), mtm);
         meta_label.setFont(Some(&NSFont::monospacedDigitSystemFontOfSize_weight(
             META_FONT_SIZE,
-            unsafe { NSFontWeightRegular },
+            font_weight(FontWeight::Regular),
         )));
         meta_label.setDrawsBackground(false);
         meta_label.setTextColor(Some(&ns_color_from_hex(MUTED_TEXT_COLOR, 1.0)));
@@ -366,7 +418,7 @@ impl MacOsOverlay {
         settings_button.setBordered(false);
         settings_button.setFont(Some(&NSFont::systemFontOfSize_weight(
             TEXT_FONT_SIZE,
-            unsafe { NSFontWeightMedium },
+            font_weight(FontWeight::Medium),
         )));
         settings_button.setContentTintColor(Some(&ns_color_from_hex(BUTTON_TEXT_COLOR, 1.0)));
         settings_button.setWantsLayer(true);
@@ -374,6 +426,9 @@ impl MacOsOverlay {
             layer.setBackgroundColor(Some(&cg_color_from_hex(BUTTON_COLOR, 1.0)));
             layer.setCornerRadius(BUTTON_CORNER_RADIUS);
         }
+        // SAFETY: `button_target` is retained by `OverlayInner` for the lifetime of the overlay,
+        // cleared in `teardown()` before drop, and implements `onSettingsClicked:`.
+        #[allow(unsafe_code)]
         unsafe {
             settings_button.setTarget(Some(&button_target));
             settings_button.setAction(Some(sel!(onSettingsClicked:)));
@@ -395,6 +450,9 @@ impl MacOsOverlay {
         dismiss_button.setImagePosition(NSCellImagePosition::ImageOnly);
         dismiss_button.setSymbolConfiguration(Some(&symbol_configuration()));
         dismiss_button.setContentTintColor(Some(&ns_color_from_hex(MUTED_TEXT_COLOR, 1.0)));
+        // SAFETY: `button_target` is retained by `OverlayInner` for the lifetime of the overlay,
+        // cleared in `teardown()` before drop, and implements `onDismissClicked:`.
+        #[allow(unsafe_code)]
         unsafe {
             dismiss_button.setTarget(Some(&button_target));
             dismiss_button.setAction(Some(sel!(onDismissClicked:)));
@@ -449,15 +507,24 @@ impl MacOsOverlay {
             cancel: None,
             perform: Some(runloop_source_perform),
         };
-        let source = match unsafe { CFRunLoopSource::new(None, 0, &mut source_ctx) } {
+        // SAFETY: `source_ctx` is a valid v0 `CFRunLoopSourceContext` whose `info` pointer stays
+        // live until `MacOsOverlay::drop` invalidates the source before freeing `ctx_box`.
+        #[allow(unsafe_code)]
+        let maybe_source = unsafe { CFRunLoopSource::new(None, 0, &mut source_ctx) };
+        let source = match maybe_source {
             Some(src) => src,
             None => {
                 // Reclaim `ctx_box` on construction failure so `OverlayInner`/`NSPanel` never leak.
-                unsafe { drop(Box::from_raw(ctx_box)) };
+                // SAFETY: `ctx_box` was created by `Box::into_raw` above and never registered with
+                // Core Foundation because `CFRunLoopSource::new` failed.
+                #[allow(unsafe_code)]
+                unsafe {
+                    drop(Box::from_raw(ctx_box));
+                }
                 return Err("CFRunLoopSourceCreate returned null".to_owned());
             }
         };
-        run_loop.add_source(Some(&source), unsafe { kCFRunLoopCommonModes });
+        run_loop.add_source(Some(&source), cf_run_loop_common_modes());
         queue.attach_wakeup(run_loop, source.clone());
         inner.borrow_mut().source = Some(source);
 
@@ -495,7 +562,7 @@ pub fn pump_main_run_loop(_mtm: MainThreadMarker, duration: std::time::Duration)
             .saturating_duration_since(Instant::now())
             .as_secs_f64()
             .min(0.016);
-        CFRunLoop::run_in_mode(unsafe { kCFRunLoopDefaultMode }, remaining, false);
+        CFRunLoop::run_in_mode(cf_run_loop_default_mode(), remaining, false);
     }
 }
 
@@ -508,6 +575,7 @@ impl Drop for MacOsOverlay {
         // SAFETY: All `CFRunLoopTimer`s and `CFRunLoopSource` referencing `self.ctx_box` were
         // invalidated synchronously on the main thread inside `teardown()` above, so no callback
         // can ever dereference `self.ctx_box` again.
+        #[allow(unsafe_code)]
         unsafe {
             drop(Box::from_raw(self.ctx_box));
         }
@@ -519,13 +587,16 @@ impl OverlayInner {
         if self.shutting_down.replace(true) {
             return;
         }
-        self.queue.detach_wakeup();
+        self.queue.close();
         self.stop_anim_timer();
         self.stop_clock_timer();
         self.stop_shimmer();
         if let Some(source) = self.source.take() {
             source.invalidate();
         }
+        // SAFETY: Clearing target and action pointers to `None` on valid `NSButton` instances on
+        // the AppKit main thread detaches `button_target` before closing the panel.
+        #[allow(unsafe_code)]
         unsafe {
             self.settings_button.setTarget(None);
             self.settings_button.setAction(None);
@@ -561,7 +632,7 @@ impl OverlayInner {
             self.render_snapshot(&snap, ctx_ptr);
         } else {
             // AudioLevel-only batch: wake or pace the wave timer with zero AppKit allocations.
-            self.sync_anim_timer(self.model.timer_mode(), ctx_ptr);
+            self.sync_anim_timer(self.model.timer_mode(), reduce_motion_enabled(), ctx_ptr);
         }
     }
 
@@ -574,6 +645,10 @@ impl OverlayInner {
             self.panel.orderOut(None);
             return;
         }
+
+        // Query Reduce Motion once per render pass and reuse it for step styling, shimmer, and
+        // the wave animation timer.
+        let reduce_motion = reduce_motion_enabled();
 
         // 1. Update texts and controls before measuring them.
         let body_height = self.update_body(snap.body.as_ref());
@@ -665,7 +740,7 @@ impl OverlayInner {
                 .setFrame(row_frame(x, DISMISS_SIZE, DISMISS_SIZE));
         }
 
-        self.apply_status_visuals(snap, layout.meter_x.unwrap_or_default());
+        self.apply_status_visuals(snap, layout.meter_x.unwrap_or_default(), reduce_motion);
 
         CATransaction::commit();
 
@@ -676,7 +751,7 @@ impl OverlayInner {
         }
 
         // 5. Sync adaptive 60/24/0 Hz animation timer and 1 Hz recording clock timer.
-        self.sync_anim_timer(snap.timer_mode, ctx_ptr);
+        self.sync_anim_timer(snap.timer_mode, reduce_motion, ctx_ptr);
         self.sync_clock_timer(snap.clock_active, ctx_ptr);
     }
 
@@ -702,6 +777,7 @@ impl OverlayInner {
                 let offset = NSNumber::new_f64((LIVE_TEXT_LINE_HEIGHT - natural_height) / 2.0);
                 // SAFETY: `NSBaselineOffsetAttributeName` takes an `NSNumber`, and the range
                 // covers exactly this text.
+                #[allow(unsafe_code)]
                 unsafe {
                     styled.addAttribute_value_range(
                         NSBaselineOffsetAttributeName,
@@ -713,11 +789,14 @@ impl OverlayInner {
                 LIVE_TEXT_LINE_HEIGHT * (*lines as f64)
             }
             Some(OverlayBody::Message(text)) => {
-                let title = NSFont::systemFontOfSize_weight(BODY_FONT_SIZE, unsafe {
-                    NSFontWeightSemibold
-                });
-                let hint =
-                    NSFont::systemFontOfSize_weight(TEXT_FONT_SIZE, unsafe { NSFontWeightRegular });
+                let title = NSFont::systemFontOfSize_weight(
+                    BODY_FONT_SIZE,
+                    font_weight(FontWeight::Semibold),
+                );
+                let hint = NSFont::systemFontOfSize_weight(
+                    TEXT_FONT_SIZE,
+                    font_weight(FontWeight::Regular),
+                );
                 let paragraph = paragraph_style(NSLineBreakMode::ByWordWrapping);
                 paragraph.setLineSpacing(MESSAGE_LINE_SPACING);
                 self.body_label.setAttributedStringValue(&styled_text(
@@ -744,12 +823,13 @@ impl OverlayInner {
 
         // Below an error message the row only names the outcome, so it takes the outcome's color.
         let (color, weight) = match (&snap.body, snap.content.tone) {
-            (Some(_), Some(tone)) => (tone.color(), unsafe { NSFontWeightRegular }),
-            (None, Some(_)) => (TEXT_COLOR, unsafe { NSFontWeightSemibold }),
-            _ => (TEXT_COLOR, unsafe { NSFontWeightRegular }),
+            (Some(_), Some(tone)) => (tone.color(), font_weight(FontWeight::Regular)),
+            (None, Some(_)) => (TEXT_COLOR, font_weight(FontWeight::Semibold)),
+            _ => (TEXT_COLOR, font_weight(FontWeight::Regular)),
         };
         let main = NSFont::systemFontOfSize_weight(TEXT_FONT_SIZE, weight);
-        let muted = NSFont::systemFontOfSize_weight(TEXT_FONT_SIZE, unsafe { NSFontWeightRegular });
+        let muted =
+            NSFont::systemFontOfSize_weight(TEXT_FONT_SIZE, font_weight(FontWeight::Regular));
         self.status_label.setAttributedStringValue(&styled_text(
             &snap.label,
             (&main, color),
@@ -758,7 +838,7 @@ impl OverlayInner {
         ));
     }
 
-    fn apply_status_visuals(&mut self, snap: &OverlaySnapshot, meter_x: f64) {
+    fn apply_status_visuals(&mut self, snap: &OverlaySnapshot, meter_x: f64, reduce_motion: bool) {
         let mode = snap.content.bars;
         let show_bars = matches!(mode, OverlayBarMode::Level | OverlayBarMode::Low);
         let mode_changed = self.last_bar_mode != mode;
@@ -805,7 +885,7 @@ impl OverlayInner {
             }
             OverlayBarMode::Phase1 | OverlayBarMode::Phase2 => {
                 let (c1, c2) = mode.phase_step_colors().unwrap_or(("#ececec", "#3a3a3a"));
-                let shimmer_active = !reduce_motion_enabled();
+                let shimmer_active = !reduce_motion;
                 let step1_hex = if shimmer_active && mode == OverlayBarMode::Phase1 {
                     SHIMMER_ACTIVE_STEP_COLOR
                 } else {
@@ -838,18 +918,18 @@ impl OverlayInner {
             }
         }
 
-        if let Some(track) = snap.shimmer {
-            self.start_or_update_shimmer(meter_x + track.x, line_y, track.width, track);
+        if !reduce_motion {
+            if let Some(track) = snap.shimmer {
+                self.start_or_update_shimmer(meter_x + track.x, line_y, track.width, track);
+            } else {
+                self.stop_shimmer();
+            }
         } else {
             self.stop_shimmer();
         }
     }
 
     fn start_or_update_shimmer(&mut self, x: f64, y: f64, width: f64, track: ShimmerTrack) {
-        if reduce_motion_enabled() {
-            self.stop_shimmer();
-            return;
-        }
         let changed = self.last_shimmer != Some(track);
         self.last_shimmer = Some(track);
         self.shimmer_clip.setFrame(CGRect::new(
@@ -876,6 +956,9 @@ impl OverlayInner {
         let anim = CABasicAnimation::animationWithKeyPath(Some(&NSString::from_str("position.x")));
         let from_num = NSNumber::new_f64(start_x);
         let to_num = NSNumber::new_f64(end_x);
+        // SAFETY: `position.x` is a `CGFloat` key path, for which Core Animation expects `NSNumber`
+        // values passed to `setFromValue:` and `setToValue:`.
+        #[allow(unsafe_code)]
         unsafe {
             anim.setFromValue(Some(from_num.as_ref()));
             anim.setToValue(Some(to_num.as_ref()));
@@ -898,7 +981,7 @@ impl OverlayInner {
     }
 
     fn on_anim_tick(&mut self, ctx_ptr: *mut Rc<RefCell<OverlayInner>>) {
-        if self.shutting_down.get() {
+        if self.shutting_down.get() || reduce_motion_enabled() {
             self.stop_anim_timer();
             return;
         }
@@ -916,7 +999,7 @@ impl OverlayInner {
             }
             CATransaction::commit();
         }
-        self.sync_anim_timer(tick.timer_mode, ctx_ptr);
+        self.sync_anim_timer(tick.timer_mode, false, ctx_ptr);
     }
 
     fn on_clock_tick(&mut self, ctx_ptr: *mut Rc<RefCell<OverlayInner>>) {
@@ -939,12 +1022,22 @@ impl OverlayInner {
         }
     }
 
-    fn sync_anim_timer(&mut self, mode: OverlayTimerMode, ctx_ptr: *mut Rc<RefCell<OverlayInner>>) {
-        if self.anim_timer_mode == mode {
+    fn sync_anim_timer(
+        &mut self,
+        mode: OverlayTimerMode,
+        reduce_motion: bool,
+        ctx_ptr: *mut Rc<RefCell<OverlayInner>>,
+    ) {
+        let effective = if reduce_motion {
+            OverlayTimerMode::Stopped
+        } else {
+            mode
+        };
+        if self.anim_timer_mode == effective {
             return;
         }
         self.stop_anim_timer();
-        let Some(interval) = mode.interval() else {
+        let Some(interval) = effective.interval() else {
             return;
         };
         let mut timer_ctx = CFRunLoopTimerContext {
@@ -955,6 +1048,9 @@ impl OverlayInner {
             copyDescription: None,
         };
         let fire_date = CFAbsoluteTimeGetCurrent() + interval.as_secs_f64();
+        // SAFETY: `timer_ctx` is a valid v0 `CFRunLoopTimerContext` whose `info` pointer stays
+        // live until `teardown()` invalidates this timer before freeing `ctx_box`.
+        #[allow(unsafe_code)]
         let timer = unsafe {
             CFRunLoopTimer::new(
                 None,
@@ -968,9 +1064,9 @@ impl OverlayInner {
         };
         if let Some(timer) = timer {
             self.run_loop
-                .add_timer(Some(&timer), unsafe { kCFRunLoopCommonModes });
+                .add_timer(Some(&timer), cf_run_loop_common_modes());
             self.anim_timer = Some(timer);
-            self.anim_timer_mode = mode;
+            self.anim_timer_mode = effective;
         }
     }
 
@@ -997,6 +1093,9 @@ impl OverlayInner {
             copyDescription: None,
         };
         let fire_date = CFAbsoluteTimeGetCurrent() + CLOCK_INTERVAL_SECS;
+        // SAFETY: `timer_ctx` is a valid v0 `CFRunLoopTimerContext` whose `info` pointer stays
+        // live until `teardown()` invalidates this timer before freeing `ctx_box`.
+        #[allow(unsafe_code)]
         let timer = unsafe {
             CFRunLoopTimer::new(
                 None,
@@ -1010,7 +1109,7 @@ impl OverlayInner {
         };
         if let Some(timer) = timer {
             self.run_loop
-                .add_timer(Some(&timer), unsafe { kCFRunLoopCommonModes });
+                .add_timer(Some(&timer), cf_run_loop_common_modes());
             self.clock_timer = Some(timer);
         }
     }
@@ -1022,37 +1121,113 @@ impl OverlayInner {
     }
 }
 
+fn panic_payload_message(payload: &(dyn std::any::Any + Send)) -> &str {
+    if let Some(s) = payload.downcast_ref::<&str>() {
+        s
+    } else if let Some(s) = payload.downcast_ref::<String>() {
+        s.as_str()
+    } else {
+        "<non-string panic payload>"
+    }
+}
+
+// SAFETY: When `info` is non-null, callers guarantee it points to a live `Rc<RefCell<OverlayInner>>`
+// owned by `MacOsOverlay::ctx_box` on the AppKit main thread for the duration of the callback.
+#[allow(unsafe_code)]
+unsafe fn with_inner(
+    callback_name: &'static str,
+    info: *mut c_void,
+    f: impl FnOnce(&mut OverlayInner, *mut Rc<RefCell<OverlayInner>>),
+) {
+    if info.is_null() {
+        return;
+    }
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let ctx_ptr = info.cast::<Rc<RefCell<OverlayInner>>>();
+        // SAFETY: Caller guarantees `ctx_ptr` points to a valid `Rc<RefCell<OverlayInner>>` on the
+        // main thread because `teardown()` invalidates all sources and timers before freeing it.
+        let rc = unsafe { &*ctx_ptr };
+        if let Ok(mut inner) = rc.try_borrow_mut() {
+            f(&mut inner, ctx_ptr);
+        }
+    }));
+    if let Err(payload) = result {
+        tracing::error!(
+            callback = callback_name,
+            panic = %panic_payload_message(&*payload),
+            "pulsescribe-overlay: panic caught in CoreFoundation callback"
+        );
+    }
+}
+
+// SAFETY: Invoked by Core Foundation on the main run loop with `info` pointing to
+// `MacOsOverlay::ctx_box`, which remains live until `teardown()` invalidates the source.
+#[allow(unsafe_code)]
 unsafe extern "C-unwind" fn runloop_source_perform(info: *mut c_void) {
-    if info.is_null() {
-        return;
-    }
-    let ctx_ptr = info.cast::<Rc<RefCell<OverlayInner>>>();
-    let rc = unsafe { &*ctx_ptr };
-    if let Ok(mut inner) = rc.try_borrow_mut() {
-        inner.drain_and_apply(ctx_ptr);
+    // SAFETY: `info` originates from `CFRunLoopSourceContext::info` registered in `MacOsOverlay::new`.
+    unsafe {
+        with_inner("runloop_source_perform", info, |inner, ctx_ptr| {
+            inner.drain_and_apply(ctx_ptr);
+        });
     }
 }
 
+// SAFETY: Invoked by Core Foundation on the main run loop with `info` pointing to
+// `MacOsOverlay::ctx_box`, which remains live until `teardown()` invalidates the timer.
+#[allow(unsafe_code)]
 unsafe extern "C-unwind" fn anim_timer_callback(_timer: *mut CFRunLoopTimer, info: *mut c_void) {
-    if info.is_null() {
-        return;
-    }
-    let ctx_ptr = info.cast::<Rc<RefCell<OverlayInner>>>();
-    let rc = unsafe { &*ctx_ptr };
-    if let Ok(mut inner) = rc.try_borrow_mut() {
-        inner.on_anim_tick(ctx_ptr);
+    // SAFETY: `info` originates from `CFRunLoopTimerContext::info` registered in `sync_anim_timer`.
+    unsafe {
+        with_inner("anim_timer_callback", info, |inner, ctx_ptr| {
+            inner.on_anim_tick(ctx_ptr);
+        });
     }
 }
 
+// SAFETY: Invoked by Core Foundation on the main run loop with `info` pointing to
+// `MacOsOverlay::ctx_box`, which remains live until `teardown()` invalidates the timer.
+#[allow(unsafe_code)]
 unsafe extern "C-unwind" fn clock_timer_callback(_timer: *mut CFRunLoopTimer, info: *mut c_void) {
-    if info.is_null() {
-        return;
+    // SAFETY: `info` originates from `CFRunLoopTimerContext::info` registered in `sync_clock_timer`.
+    unsafe {
+        with_inner("clock_timer_callback", info, |inner, ctx_ptr| {
+            inner.on_clock_tick(ctx_ptr);
+        });
     }
-    let ctx_ptr = info.cast::<Rc<RefCell<OverlayInner>>>();
-    let rc = unsafe { &*ctx_ptr };
-    if let Ok(mut inner) = rc.try_borrow_mut() {
-        inner.on_clock_tick(ctx_ptr);
+}
+
+#[derive(Clone, Copy)]
+enum FontWeight {
+    Regular,
+    Medium,
+    Semibold,
+}
+
+#[allow(unsafe_code)]
+fn font_weight(weight: FontWeight) -> NSFontWeight {
+    // SAFETY: `NSFontWeight*` are immutable AppKit extern `CGFloat` constants initialized at load
+    // time and valid for the entire lifetime of the process.
+    unsafe {
+        match weight {
+            FontWeight::Regular => NSFontWeightRegular,
+            FontWeight::Medium => NSFontWeightMedium,
+            FontWeight::Semibold => NSFontWeightSemibold,
+        }
     }
+}
+
+#[allow(unsafe_code)]
+fn cf_run_loop_common_modes() -> Option<&'static CFRunLoopMode> {
+    // SAFETY: `kCFRunLoopCommonModes` is an immutable Core Foundation constant valid for the
+    // lifetime of the process.
+    unsafe { kCFRunLoopCommonModes }
+}
+
+#[allow(unsafe_code)]
+fn cf_run_loop_default_mode() -> Option<&'static CFRunLoopMode> {
+    // SAFETY: `kCFRunLoopDefaultMode` is an immutable Core Foundation constant valid for the
+    // lifetime of the process.
+    unsafe { kCFRunLoopDefaultMode }
 }
 
 /// Frame of a control that is vertically centered in the status row.
@@ -1078,13 +1253,14 @@ fn symbol_image(name: &str) -> Option<Retained<NSImage>> {
 }
 
 fn symbol_configuration() -> Retained<NSImageSymbolConfiguration> {
-    NSImageSymbolConfiguration::configurationWithPointSize_weight(TEXT_FONT_SIZE, unsafe {
-        NSFontWeightMedium
-    })
+    NSImageSymbolConfiguration::configurationWithPointSize_weight(
+        TEXT_FONT_SIZE,
+        font_weight(FontWeight::Medium),
+    )
 }
 
 fn live_text_font() -> Retained<NSFont> {
-    NSFont::systemFontOfSize_weight(BODY_FONT_SIZE, unsafe { NSFontWeightRegular })
+    NSFont::systemFontOfSize_weight(BODY_FONT_SIZE, font_weight(FontWeight::Regular))
 }
 
 fn live_text_fits(line: &str) -> bool {
@@ -1094,7 +1270,10 @@ fn live_text_fits(line: &str) -> bool {
     );
     let range = NSRange::new(0, text.length());
     // SAFETY: `NSFontAttributeName` takes an `NSFont`, and the range covers exactly this text.
-    unsafe { text.addAttribute_value_range(NSFontAttributeName, &live_text_font(), range) };
+    #[allow(unsafe_code)]
+    unsafe {
+        text.addAttribute_value_range(NSFontAttributeName, &live_text_font(), range);
+    }
     text.size().width <= BODY_WIDTH
 }
 
@@ -1123,6 +1302,7 @@ fn styled_text(
     ];
     // SAFETY: every attribute gets the type AppKit documents for it, and `split <= length` keeps
     // all ranges inside the text.
+    #[allow(unsafe_code)]
     unsafe {
         styled.addAttribute_value_range(
             NSParagraphStyleAttributeName,
@@ -1189,7 +1369,39 @@ fn build_cgcolor_array(colors: &[&CGColor]) -> Retained<NSArray> {
         return NSArray::array();
     }
     match NonNull::new(ptrs.as_mut_ptr()) {
-        Some(ptr) => unsafe { NSArray::arrayWithObjects_count(ptr, ptrs.len()) },
+        Some(ptr) => {
+            // SAFETY: `CGColor` is toll-free bridged to an Objective-C object (`id`), and `ptr`
+            // points to `ptrs.len()` live `CGColor` pointers retained by `NSArray::arrayWithObjects_count`.
+            #[allow(unsafe_code)]
+            unsafe {
+                NSArray::arrayWithObjects_count(ptr, ptrs.len())
+            }
+        }
         None => NSArray::array(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shared_queue_coalesces_audio_levels_and_rejects_after_close() {
+        let queue = SharedQueue::new();
+        queue.push(OverlayCommand::AudioLevel(0.1));
+        queue.push(OverlayCommand::AudioLevel(0.5));
+        queue.push(OverlayCommand::InterimText("hi".to_owned()));
+
+        let drained = queue.drain();
+        assert_eq!(drained.len(), 2);
+        assert!(matches!(drained[0], OverlayCommand::AudioLevel(v) if (v - 0.5).abs() < 1e-6));
+        assert!(matches!(&drained[1], OverlayCommand::InterimText(s) if s == "hi"));
+
+        queue.push(OverlayCommand::InterimText("before-close".to_owned()));
+        queue.close();
+        assert!(queue.drain().is_empty());
+
+        queue.push(OverlayCommand::InterimText("after-close".to_owned()));
+        assert!(queue.drain().is_empty());
     }
 }
