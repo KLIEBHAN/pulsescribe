@@ -7,9 +7,11 @@ on:
     paths:
       - "Cargo.toml"
       - "Cargo.lock"
+      - "CHANGELOG.md"
       - "apps/**"
       - "crates/**"
       - "assets/icon*"
+      - "docs/releases/**"
       - "macos/entitlements.plist"
       - ".github/workflows/rust-installers.yml"
   pull_request:
@@ -17,9 +19,11 @@ on:
     paths:
       - "Cargo.toml"
       - "Cargo.lock"
+      - "CHANGELOG.md"
       - "apps/**"
       - "crates/**"
       - "assets/icon*"
+      - "docs/releases/**"
       - "macos/entitlements.plist"
       - ".github/workflows/rust-installers.yml"
   workflow_dispatch:
@@ -71,13 +75,12 @@ jobs:
   metadata:
     name: Resolve Rust installer metadata
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     outputs:
       tag: ${{ steps.meta.outputs.tag }}
       version: ${{ steps.meta.outputs.version }}
       commit: ${{ steps.meta.outputs.commit }}
       is_prerelease: ${{ steps.meta.outputs.is_prerelease }}
-      build_slim: ${{ steps.meta.outputs.build_slim }}
-      build_full: ${{ steps.meta.outputs.build_full }}
       variants: ${{ steps.meta.outputs.variants }}
       cache_warmup: ${{ steps.meta.outputs.cache_warmup }}
       publish: ${{ steps.meta.outputs.publish }}
@@ -91,10 +94,11 @@ jobs:
 
     steps:
       - name: Check out requested ref
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ env.REQUESTED_REF }}
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Validate workspace version and build parameters
         id: meta
@@ -205,8 +209,6 @@ jobs:
             echo "version=$version"
             echo "commit=$head_commit"
             echo "is_prerelease=$is_prerelease"
-            echo "build_slim=$build_slim"
-            echo "build_full=$build_full"
             echo "variants=$variants"
             echo "cache_warmup=$cache_warmup"
             echo "publish=$publish"
@@ -235,13 +237,11 @@ jobs:
       fail-fast: false
       matrix:
         variant: ${{ fromJson(needs.metadata.outputs.variants) }}
-    # Signing secrets live only in `macos-signing`, matching legacy build-installers.yml
-    # so macOS keeps Microphone / Accessibility / Input Monitoring permissions across updates.
+    # Signing secrets live only in `macos-signing`, so macOS keeps
+    # Microphone / Accessibility / Input Monitoring permissions across updates.
     environment: ${{ needs.metadata.outputs.publish == 'true' && 'macos-signing' || '' }}
     env:
       VERSION: ${{ needs.metadata.outputs.version }}
-      RELEASE_TAG: ${{ needs.metadata.outputs.tag }}
-      RELEASE_COMMIT: ${{ needs.metadata.outputs.commit }}
       VARIANT: ${{ matrix.variant }}
       CACHE_WARMUP: ${{ needs.metadata.outputs.cache_warmup }}
       PUBLISH: ${{ needs.metadata.outputs.publish }}
@@ -249,9 +249,10 @@ jobs:
 
     steps:
       - name: Check out validated commit
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ needs.metadata.outputs.commit }}
+          persist-credentials: false
 
       - name: Verify Apple Silicon runner
         shell: bash
@@ -279,35 +280,35 @@ jobs:
           swift --version
 
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           targets: aarch64-apple-darwin
 
       - name: Cache Cargo artifacts
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           shared-key: rust-release
           save-if: ${{ github.ref == 'refs/heads/master' }}
 
       - name: Cache SwiftPM FluidAudio bridge (master write)
         if: matrix.variant == 'Full' && github.ref == 'refs/heads/master'
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: |
             ~/.cache/org.swift.swiftpm
             ~/.swiftpm-scratch
-          key: swiftpm-${{ runner.os }}-${{ hashFiles('crates/local-asr/swift/Package*.swift') }}
-          restore-keys: swiftpm-${{ runner.os }}-
+          key: swiftpm-release-${{ runner.os }}-${{ hashFiles('crates/local-asr/swift/Package*.swift') }}
+          restore-keys: swiftpm-release-${{ runner.os }}-
 
       - name: Restore SwiftPM FluidAudio bridge
         if: matrix.variant == 'Full' && github.ref != 'refs/heads/master'
-        uses: actions/cache/restore@v6
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: |
             ~/.cache/org.swift.swiftpm
             ~/.swiftpm-scratch
-          key: swiftpm-${{ runner.os }}-${{ hashFiles('crates/local-asr/swift/Package*.swift') }}
-          restore-keys: swiftpm-${{ runner.os }}-
+          key: swiftpm-release-${{ runner.os }}-${{ hashFiles('crates/local-asr/swift/Package*.swift') }}
+          restore-keys: swiftpm-release-${{ runner.os }}-
 
       - name: Install prebuilt cargo-tauri CLI
         shell: bash
@@ -654,7 +655,7 @@ jobs:
 
       - name: Upload macOS Rust installer artifacts
         if: needs.metadata.outputs.cache_warmup != 'true'
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: PulseScribe-macOS-arm64-${{ matrix.variant }}-${{ needs.metadata.outputs.version }}
           path: |
@@ -680,17 +681,18 @@ jobs:
 
     steps:
       - name: Check out validated commit
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ needs.metadata.outputs.commit }}
+          persist-credentials: false
 
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           targets: x86_64-pc-windows-msvc
 
       - name: Cache Cargo artifacts
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           shared-key: rust-release
           save-if: ${{ github.ref == 'refs/heads/master' }}
@@ -815,19 +817,18 @@ jobs:
             $instMb = [math]::Round($bytes.Length / 1MB, 1)
             "| Windows x64 | $Variant | ``$outName`` | $binMb MB bin | $instMb MB NSIS |" |
               Add-Content -Path $env:GITHUB_STEP_SUMMARY -Encoding utf8
-            return $bytes.Length
           }
 
           if ($env:VARIANT -eq "Slim") {
-            $null = Build-Variant -Variant "Slim"
+            Build-Variant -Variant "Slim"
           } else {
             $cfgPath = Join-Path $env:RUNNER_TEMP "full-windows.json"
-            $null = Build-Variant -Variant "Full" -ExtraArgs @("--features", "all-local", "--config", $cfgPath)
+            Build-Variant -Variant "Full" -ExtraArgs @("--features", "all-local", "--config", $cfgPath)
           }
 
       - name: Upload Windows Rust installer artifacts
         if: needs.metadata.outputs.cache_warmup != 'true'
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: PulseScribe-Windows-x64-${{ matrix.variant }}-${{ needs.metadata.outputs.version }}
           path: |
@@ -842,6 +843,7 @@ jobs:
     needs: [metadata, build-macos, build-windows]
     if: needs.metadata.outputs.publish == 'true'
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     concurrency:
       group: rust-release-publication
       cancel-in-progress: false
@@ -856,7 +858,7 @@ jobs:
 
     steps:
       - name: Download Rust installer artifacts
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           pattern: PulseScribe-*
           path: release-assets
@@ -864,11 +866,12 @@ jobs:
 
       - name: Check out release tag for annotated release notes
         if: github.event_name == 'push' && github.ref_type == 'tag'
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ needs.metadata.outputs.tag }}
           path: release-source
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Generate SHA256SUMS.txt, upload assets, and publish release
         shell: bash

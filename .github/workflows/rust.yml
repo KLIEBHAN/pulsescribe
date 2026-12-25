@@ -8,9 +8,11 @@ on:
     paths:
       - "Cargo.toml"
       - "Cargo.lock"
+      - "CHANGELOG.md"
       - "apps/**"
       - "crates/**"
       - "assets/icon*"
+      - "docs/releases/**"
       - "macos/entitlements.plist"
       - ".github/workflows/rust.yml"
   workflow_dispatch:
@@ -29,8 +31,11 @@ jobs:
   ui:
     name: Settings UI
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       - name: Check syntax
         run: |
@@ -44,6 +49,7 @@ jobs:
 
   check:
     name: Rust (${{ matrix.os }})
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -51,10 +57,12 @@ jobs:
     runs-on: ${{ matrix.os }}
 
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           components: clippy, rustfmt
 
@@ -75,17 +83,17 @@ jobs:
           echo "MACOSX_DEPLOYMENT_TARGET=14.0" >> "$GITHUB_ENV"
 
       - name: Cache Cargo artifacts
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
 
       - name: Cache SwiftPM FluidAudio bridge (macOS)
         if: runner.os == 'macOS'
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: |
             ~/.cache/org.swift.swiftpm
             ~/.swiftpm-scratch
-          key: swiftpm-${{ runner.os }}-${{ hashFiles('crates/local-asr/swift/Package*.swift') }}
-          restore-keys: swiftpm-${{ runner.os }}-
+          key: swiftpm-test-${{ runner.os }}-${{ hashFiles('crates/local-asr/swift/Package*.swift') }}
+          restore-keys: swiftpm-test-${{ runner.os }}-
 
       - name: Check formatting
         run: cargo fmt --all -- --check
