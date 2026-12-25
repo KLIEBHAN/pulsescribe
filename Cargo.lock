@@ -3313,6 +3313,7 @@ dependencies = [
  "objc2-quartz-core",
  "pulsescribe-core",
  "pulsescribe-daemon",
+ "tracing",
  "windows 0.62.2",
 ]
 

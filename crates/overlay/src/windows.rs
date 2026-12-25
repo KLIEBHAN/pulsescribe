@@ -9,8 +9,6 @@
 //! - Automatic `D2DERR_RECREATE_TARGET` recovery, destination-monitor DPI scaling (`GetDpiForMonitor`
 //!   + `WM_DPICHANGED`), DirectWrite ellipsis trimming, and 0 FPS / 0 wakeups when idle or settled.
 
-#![allow(unsafe_code)]
-
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::ffi::c_void;
@@ -87,7 +85,7 @@ use crate::model::{
 };
 use crate::{OverlayHandle, OverlaySink};
 
-/// Distance above the Windows taskbar work-area edge (in DIPs), matching `ui/overlay_windows.py`.
+/// Distance above the Windows taskbar work-area edge (in DIPs).
 const WINDOWS_MARGIN_BOTTOM_DIPS: f64 = 60.0;
 
 /// Transparent border of the window around the card that holds its shadow (in DIPs).
@@ -173,11 +171,18 @@ struct WakeEvent(HANDLE);
 
 // SAFETY: A Win32 event `HANDLE` created via `CreateEventW` is kernel-synchronized and safe to
 // signal (`SetEvent`) and wait on (`MsgWaitForMultipleObjectsEx`) across threads until closed.
+#[allow(unsafe_code)]
 unsafe impl Send for WakeEvent {}
+// SAFETY: Concurrent `SetEvent` and wait calls on a valid Win32 event `HANDLE` are synchronized by
+// the Windows kernel.
+#[allow(unsafe_code)]
 unsafe impl Sync for WakeEvent {}
 
 impl WakeEvent {
     fn new() -> Result<Self, String> {
+        // SAFETY: Creating an unnamed auto-reset kernel event with default security attributes has
+        // no pointer preconditions.
+        #[allow(unsafe_code)]
         let handle = unsafe { CreateEventW(None, false, false, None) }
             .map_err(|err| format!("CreateEventW failed: {err}"))?;
         Ok(Self(handle))
@@ -188,12 +193,17 @@ impl WakeEvent {
     }
 
     fn signal(&self) -> bool {
-        unsafe { SetEvent(self.0) }.is_ok()
+        // SAFETY: `self.0` is a live kernel event handle owned by `Self` until `Drop`.
+        #[allow(unsafe_code)]
+        let res = unsafe { SetEvent(self.0) };
+        res.is_ok()
     }
 }
 
 impl Drop for WakeEvent {
     fn drop(&mut self) {
+        // SAFETY: `self.0` is uniquely owned by `WakeEvent` and closed exactly once on drop.
+        #[allow(unsafe_code)]
         unsafe {
             let _ = CloseHandle(self.0);
         }
@@ -345,6 +355,9 @@ struct ComGuard;
 
 impl ComGuard {
     fn init() -> Result<Self, String> {
+        // SAFETY: Initializes COM on the dedicated overlay UI thread; paired with `CoUninitialize`
+        // in `Drop` on the same thread.
+        #[allow(unsafe_code)]
         let hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
         if hr.is_err() {
             return Err(format!("CoInitializeEx failed: {hr:?}"));
@@ -355,7 +368,12 @@ impl ComGuard {
 
 impl Drop for ComGuard {
     fn drop(&mut self) {
-        unsafe { CoUninitialize() };
+        // SAFETY: Matches the successful `CoInitializeEx` call on this thread after all COM objects
+        // have been dropped.
+        #[allow(unsafe_code)]
+        unsafe {
+            CoUninitialize();
+        }
     }
 }
 
@@ -377,6 +395,8 @@ impl LayeredSurface {
         };
         if needs_recreate {
             *slot = None;
+            // SAFETY: Passing `None` creates a screen-compatible memory DC owned by this thread.
+            #[allow(unsafe_code)]
             let hdc = unsafe { CreateCompatibleDC(None) };
             if hdc.is_invalid() {
                 return Err("CreateCompatibleDC failed".to_owned());
@@ -395,19 +415,28 @@ impl LayeredSurface {
                 ..Default::default()
             };
             let mut bits: *mut c_void = std::ptr::null_mut();
-            let bitmap = match unsafe {
-                CreateDIBSection(Some(hdc), &bmi, DIB_RGB_COLORS, &mut bits, None, 0)
-            } {
+            // SAFETY: `hdc` is a valid memory DC, `bmi` is properly initialized, and `bits` is a
+            // valid out-pointer for the DIB pixel buffer.
+            #[allow(unsafe_code)]
+            let bitmap_res =
+                unsafe { CreateDIBSection(Some(hdc), &bmi, DIB_RGB_COLORS, &mut bits, None, 0) };
+            let bitmap = match bitmap_res {
                 Ok(bmp) => bmp,
                 Err(err) => {
+                    // SAFETY: `hdc` was created above and has no selected bitmap yet.
+                    #[allow(unsafe_code)]
                     unsafe {
                         let _ = DeleteDC(hdc);
                     }
                     return Err(format!("CreateDIBSection failed: {err}"));
                 }
             };
+            // SAFETY: Both `hdc` and `bitmap` are valid GDI handles created above on this thread.
+            #[allow(unsafe_code)]
             let prev_obj = unsafe { SelectObject(hdc, bitmap.into()) };
             if prev_obj.is_invalid() {
+                // SAFETY: `bitmap` was not selected into `hdc`, so both handles can be deleted.
+                #[allow(unsafe_code)]
                 unsafe {
                     let _ = DeleteObject(bitmap.into());
                     let _ = DeleteDC(hdc);
@@ -422,12 +451,15 @@ impl LayeredSurface {
                 height_px,
             });
         }
-        Ok(slot.as_ref().expect("surface initialized above"))
+        slot.as_ref()
+            .ok_or_else(|| "layered surface was not initialized".to_owned())
     }
 }
 
 impl Drop for LayeredSurface {
     fn drop(&mut self) {
+        // SAFETY: Restores the original GDI object into `self.hdc` before deleting our DIB and DC.
+        #[allow(unsafe_code)]
         unsafe {
             let _ = SelectObject(self.hdc, self.prev_obj);
             let _ = DeleteObject(self.bitmap.into());
@@ -457,14 +489,21 @@ impl TargetResources {
             usage: D2D1_RENDER_TARGET_USAGE_NONE,
             minLevel: D2D1_FEATURE_LEVEL_DEFAULT,
         };
+        // SAFETY: `d2d_factory` is a valid single-threaded Direct2D factory on this COM STA thread.
+        #[allow(unsafe_code)]
         let target = unsafe { d2d_factory.CreateDCRenderTarget(&rt_props) }
             .map_err(|err| format!("CreateDCRenderTarget failed: {err}"))?;
 
-        let brush = unsafe { target.CreateSolidColorBrush(&color_from_hex(TEXT_COLOR, 1.0), None) }
+        let text_color = color_from_hex(TEXT_COLOR, 1.0);
+        // SAFETY: `target` is a valid `ID2D1DCRenderTarget` and `text_color` is a valid color struct.
+        #[allow(unsafe_code)]
+        let brush = unsafe { target.CreateSolidColorBrush(&text_color, None) }
             .map_err(|err| format!("CreateSolidColorBrush failed: {err}"))?;
-        let muted_brush =
-            unsafe { target.CreateSolidColorBrush(&color_from_hex(MUTED_TEXT_COLOR, 1.0), None) }
-                .map_err(|err| format!("CreateSolidColorBrush failed: {err}"))?;
+        let muted_color = color_from_hex(MUTED_TEXT_COLOR, 1.0);
+        // SAFETY: `target` is a valid `ID2D1DCRenderTarget` and `muted_color` is a valid color struct.
+        #[allow(unsafe_code)]
+        let muted_brush = unsafe { target.CreateSolidColorBrush(&muted_color, None) }
+            .map_err(|err| format!("CreateSolidColorBrush failed: {err}"))?;
 
         let stops = [
             D2D1_GRADIENT_STOP {
@@ -480,12 +519,16 @@ impl TargetResources {
                 color: color_from_hex(SHIMMER_HIGHLIGHT_COLOR, 0.0),
             },
         ];
+        // SAFETY: `stops` is a valid slice of gradient stops for `target`.
+        #[allow(unsafe_code)]
         let shimmer_stops = unsafe {
             target.CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP)
         }
         .map_err(|err| format!("CreateGradientStopCollection failed: {err}"))?;
 
         let grad_props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES::default();
+        // SAFETY: `shimmer_stops` was created by `target` above.
+        #[allow(unsafe_code)]
         let shimmer_brush =
             unsafe { target.CreateLinearGradientBrush(&grad_props, None, &shimmer_stops) }
                 .map_err(|err| format!("CreateLinearGradientBrush failed: {err}"))?;
@@ -517,12 +560,18 @@ struct D2dResources {
 
 impl D2dResources {
     fn new() -> Result<Self, String> {
+        // SAFETY: COM is initialized on this thread by `ComGuard`; creating a single-threaded
+        // Direct2D factory has no additional preconditions.
+        #[allow(unsafe_code)]
         let d2d_factory: ID2D1Factory =
             unsafe { D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None) }
                 .map_err(|err| format!("D2D1CreateFactory failed: {err}"))?;
 
         let rt = TargetResources::create(&d2d_factory)?;
 
+        // SAFETY: COM is initialized on this thread by `ComGuard`; creating a shared DirectWrite
+        // factory returns a valid COM interface or an error.
+        #[allow(unsafe_code)]
         let dwrite_factory: IDWriteFactory =
             unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED) }
                 .map_err(|err| format!("DWriteCreateFactory failed: {err}"))?;
@@ -557,15 +606,26 @@ impl D2dResources {
             DWRITE_FONT_WEIGHT_SEMI_BOLD,
             DWRITE_TEXT_ALIGNMENT_LEADING,
         )?;
+        // SAFETY: Both `live_text_format` and `message_format` are valid `IDWriteTextFormat` COM
+        // objects created above; all enum and spacing parameters are valid DirectWrite constants.
+        #[allow(unsafe_code)]
         unsafe {
-            let _ = live_text_format.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
-            let _ = live_text_format.SetLineSpacing(
-                DWRITE_LINE_SPACING_METHOD_UNIFORM,
-                LIVE_TEXT_LINE_HEIGHT as f32,
-                LIVE_TEXT_BASELINE,
-            );
-            let _ = message_format.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
-            let _ = message_format.SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
+            live_text_format
+                .SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR)
+                .map_err(|err| format!("SetParagraphAlignment(live) failed: {err}"))?;
+            live_text_format
+                .SetLineSpacing(
+                    DWRITE_LINE_SPACING_METHOD_UNIFORM,
+                    LIVE_TEXT_LINE_HEIGHT as f32,
+                    LIVE_TEXT_BASELINE,
+                )
+                .map_err(|err| format!("SetLineSpacing(live) failed: {err}"))?;
+            message_format
+                .SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR)
+                .map_err(|err| format!("SetParagraphAlignment(message) failed: {err}"))?;
+            message_format
+                .SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP)
+                .map_err(|err| format!("SetWordWrapping(message) failed: {err}"))?;
         }
         let meta_format = format(
             TEXT_FONT,
@@ -624,6 +684,9 @@ impl D2dResources {
             startPosition: text.muted_start as u32,
             length: length.saturating_sub(text.muted_start) as u32,
         };
+        // SAFETY: `dwrite_factory`, `format`, and `self.rt.muted_brush` are valid COM interfaces
+        // owned by `self` on this UI thread, and `utf16_scratch` is a valid UTF-16 slice.
+        #[allow(unsafe_code)]
         unsafe {
             let layout = self
                 .dwrite_factory
@@ -639,6 +702,9 @@ impl D2dResources {
     }
 
     /// Draw a text of one color; `format` aligns it inside `rect`.
+    // SAFETY: Caller must invoke this strictly between `self.rt.target.BeginDraw()` and
+    // `EndDraw()` on the overlay UI thread.
+    #[allow(unsafe_code)]
     unsafe fn draw_text(
         &self,
         format: &IDWriteTextFormat,
@@ -758,6 +824,8 @@ impl WindowState {
         self.shutting_down = true;
         self.queue.close();
         self.stop_all_timers();
+        // SAFETY: `self.hwnd` is a valid overlay window handle owned by this UI thread.
+        #[allow(unsafe_code)]
         unsafe {
             let _ = ShowWindow(self.hwnd, SW_HIDE);
         }
@@ -770,6 +838,8 @@ impl WindowState {
             self.dismiss_hit_rect = None;
             self.set_interactive(false);
             if self.is_visible {
+                // SAFETY: `self.hwnd` is a valid overlay window handle owned by this UI thread.
+                #[allow(unsafe_code)]
                 unsafe {
                     let _ = ShowWindow(self.hwnd, SW_HIDE);
                 }
@@ -836,6 +906,10 @@ impl WindowState {
             TIMER_RETRY_PAINT_ID => {
                 self.paint_retry_attempts = self.paint_retry_attempts.saturating_add(1);
                 if self.paint_retry_attempts > MAX_PAINT_RETRIES {
+                    tracing::warn!(
+                        max_retries = MAX_PAINT_RETRIES,
+                        "pulsescribe-overlay: paint retries exhausted; giving up until next update"
+                    );
                     self.cancel_paint_retry();
                     return;
                 }
@@ -939,11 +1013,17 @@ impl WindowState {
             return false;
         }
         let mut pt = POINT::default();
-        if unsafe { GetCursorPos(&mut pt) }.is_err() {
+        // SAFETY: `pt` is a valid stack out-pointer for `GetCursorPos`.
+        #[allow(unsafe_code)]
+        let cursor_res = unsafe { GetCursorPos(&mut pt) };
+        if cursor_res.is_err() {
             return false;
         }
         let mut win_rect = RECT::default();
-        if unsafe { GetWindowRect(self.hwnd, &mut win_rect) }.is_err() {
+        // SAFETY: `self.hwnd` is a valid window handle and `win_rect` is a valid out-pointer.
+        #[allow(unsafe_code)]
+        let rect_res = unsafe { GetWindowRect(self.hwnd, &mut win_rect) };
+        if rect_res.is_err() {
             return false;
         }
         let (x, y) = self.card_point(pt.x - win_rect.left, pt.y - win_rect.top);
@@ -955,8 +1035,9 @@ impl WindowState {
         if self.is_interactive == interactive {
             return;
         }
-        self.is_interactive = interactive;
-        unsafe {
+        // SAFETY: `self.hwnd` is a valid overlay window handle owned by this UI thread.
+        #[allow(unsafe_code)]
+        let applied = unsafe {
             let ex = GetWindowLongPtrW(self.hwnd, GWL_EXSTYLE);
             let next = if interactive {
                 ex & !(WS_EX_TRANSPARENT.0 as isize)
@@ -964,7 +1045,7 @@ impl WindowState {
                 ex | (WS_EX_TRANSPARENT.0 as isize)
             };
             SetWindowLongPtrW(self.hwnd, GWL_EXSTYLE, next);
-            let _ = SetWindowPos(
+            SetWindowPos(
                 self.hwnd,
                 Some(HWND_TOPMOST),
                 0,
@@ -972,7 +1053,17 @@ impl WindowState {
                 0,
                 0,
                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED,
-            );
+            )
+        };
+        match applied {
+            Ok(()) => self.is_interactive = interactive,
+            Err(err) => {
+                tracing::warn!(
+                    interactive,
+                    error = %err,
+                    "pulsescribe-overlay: SetWindowPos failed while updating interactive state"
+                );
+            }
         }
     }
 
@@ -986,6 +1077,8 @@ impl WindowState {
             return;
         }
         if self.anim_timer_mode != OverlayTimerMode::Stopped {
+            // SAFETY: `self.hwnd` is a valid overlay window handle owned by this UI thread.
+            #[allow(unsafe_code)]
             unsafe {
                 let _ = KillTimer(Some(self.hwnd), TIMER_ANIM_ID);
             }
@@ -993,7 +1086,10 @@ impl WindowState {
         }
         if let Some(interval) = effective.interval() {
             let ms = (interval.as_millis() as u32).max(1);
-            if unsafe { SetTimer(Some(self.hwnd), TIMER_ANIM_ID, ms, None) } != 0 {
+            // SAFETY: `self.hwnd` is a valid overlay window handle owned by this UI thread.
+            #[allow(unsafe_code)]
+            let timer_id = unsafe { SetTimer(Some(self.hwnd), TIMER_ANIM_ID, ms, None) };
+            if timer_id != 0 {
                 self.anim_timer_mode = effective;
             }
         }
@@ -1003,15 +1099,21 @@ impl WindowState {
         if self.shimmer_timer_active == active {
             return;
         }
-        unsafe {
-            if active {
-                if SetTimer(Some(self.hwnd), TIMER_SHIMMER_ID, SHIMMER_INTERVAL_MS, None) != 0 {
-                    self.shimmer_timer_active = true;
-                }
-            } else {
-                let _ = KillTimer(Some(self.hwnd), TIMER_SHIMMER_ID);
-                self.shimmer_timer_active = false;
+        if active {
+            // SAFETY: `self.hwnd` is a valid overlay window handle owned by this UI thread.
+            #[allow(unsafe_code)]
+            let timer_id =
+                unsafe { SetTimer(Some(self.hwnd), TIMER_SHIMMER_ID, SHIMMER_INTERVAL_MS, None) };
+            if timer_id != 0 {
+                self.shimmer_timer_active = true;
             }
+        } else {
+            // SAFETY: `self.hwnd` is a valid overlay window handle owned by this UI thread.
+            #[allow(unsafe_code)]
+            unsafe {
+                let _ = KillTimer(Some(self.hwnd), TIMER_SHIMMER_ID);
+            }
+            self.shimmer_timer_active = false;
         }
     }
 
@@ -1019,15 +1121,21 @@ impl WindowState {
         if self.clock_timer_active == active {
             return;
         }
-        unsafe {
-            if active {
-                if SetTimer(Some(self.hwnd), TIMER_CLOCK_ID, CLOCK_INTERVAL_MS, None) != 0 {
-                    self.clock_timer_active = true;
-                }
-            } else {
-                let _ = KillTimer(Some(self.hwnd), TIMER_CLOCK_ID);
-                self.clock_timer_active = false;
+        if active {
+            // SAFETY: `self.hwnd` is a valid overlay window handle owned by this UI thread.
+            #[allow(unsafe_code)]
+            let timer_id =
+                unsafe { SetTimer(Some(self.hwnd), TIMER_CLOCK_ID, CLOCK_INTERVAL_MS, None) };
+            if timer_id != 0 {
+                self.clock_timer_active = true;
             }
+        } else {
+            // SAFETY: `self.hwnd` is a valid overlay window handle owned by this UI thread.
+            #[allow(unsafe_code)]
+            unsafe {
+                let _ = KillTimer(Some(self.hwnd), TIMER_CLOCK_ID);
+            }
+            self.clock_timer_active = false;
         }
     }
 
@@ -1039,26 +1147,35 @@ impl WindowState {
             self.paint_retry_attempts = 0;
         }
         if self.paint_retry_attempts >= MAX_PAINT_RETRIES {
+            tracing::warn!(
+                max_retries = MAX_PAINT_RETRIES,
+                "pulsescribe-overlay: paint retries exhausted; giving up until next update"
+            );
             self.cancel_paint_retry();
             return;
         }
         self.pending_retry_dpi = dpi_override;
-        if !self.retry_timer_active
-            && unsafe {
+        if !self.retry_timer_active {
+            // SAFETY: `self.hwnd` is a valid overlay window handle owned by this UI thread.
+            #[allow(unsafe_code)]
+            let timer_id = unsafe {
                 SetTimer(
                     Some(self.hwnd),
                     TIMER_RETRY_PAINT_ID,
                     RETRY_PAINT_INTERVAL_MS,
                     None,
                 )
-            } != 0
-        {
-            self.retry_timer_active = true;
+            };
+            if timer_id != 0 {
+                self.retry_timer_active = true;
+            }
         }
     }
 
     fn cancel_paint_retry(&mut self) {
         if self.retry_timer_active {
+            // SAFETY: `self.hwnd` is a valid overlay window handle owned by this UI thread.
+            #[allow(unsafe_code)]
             unsafe {
                 let _ = KillTimer(Some(self.hwnd), TIMER_RETRY_PAINT_ID);
             }
@@ -1116,6 +1233,8 @@ impl WindowState {
                 self.dismiss_hit_rect = meta.dismiss_hit_rect;
                 self.set_interactive(snap.interactive);
                 if !self.is_visible {
+                    // SAFETY: `self.hwnd` is a valid overlay window handle owned by this UI thread.
+                    #[allow(unsafe_code)]
                     unsafe {
                         let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
                     }
@@ -1160,7 +1279,11 @@ impl WindowState {
                     .styled_layout(format, text, TEXT_FONT_SIZE, BODY_WIDTH, 1000.0, scratch)
                     .and_then(|layout| {
                         let mut metrics = DWRITE_TEXT_METRICS::default();
-                        unsafe { layout.GetMetrics(&mut metrics) }.ok()?;
+                        // SAFETY: `layout` is a valid `IDWriteTextLayout` and `metrics` is a valid
+                        // out-pointer.
+                        #[allow(unsafe_code)]
+                        let res = unsafe { layout.GetMetrics(&mut metrics) };
+                        res.ok()?;
                         Some((layout, f64::from(metrics.height).ceil()))
                     })
             }
@@ -1219,45 +1342,58 @@ impl WindowState {
 
         let target = &self.d2d.rt.target;
         let brush = &self.d2d.rt.brush;
+        let clear = D2D1_COLOR_F {
+            r: 0.0,
+            g: 0.0,
+            b: 0.0,
+            a: 0.0,
+        };
+        // SAFETY: `surface.hdc` is a valid top-down 32-bit DIB DC matching `sub_rect`, and
+        // `target` is a single-threaded Direct2D DC render target owned by this UI thread.
+        #[allow(unsafe_code)]
         unsafe {
             if let Err(err) = target.BindDC(surface.hdc, &sub_rect) {
                 return Err(err.code() == D2DERR_RECREATE_TARGET);
             }
             target.SetDpi(dpi as f32, dpi as f32);
             target.BeginDraw();
-            target.Clear(Some(&D2D1_COLOR_F {
-                r: 0.0,
-                g: 0.0,
-                b: 0.0,
-                a: 0.0,
-            }));
+            target.Clear(Some(&clear));
             // All coordinates below are relative to the card, not to the window with its shadow.
             let mut transform = Default::default();
             target.GetTransform(&mut transform);
             transform.M31 = SHADOW_MARGIN;
             transform.M32 = SHADOW_MARGIN;
             target.SetTransform(&transform);
+        }
 
-            // 2. Card with shadow and 1 px border.
+        // 2. Card with shadow and 1 px border.
+        let background = card.inflated(-0.5).rounded(OVERLAY_CORNER_RADIUS as f32);
+        let bg_color = color_from_hex(BACKGROUND_COLOR, 1.0);
+        let border_color = color_from_hex(BORDER_COLOR, 1.0);
+        // SAFETY: Called between `BeginDraw` and `EndDraw` on `target` with its associated `brush`.
+        #[allow(unsafe_code)]
+        unsafe {
             draw_shadow(target, brush, card);
-            let background = card.inflated(-0.5).rounded(OVERLAY_CORNER_RADIUS as f32);
-            brush.SetColor(&color_from_hex(BACKGROUND_COLOR, 1.0));
+            brush.SetColor(&bg_color);
             target.FillRoundedRectangle(&background, brush);
-            brush.SetColor(&color_from_hex(BORDER_COLOR, 1.0));
+            brush.SetColor(&border_color);
             target.DrawRoundedRectangle(&background, brush, 1.0, None);
+        }
 
-            // 3. Live text or error message above the status row.
-            if let Some((text_layout, _)) = &body {
-                brush.SetColor(&color_from_hex(DIVIDER_COLOR, 1.0));
-                target.FillRectangle(
-                    &D2D_RECT_F {
-                        left: 1.0,
-                        top: row_top - 1.0,
-                        right: card.right - 1.0,
-                        bottom: row_top,
-                    },
-                    brush,
-                );
+        // 3. Live text or error message above the status row.
+        if let Some((text_layout, _)) = &body {
+            let divider_color = color_from_hex(DIVIDER_COLOR, 1.0);
+            let divider_rect = D2D_RECT_F {
+                left: 1.0,
+                top: row_top - 1.0,
+                right: card.right - 1.0,
+                bottom: row_top,
+            };
+            // SAFETY: Called between `BeginDraw` and `EndDraw` on `target` with valid layout and brush.
+            #[allow(unsafe_code)]
+            unsafe {
+                brush.SetColor(&divider_color);
+                target.FillRectangle(&divider_rect, brush);
                 draw_layout(
                     target,
                     text_layout,
@@ -1267,45 +1403,68 @@ impl WindowState {
                     TEXT_COLOR,
                 );
             }
+        }
 
-            // 4. Status row: icon, label, meter, and meta.
-            let (icon, icon_color) = snap.content.icon();
-            let icon_rect = DipRect::centered(
-                OVERLAY_PADDING_H,
-                center_y,
-                STATUS_ICON_SIZE,
-                STATUS_ICON_SIZE,
-            );
-            match icon_glyph(icon) {
-                Some(glyph) => self.d2d.draw_text(
-                    &self.d2d.icon_format,
-                    glyph,
-                    icon_rect,
-                    icon_color,
-                    &mut self.utf16_scratch,
-                ),
-                None => draw_waveform_icon(target, brush, icon_rect, icon_color),
+        // 4. Status row: icon, label, meter, and meta.
+        let (icon, icon_color) = snap.content.icon();
+        let icon_rect = DipRect::centered(
+            OVERLAY_PADDING_H,
+            center_y,
+            STATUS_ICON_SIZE,
+            STATUS_ICON_SIZE,
+        );
+        match icon_glyph(icon) {
+            Some(glyph) => {
+                // SAFETY: Called between `BeginDraw` and `EndDraw` on `self.d2d.rt.target`.
+                #[allow(unsafe_code)]
+                unsafe {
+                    self.d2d.draw_text(
+                        &self.d2d.icon_format,
+                        glyph,
+                        icon_rect,
+                        icon_color,
+                        &mut self.utf16_scratch,
+                    );
+                }
             }
+            None => {
+                // SAFETY: Called between `BeginDraw` and `EndDraw` on `target` with its `brush`.
+                #[allow(unsafe_code)]
+                unsafe {
+                    draw_waveform_icon(target, brush, icon_rect, icon_color);
+                }
+            }
+        }
 
-            // Below an error message the row only names the outcome, so it takes its color.
-            let (label_format, label_color) = match (&snap.body, snap.content.tone) {
-                (Some(_), Some(tone)) => (&self.d2d.text_format, tone.color()),
-                (None, Some(_)) => (&self.d2d.outcome_format, TEXT_COLOR),
-                _ => (&self.d2d.text_format, TEXT_COLOR),
-            };
-            if let Some(label) = self.d2d.styled_layout(
-                label_format,
-                &snap.label,
-                TEXT_FONT_SIZE,
-                layout.label_width,
-                STATUS_ROW_HEIGHT,
-                &mut self.utf16_scratch,
-            ) {
-                let x = layout.label_x as f32;
+        // Below an error message the row only names the outcome, so it takes its color.
+        let (label_format, label_color) = match (&snap.body, snap.content.tone) {
+            (Some(_), Some(tone)) => (&self.d2d.text_format, tone.color()),
+            (None, Some(_)) => (&self.d2d.outcome_format, TEXT_COLOR),
+            _ => (&self.d2d.text_format, TEXT_COLOR),
+        };
+        if let Some(label) = self.d2d.styled_layout(
+            label_format,
+            &snap.label,
+            TEXT_FONT_SIZE,
+            layout.label_width,
+            STATUS_ROW_HEIGHT,
+            &mut self.utf16_scratch,
+        ) {
+            let x = layout.label_x as f32;
+            // SAFETY: Called between `BeginDraw` and `EndDraw` on `target` with valid layout and brush.
+            #[allow(unsafe_code)]
+            unsafe {
                 draw_layout(target, &label, brush, x, row_top, label_color);
             }
+        }
 
-            if let Some(meter_x) = layout.meter_x {
+        if let Some(meter_x) = layout.meter_x {
+            let elapsed_secs = now
+                .saturating_duration_since(self.shimmer_origin)
+                .as_secs_f64();
+            // SAFETY: Called between `BeginDraw` and `EndDraw` on `target` with its associated brushes.
+            #[allow(unsafe_code)]
+            unsafe {
                 draw_meter(
                     target,
                     brush,
@@ -1313,28 +1472,38 @@ impl WindowState {
                     snap,
                     meter_x as f32,
                     center_y,
-                    now.saturating_duration_since(self.shimmer_origin)
-                        .as_secs_f64(),
+                    elapsed_secs,
                     self.animations_enabled,
                 );
             }
-            if let Some(x) = layout.meta_x {
+        }
+        if let Some(x) = layout.meta_x {
+            let meta_rect = DipRect::centered(x, center_y, meta_width, STATUS_ROW_HEIGHT);
+            // SAFETY: Called between `BeginDraw` and `EndDraw` on `self.d2d.rt.target`.
+            #[allow(unsafe_code)]
+            unsafe {
                 self.d2d.draw_text(
                     &self.d2d.meta_format,
                     meta_text,
-                    DipRect::centered(x, center_y, meta_width, STATUS_ROW_HEIGHT),
+                    meta_rect,
                     MUTED_TEXT_COLOR,
                     &mut self.utf16_scratch,
                 );
             }
+        }
 
-            // 5. Clickable "Settings" button and "×".
-            let button_rect = layout
-                .button_x
-                .map(|x| DipRect::centered(x, center_y, button_width, BUTTON_HEIGHT));
-            if let Some(rect) = button_rect {
-                brush.SetColor(&color_from_hex(BUTTON_COLOR, 1.0));
-                target.FillRoundedRectangle(&rect.rounded(BUTTON_CORNER_RADIUS as f32), brush);
+        // 5. Clickable "Settings" button and "×".
+        let button_rect = layout
+            .button_x
+            .map(|x| DipRect::centered(x, center_y, button_width, BUTTON_HEIGHT));
+        if let Some(rect) = button_rect {
+            let button_color = color_from_hex(BUTTON_COLOR, 1.0);
+            let button_rounded = rect.rounded(BUTTON_CORNER_RADIUS as f32);
+            // SAFETY: Called between `BeginDraw` and `EndDraw` on `target` with its `brush`.
+            #[allow(unsafe_code)]
+            unsafe {
+                brush.SetColor(&button_color);
+                target.FillRoundedRectangle(&button_rounded, brush);
                 self.d2d.draw_text(
                     &self.d2d.button_format,
                     meta_text,
@@ -1343,10 +1512,14 @@ impl WindowState {
                     &mut self.utf16_scratch,
                 );
             }
-            let dismiss_rect = layout
-                .dismiss_x
-                .map(|x| DipRect::centered(x, center_y, DISMISS_SIZE, DISMISS_SIZE));
-            if let Some(rect) = dismiss_rect {
+        }
+        let dismiss_rect = layout
+            .dismiss_x
+            .map(|x| DipRect::centered(x, center_y, DISMISS_SIZE, DISMISS_SIZE));
+        if let Some(rect) = dismiss_rect {
+            // SAFETY: Called between `BeginDraw` and `EndDraw` on `self.d2d.rt.target`.
+            #[allow(unsafe_code)]
+            unsafe {
                 self.d2d.draw_text(
                     &self.d2d.dismiss_format,
                     DISMISS_GLYPH,
@@ -1355,29 +1528,38 @@ impl WindowState {
                     &mut self.utf16_scratch,
                 );
             }
+        }
 
-            if let Err(err) = target.EndDraw(None, None) {
-                return Err(err.code() == D2DERR_RECREATE_TARGET);
-            }
+        // SAFETY: Pairs with the `BeginDraw` call above on `target`.
+        #[allow(unsafe_code)]
+        let end_res = unsafe { target.EndDraw(None, None) };
+        if let Err(err) = end_res {
+            return Err(err.code() == D2DERR_RECREATE_TARGET);
+        }
 
-            // 6. Commit per-pixel alpha bitmap with the card above the destination monitor's taskbar.
-            let dst_x = work_rect.left + ((work_rect.right - work_rect.left) - width_px) / 2;
-            let margin_dips = WINDOWS_MARGIN_BOTTOM_DIPS as f32 - SHADOW_MARGIN;
-            let margin_px = (margin_dips * scale).round() as i32;
-            let dst_y = work_rect.bottom - height_px - margin_px;
-            let dst_pt = POINT { x: dst_x, y: dst_y };
-            let src_pt = POINT { x: 0, y: 0 };
-            let win_size = SIZE {
-                cx: width_px,
-                cy: height_px,
-            };
-            let blend = BLENDFUNCTION {
-                BlendOp: AC_SRC_OVER as u8,
-                BlendFlags: 0,
-                SourceConstantAlpha: 255,
-                AlphaFormat: AC_SRC_ALPHA as u8,
-            };
+        // 6. Commit per-pixel alpha bitmap with the card above the destination monitor's taskbar.
+        let dst_x = work_rect.left + ((work_rect.right - work_rect.left) - width_px) / 2;
+        let margin_dips = WINDOWS_MARGIN_BOTTOM_DIPS as f32 - SHADOW_MARGIN;
+        let margin_px = (margin_dips * scale).round() as i32;
+        let dst_y = work_rect.bottom - height_px - margin_px;
+        let dst_pt = POINT { x: dst_x, y: dst_y };
+        let src_pt = POINT { x: 0, y: 0 };
+        let win_size = SIZE {
+            cx: width_px,
+            cy: height_px,
+        };
+        let blend = BLENDFUNCTION {
+            BlendOp: AC_SRC_OVER as u8,
+            BlendFlags: 0,
+            SourceConstantAlpha: 255,
+            AlphaFormat: AC_SRC_ALPHA as u8,
+        };
 
+        // SAFETY: `self.hwnd` is a valid layered window (`WS_EX_LAYERED`) owned by this UI thread,
+        // `surface.hdc` holds the premultiplied 32-bit BGRA DIB rendered above, and all point/size
+        // and blend pointers reference valid stack locals.
+        #[allow(unsafe_code)]
+        let ulw_res = unsafe {
             UpdateLayeredWindow(
                 self.hwnd,
                 None,
@@ -1389,14 +1571,14 @@ impl WindowState {
                 Some(&blend),
                 ULW_ALPHA,
             )
-            .map_err(|_| false)?;
+        };
+        ulw_res.map_err(|_| false)?;
 
-            Ok(PresentedFrameMeta {
-                dpi,
-                button_hit: button_rect.zip(snap.content.action),
-                dismiss_hit_rect: dismiss_rect,
-            })
-        }
+        Ok(PresentedFrameMeta {
+            dpi,
+            button_hit: button_rect.zip(snap.content.action),
+            dismiss_hit_rect: dismiss_rect,
+        })
     }
 }
 
@@ -1411,6 +1593,9 @@ fn icon_glyph(icon: OverlayIcon) -> Option<&'static str> {
     }
 }
 
+// SAFETY: Caller must invoke this between `target.BeginDraw()` and `EndDraw()` on the UI thread
+// with a `brush` created by `target`.
+#[allow(unsafe_code)]
 unsafe fn draw_waveform_icon(
     target: &ID2D1DCRenderTarget,
     brush: &ID2D1SolidColorBrush,
@@ -1428,6 +1613,9 @@ unsafe fn draw_waveform_icon(
 
 /// Soft shadow below the card, drawn as 1 px rings that fade out from the bottom edge of the card
 /// to the edge of the window. The card covers the area inside the rings.
+// SAFETY: Caller must invoke this between `target.BeginDraw()` and `EndDraw()` on the UI thread
+// with a `brush` created by `target`.
+#[allow(unsafe_code)]
 unsafe fn draw_shadow(target: &ID2D1DCRenderTarget, brush: &ID2D1SolidColorBrush, card: DipRect) {
     let shifted = DipRect {
         top: card.top + SHADOW_OFFSET_Y,
@@ -1438,7 +1626,12 @@ unsafe fn draw_shadow(target: &ID2D1DCRenderTarget, brush: &ID2D1SolidColorBrush
         let position = ring as f32 + 0.5;
         let distance = position - SHADOW_OFFSET_Y;
         let fade = 1.0 - position / SHADOW_MARGIN;
-        brush.SetColor(&color_from_hex("#000000", SHADOW_OPACITY * fade * fade));
+        brush.SetColor(&D2D1_COLOR_F {
+            r: 0.0,
+            g: 0.0,
+            b: 0.0,
+            a: SHADOW_OPACITY * fade * fade,
+        });
         let outline = shifted
             .inflated(distance)
             .rounded(OVERLAY_CORNER_RADIUS as f32 + distance);
@@ -1446,7 +1639,9 @@ unsafe fn draw_shadow(target: &ID2D1DCRenderTarget, brush: &ID2D1SolidColorBrush
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+// SAFETY: Caller must invoke this between `target.BeginDraw()` and `EndDraw()` on the UI thread
+// with `brush` and `shimmer_brush` created by `target`.
+#[allow(clippy::too_many_arguments, unsafe_code)]
 unsafe fn draw_meter(
     target: &ID2D1DCRenderTarget,
     brush: &ID2D1SolidColorBrush,
@@ -1587,6 +1782,9 @@ unsafe fn draw_meter(
     }
 }
 
+// SAFETY: Caller must invoke this between `target.BeginDraw()` and `EndDraw()` on the UI thread
+// with a `brush` created by `target` and a valid `IDWriteTextLayout`.
+#[allow(unsafe_code)]
 unsafe fn draw_layout(
     target: &ID2D1DCRenderTarget,
     layout: &IDWriteTextLayout,
@@ -1613,6 +1811,9 @@ fn measure_text_width(
     if utf16_scratch.is_empty() {
         return 0.0;
     }
+    // SAFETY: `factory` and `format` are valid DirectWrite COM interfaces on this thread and
+    // `utf16_scratch` is a valid UTF-16 slice.
+    #[allow(unsafe_code)]
     unsafe {
         let Ok(layout) = factory.CreateTextLayout(utf16_scratch, format, 4096.0, 64.0) else {
             return 0.0;
@@ -1634,6 +1835,9 @@ fn create_text_format(
     weight: windows::Win32::Graphics::DirectWrite::DWRITE_FONT_WEIGHT,
     align: windows::Win32::Graphics::DirectWrite::DWRITE_TEXT_ALIGNMENT,
 ) -> Result<IDWriteTextFormat, String> {
+    // SAFETY: `factory` is a valid `IDWriteFactory`, `font` is a static null-terminated UTF-16
+    // string literal, and `"en-US"` is a valid null-terminated locale name.
+    #[allow(unsafe_code)]
     let fmt = unsafe {
         factory.CreateTextFormat(
             font,
@@ -1646,15 +1850,23 @@ fn create_text_format(
         )
     }
     .map_err(|err| format!("CreateTextFormat failed: {err}"))?;
+    // SAFETY: `fmt` is a valid `IDWriteTextFormat` returned above and all enum arguments are valid
+    // DirectWrite constants.
+    #[allow(unsafe_code)]
     unsafe {
-        let _ = fmt.SetTextAlignment(align);
-        let _ = fmt.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-        let _ = fmt.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+        fmt.SetTextAlignment(align)
+            .map_err(|err| format!("SetTextAlignment failed: {err}"))?;
+        fmt.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)
+            .map_err(|err| format!("SetParagraphAlignment failed: {err}"))?;
+        fmt.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)
+            .map_err(|err| format!("SetWordWrapping failed: {err}"))?;
     }
     Ok(fmt)
 }
 
 fn trim_with_ellipsis(factory: &IDWriteFactory, format: &IDWriteTextFormat) {
+    // SAFETY: `factory` and `format` are valid DirectWrite COM interfaces created on this thread.
+    #[allow(unsafe_code)]
     unsafe {
         if let Ok(sign) = factory.CreateEllipsisTrimmingSign(format) {
             let trimming = DWRITE_TRIMMING {
@@ -1672,7 +1884,10 @@ fn monitor_work_rect(monitor: HMONITOR) -> RECT {
         cbSize: size_of::<MONITORINFO>() as u32,
         ..Default::default()
     };
-    if unsafe { GetMonitorInfoW(monitor, &mut info) }.as_bool() {
+    // SAFETY: `info.cbSize` is initialized to `size_of::<MONITORINFO>()` as required by Win32.
+    #[allow(unsafe_code)]
+    let ok = unsafe { GetMonitorInfoW(monitor, &mut info) }.as_bool();
+    if ok {
         info.rcWork
     } else {
         RECT {
@@ -1685,18 +1900,32 @@ fn monitor_work_rect(monitor: HMONITOR) -> RECT {
 }
 
 fn window_monitor_work_rect(hwnd: HWND) -> RECT {
+    // SAFETY: `hwnd` is the overlay window handle; `MonitorFromWindow` safely handles fallback
+    // selection via `MONITOR_DEFAULTTONEAREST`.
+    #[allow(unsafe_code)]
     let monitor = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) };
     monitor_work_rect(monitor)
 }
 
 fn active_monitor_work_rect_and_dpi(fallback_hwnd: HWND) -> (RECT, u32) {
     let mut pt = POINT::default();
-    unsafe {
-        let _ = GetCursorPos(&mut pt);
-        let monitor = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
-        let mut dpi_x = 0u32;
-        let mut dpi_y = 0u32;
-        let dpi = if GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y).is_ok()
+    // SAFETY: `pt` is a valid out-pointer; when `GetCursorPos` fails (for example on a locked or
+    // UAC desktop), fall back to `MonitorFromWindow(fallback_hwnd, ...)` instead of `(0, 0)`.
+    #[allow(unsafe_code)]
+    let monitor = unsafe {
+        if GetCursorPos(&mut pt).is_ok() {
+            MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST)
+        } else {
+            MonitorFromWindow(fallback_hwnd, MONITOR_DEFAULTTONEAREST)
+        }
+    };
+    let mut dpi_x = 0u32;
+    let mut dpi_y = 0u32;
+    // SAFETY: `monitor` is a valid `HMONITOR` returned above, `dpi_x`/`dpi_y` are valid
+    // out-pointers, and `fallback_hwnd` is the overlay window handle.
+    #[allow(unsafe_code)]
+    let dpi = unsafe {
+        if GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y).is_ok()
             && dpi_x >= 96
         {
             dpi_x
@@ -1707,13 +1936,15 @@ fn active_monitor_work_rect_and_dpi(fallback_hwnd: HWND) -> (RECT, u32) {
             } else {
                 96
             }
-        };
-        (monitor_work_rect(monitor), dpi)
-    }
+        }
+    };
+    (monitor_work_rect(monitor), dpi)
 }
 
 fn windows_animations_enabled() -> bool {
     let mut enabled: i32 = 1;
+    // SAFETY: `SPI_GETCLIENTAREAANIMATION` writes a `BOOL` (`i32`) into `enabled`.
+    #[allow(unsafe_code)]
     let ok = unsafe {
         SystemParametersInfoW(
             SPI_GETCLIENTAREAANIMATION,
@@ -1762,7 +1993,10 @@ fn run_win32_overlay_thread(
         }
     };
 
-    let hinstance: HINSTANCE = match unsafe { GetModuleHandleW(None) } {
+    // SAFETY: Passing `None` queries the current executable module handle with no pointer inputs.
+    #[allow(unsafe_code)]
+    let module_res = unsafe { GetModuleHandleW(None) };
+    let hinstance: HINSTANCE = match module_res {
         Ok(h) => h.into(),
         Err(err) => {
             queue.close();
@@ -1782,7 +2016,10 @@ fn run_win32_overlay_thread(
         lpszClassName: PCWSTR(class_name.as_ptr()),
         ..Default::default()
     };
-    if unsafe { RegisterClassExW(&wc) } == 0 {
+    // SAFETY: `wc` has `cbSize` set and `class_name` is null-terminated UTF-16 that outlives registration.
+    #[allow(unsafe_code)]
+    let atom = unsafe { RegisterClassExW(&wc) };
+    if atom == 0 {
         queue.close();
         let _ = ready_tx.send(Err("RegisterClassExW failed".to_owned()));
         return;
@@ -1790,7 +2027,10 @@ fn run_win32_overlay_thread(
 
     let ex_style =
         WS_EX_NOACTIVATE | WS_EX_TOPMOST | WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TRANSPARENT;
-    let hwnd = match unsafe {
+    // SAFETY: `class_name` was registered above with `hinstance` and `"PulseScribe Overlay"` is a
+    // static null-terminated UTF-16 literal.
+    #[allow(unsafe_code)]
+    let hwnd_res = unsafe {
         CreateWindowExW(
             ex_style,
             PCWSTR(class_name.as_ptr()),
@@ -1805,9 +2045,12 @@ fn run_win32_overlay_thread(
             Some(hinstance),
             None,
         )
-    } {
+    };
+    let hwnd = match hwnd_res {
         Ok(h) => h,
         Err(err) => {
+            // SAFETY: `class_name` was registered above with `hinstance` and no window uses it.
+            #[allow(unsafe_code)]
             unsafe {
                 let _ = UnregisterClassW(PCWSTR(class_name.as_ptr()), Some(hinstance));
             }
@@ -1819,6 +2062,8 @@ fn run_win32_overlay_thread(
 
     let now = Instant::now();
     let initial_dpi = {
+        // SAFETY: `hwnd` is a valid window handle created above on this thread.
+        #[allow(unsafe_code)]
         let raw = unsafe { GetDpiForWindow(hwnd) };
         if raw >= 96 {
             raw
@@ -1852,6 +2097,9 @@ fn run_win32_overlay_thread(
         shutting_down: false,
     }));
     let state_ptr = Box::into_raw(Box::new(Rc::clone(&state)));
+    // SAFETY: Stores a leaked `Box<Rc<RefCell<WindowState>>>` pointer in `GWLP_USERDATA` on `hwnd`;
+    // ownership is reclaimed exactly once in `WM_NCDESTROY` on this same thread.
+    #[allow(unsafe_code)]
     unsafe {
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, state_ptr as isize);
     }
@@ -1865,6 +2113,8 @@ fn run_win32_overlay_thread(
             .unwrap_or(DrainOutcome::Continue);
         // `RefMut<WindowState>` is strictly dropped BEFORE `DestroyWindow` triggers `WM_NCDESTROY`.
         if matches!(outcome, DrainOutcome::DestroyWindow) {
+            // SAFETY: `hwnd` belongs to this thread and no mutable borrow of `state` is active.
+            #[allow(unsafe_code)]
             unsafe {
                 let _ = DestroyWindow(hwnd);
             }
@@ -1879,11 +2129,19 @@ fn run_win32_overlay_thread(
 
     while !should_exit {
         // 1. Dispatch all pending Win32 messages before sleeping.
-        while unsafe { PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE) }.as_bool() {
+        loop {
+            // SAFETY: `msg` is a valid stack out-pointer on this UI thread's message queue.
+            #[allow(unsafe_code)]
+            let has_msg = unsafe { PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE) }.as_bool();
+            if !has_msg {
+                break;
+            }
             if msg.message == WM_QUIT {
                 should_exit = true;
                 break;
             }
+            // SAFETY: `msg` was populated by `PeekMessageW` above on this UI thread.
+            #[allow(unsafe_code)]
             unsafe {
                 let _ = TranslateMessage(&msg);
                 DispatchMessageW(&msg);
@@ -1903,6 +2161,8 @@ fn run_win32_overlay_thread(
         }
 
         // 3. Block at 0% CPU until either the queue event signals or a Win32 message arrives.
+        // SAFETY: `handles` contains `queue`'s live `WakeEvent` handle, which outlives this loop.
+        #[allow(unsafe_code)]
         let wait = unsafe {
             MsgWaitForMultipleObjectsEx(Some(&handles), INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE)
         };
@@ -1918,10 +2178,15 @@ fn run_win32_overlay_thread(
     queue.close();
     // Ensure window destruction (and synchronous `WM_NCDESTROY` Box reclamation) runs even if the
     // loop exited due to an external `WM_QUIT` or `WAIT_FAILED`.
-    if unsafe { IsWindow(Some(hwnd)) }.as_bool() {
+    // SAFETY: `IsWindow` safely probes whether `hwnd` still exists on this thread.
+    #[allow(unsafe_code)]
+    let still_window = unsafe { IsWindow(Some(hwnd)) }.as_bool();
+    if still_window {
         if let Ok(mut st) = state.try_borrow_mut() {
             st.prepare_shutdown();
         }
+        // SAFETY: `hwnd` is still live on this thread and no borrow of `state` is held.
+        #[allow(unsafe_code)]
         unsafe {
             let _ = DestroyWindow(hwnd);
         }
@@ -1930,22 +2195,59 @@ fn run_win32_overlay_thread(
     // `UnregisterClassW` and `ComGuard::drop` (`CoUninitialize`).
     drop(state);
 
+    // SAFETY: All windows of `class_name` have been destroyed above and `class_name` is null-terminated.
+    #[allow(unsafe_code)]
     unsafe {
         let _ = UnregisterClassW(PCWSTR(class_name.as_ptr()), Some(hinstance));
     }
 }
 
+fn panic_payload_message(payload: &(dyn std::any::Any + Send)) -> &str {
+    if let Some(s) = payload.downcast_ref::<&str>() {
+        s
+    } else if let Some(s) = payload.downcast_ref::<String>() {
+        s.as_str()
+    } else {
+        "<non-string panic payload>"
+    }
+}
+
+// SAFETY: Registered as `WNDCLASSEXW::lpfnWndProc` and invoked by Win32 on the overlay UI thread.
+// The entire body is wrapped in `catch_unwind` so no Rust panic can unwind across `extern "system"`.
+#[allow(unsafe_code)]
 unsafe extern "system" fn overlay_wnd_proc(
     hwnd: HWND,
     msg: u32,
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
-    let raw = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut Rc<RefCell<WindowState>>;
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        overlay_wnd_proc_inner(hwnd, msg, wparam, lparam)
+    }));
+    match result {
+        Ok(lresult) => lresult,
+        Err(payload) => {
+            tracing::error!(
+                msg,
+                panic = %panic_payload_message(&*payload),
+                "pulsescribe-overlay: panic caught in Win32 overlay_wnd_proc"
+            );
+            LRESULT(0)
+        }
+    }
+}
+
+fn overlay_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    // SAFETY: `hwnd` is a valid window handle; `GWLP_USERDATA` is either 0 or the live
+    // `Box<Rc<RefCell<WindowState>>>` pointer stored on this thread until `WM_NCDESTROY`.
+    #[allow(unsafe_code)]
+    let raw = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *mut Rc<RefCell<WindowState>>;
     match msg {
         WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
         WM_TIMER => {
-            if let Some(rc) = raw.as_ref() {
+            // SAFETY: When non-null, `raw` stays valid on this UI thread until `WM_NCDESTROY`.
+            #[allow(unsafe_code)]
+            if let Some(rc) = unsafe { raw.as_ref() } {
                 if let Ok(mut state) = rc.try_borrow_mut() {
                     state.on_timer(wparam.0);
                 }
@@ -1954,7 +2256,9 @@ unsafe extern "system" fn overlay_wnd_proc(
         }
         WM_DPICHANGED => {
             let new_dpi = (wparam.0 & 0xFFFF) as u32;
-            if let Some(rc) = raw.as_ref() {
+            // SAFETY: When non-null, `raw` stays valid on this UI thread until `WM_NCDESTROY`.
+            #[allow(unsafe_code)]
+            if let Some(rc) = unsafe { raw.as_ref() } {
                 if let Ok(mut state) = rc.try_borrow_mut() {
                     state.on_dpi_changed(new_dpi);
                 }
@@ -1962,15 +2266,23 @@ unsafe extern "system" fn overlay_wnd_proc(
             LRESULT(0)
         }
         WM_SETTINGCHANGE => {
-            if let Some(rc) = raw.as_ref() {
+            // SAFETY: When non-null, `raw` stays valid on this UI thread until `WM_NCDESTROY`.
+            #[allow(unsafe_code)]
+            if let Some(rc) = unsafe { raw.as_ref() } {
                 if let Ok(mut state) = rc.try_borrow_mut() {
                     state.on_setting_change();
                 }
             }
-            DefWindowProcW(hwnd, msg, wparam, lparam)
+            // SAFETY: Forwards unhandled `WM_SETTINGCHANGE` semantics to Win32 default handler.
+            #[allow(unsafe_code)]
+            unsafe {
+                DefWindowProcW(hwnd, msg, wparam, lparam)
+            }
         }
         WM_LBUTTONUP => {
-            let pending_action = raw.as_ref().and_then(|rc| {
+            // SAFETY: When non-null, `raw` stays valid on this UI thread until `WM_NCDESTROY`.
+            #[allow(unsafe_code)]
+            let pending_action = unsafe { raw.as_ref() }.and_then(|rc| {
                 let mut state = rc.try_borrow_mut().ok()?;
                 let x = (lparam.0 & 0xFFFF) as i16 as i32;
                 let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
@@ -1979,42 +2291,78 @@ unsafe extern "system" fn overlay_wnd_proc(
             // Invoke external callback strictly AFTER `RefMut<WindowState>` is dropped, and contain
             // any unwinding panic so it can never cross the `extern "system"` Win32 boundary.
             if let Some((cb, ev)) = pending_action {
-                if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| cb(ev))).is_err() {
-                    eprintln!("pulsescribe-overlay: action callback panicked");
+                if let Err(payload) =
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| cb(ev)))
+                {
+                    tracing::error!(
+                        panic = %panic_payload_message(&*payload),
+                        "pulsescribe-overlay: action callback panicked"
+                    );
                 }
             }
             LRESULT(0)
         }
         WM_SETCURSOR => {
-            let over_interactive = raw
-                .as_ref()
+            // SAFETY: When non-null, `raw` stays valid on this UI thread until `WM_NCDESTROY`.
+            #[allow(unsafe_code)]
+            let state_ref = unsafe { raw.as_ref() };
+            let over_interactive = state_ref
                 .and_then(|rc| rc.try_borrow().ok())
                 .is_some_and(|state| state.cursor_is_over_interactive());
-            if raw.as_ref().is_some() {
+            if state_ref.is_some() {
                 let cursor_id = if over_interactive {
                     IDC_HAND
                 } else {
                     IDC_ARROW
                 };
-                if let Ok(cursor) = LoadCursorW(None, cursor_id) {
-                    SetCursor(Some(cursor));
+                // SAFETY: `cursor_id` is a standard Win32 OEM cursor identifier (`IDC_HAND`/`IDC_ARROW`).
+                #[allow(unsafe_code)]
+                if let Ok(cursor) = unsafe { LoadCursorW(None, cursor_id) } {
+                    // SAFETY: `cursor` is a valid shared system cursor handle returned by `LoadCursorW`.
+                    #[allow(unsafe_code)]
+                    unsafe {
+                        SetCursor(Some(cursor));
+                    }
                     return LRESULT(1);
                 }
             }
-            DefWindowProcW(hwnd, msg, wparam, lparam)
+            // SAFETY: Falls back to default Win32 cursor handling for this window message.
+            #[allow(unsafe_code)]
+            unsafe {
+                DefWindowProcW(hwnd, msg, wparam, lparam)
+            }
         }
         WM_DESTROY => {
-            PostQuitMessage(0);
+            // SAFETY: Posts `WM_QUIT` to the current UI thread's message queue on window teardown.
+            #[allow(unsafe_code)]
+            unsafe {
+                PostQuitMessage(0);
+            }
             LRESULT(0)
         }
         WM_NCDESTROY => {
             if !raw.is_null() {
-                SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
-                drop(Box::from_raw(raw));
+                // SAFETY: Clears `GWLP_USERDATA` before reclaiming the single `Box::into_raw`
+                // allocation created in `run_win32_overlay_thread` on this same thread.
+                #[allow(unsafe_code)]
+                unsafe {
+                    SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+                    drop(Box::from_raw(raw));
+                }
             }
-            DefWindowProcW(hwnd, msg, wparam, lparam)
+            // SAFETY: Completes non-client destruction with Win32's default window procedure.
+            #[allow(unsafe_code)]
+            unsafe {
+                DefWindowProcW(hwnd, msg, wparam, lparam)
+            }
         }
-        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+        _ => {
+            // SAFETY: Delegates all other messages to Win32's default window procedure.
+            #[allow(unsafe_code)]
+            unsafe {
+                DefWindowProcW(hwnd, msg, wparam, lparam)
+            }
+        }
     }
 }
 
