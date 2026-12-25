@@ -187,26 +187,11 @@ fn is_retryable_remove_error(err: &std::io::Error) -> bool {
 mod tests {
     use super::*;
     use pulsescribe_audio::read_wav;
-    use std::sync::atomic::{AtomicU64, Ordering};
-    use std::time::{SystemTime, UNIX_EPOCH};
-
-    static DIR_SEQ: AtomicU64 = AtomicU64::new(0);
-
-    fn unique_dir(tag: &str) -> PathBuf {
-        let seq = DIR_SEQ.fetch_add(1, Ordering::Relaxed);
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        std::env::temp_dir().join(format!(
-            "pulsescribe-clip-audio-test-{tag}-{}-{nanos}-{seq}",
-            std::process::id()
-        ))
-    }
 
     #[test]
     fn writes_valid_private_wav_and_preserves_active_file_during_orphan_cleanup() {
-        let dir = unique_dir("wav");
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("wav");
         let samples = vec![0.1_f32, -0.1, 0.25, -0.25, 0.0];
 
         let (p1, mut s1) =
@@ -245,8 +230,6 @@ mod tests {
         assert!(!p1.exists());
         assert!(p2.exists());
         assert!(unrelated.exists());
-
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

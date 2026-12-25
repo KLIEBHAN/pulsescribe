@@ -564,24 +564,6 @@ fn resolve_hotkeys_for_platform(
 mod tests {
     use super::*;
     use std::fs;
-    use std::sync::atomic::{AtomicU64, Ordering};
-    use std::time::{SystemTime, UNIX_EPOCH};
-
-    static TEST_DIR_COUNTER: AtomicU64 = AtomicU64::new(0);
-
-    fn unique_temp_dir(tag: &str) -> PathBuf {
-        let seq = TEST_DIR_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let dir = std::env::temp_dir().join(format!(
-            "pulsescribe-daemon-cfg-{tag}-{}-{nanos}-{seq}",
-            std::process::id()
-        ));
-        fs::create_dir_all(&dir).unwrap();
-        dir
-    }
 
     #[test]
     fn from_env_map_resolves_modes_models_hotkeys_and_bounds() {
@@ -632,8 +614,8 @@ mod tests {
 
     #[test]
     fn reload_tracker_detects_env_edits() {
-        let dir = unique_temp_dir("reload");
-        let paths = AppPaths::new(&dir);
+        let dir = tempfile::tempdir().unwrap();
+        let paths = AppPaths::new(dir.path());
         fs::write(paths.env_file(), "PULSESCRIBE_MODE=deepgram\n").unwrap();
 
         let mut tracker = ReloadTracker::new(&paths);
@@ -646,8 +628,6 @@ mod tests {
         .unwrap();
         assert!(tracker.poll_changed());
         assert!(!tracker.poll_changed());
-
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

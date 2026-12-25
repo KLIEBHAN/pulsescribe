@@ -2,10 +2,9 @@
 //! `HistoryStore` persistence, in-process test dictation round-trips, watchdog timeouts, and config reload.
 
 use std::fs;
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use pulsescribe_core::transcript_delivery::{LAST_TRANSCRIPT_COPIED, PASTED};
 use pulsescribe_core::{
@@ -22,36 +21,6 @@ use pulsescribe_platform::{
     SoundName, SoundPlayer,
 };
 use tokio::sync::{mpsc, oneshot};
-
-static TEST_DIR_SEQ: AtomicU64 = AtomicU64::new(0);
-
-struct TempDir(PathBuf);
-
-impl TempDir {
-    fn new(tag: &str) -> Self {
-        let seq = TEST_DIR_SEQ.fetch_add(1, Ordering::Relaxed);
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let dir = std::env::temp_dir().join(format!(
-            "pulsescribe-daemon-e2e-{tag}-{}-{nanos}-{seq}",
-            std::process::id()
-        ));
-        fs::create_dir_all(&dir).unwrap();
-        Self(dir)
-    }
-
-    fn path(&self) -> &Path {
-        &self.0
-    }
-}
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
 
 #[derive(Default)]
 struct RecordingClipboard {
@@ -248,7 +217,7 @@ fn fast_timings() -> DaemonTimings {
 
 #[tokio::test]
 async fn hotkey_toggle_delivers_transcript_saves_history_copies_last_and_resets_idle() {
-    let dir = TempDir::new("toggle");
+    let dir = tempfile::tempdir().unwrap();
     let store = Arc::new(PreferencesStore::new(dir.path()));
     let clipboard = Arc::new(Mutex::new(RecordingClipboard::default()));
     let sounds = Arc::new(StubSoundPlayer::default());
@@ -362,7 +331,7 @@ async fn hotkey_toggle_delivers_transcript_saves_history_copies_last_and_resets_
 
 #[tokio::test]
 async fn hotkey_capture_releases_hotkeys_reports_fn_and_restores_them() {
-    let dir = TempDir::new("hotkey-capture");
+    let dir = tempfile::tempdir().unwrap();
     let store = Arc::new(PreferencesStore::new(dir.path()));
     let hotkeys = Arc::new(StubHotkeyBackend::default());
     let configured = HotkeyBinding::new(Some("f19".into()), Some("fn".into()));
@@ -437,7 +406,7 @@ async fn hotkey_capture_releases_hotkeys_reports_fn_and_restores_them() {
 
 #[tokio::test]
 async fn in_process_test_dictation_and_env_config_hot_reload() {
-    let dir = TempDir::new("test-reload");
+    let dir = tempfile::tempdir().unwrap();
     let store = Arc::new(PreferencesStore::new(dir.path()));
     fs::write(
         store.paths().env_file(),
@@ -539,7 +508,7 @@ async fn in_process_test_dictation_and_env_config_hot_reload() {
 
 #[tokio::test]
 async fn watchdog_timeout_and_mid_capture_failure_cancel_active_sessions_cleanly() {
-    let dir = TempDir::new("watchdog-fail");
+    let dir = tempfile::tempdir().unwrap();
     let store = Arc::new(PreferencesStore::new(dir.path()));
     let clipboard = Arc::new(Mutex::new(RecordingClipboard::default()));
     let hotkeys = Arc::new(StubHotkeyBackend::default());
