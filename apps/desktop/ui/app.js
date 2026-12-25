@@ -4,7 +4,6 @@ import {
   applyStaticTranslations,
   detectSystemLanguage,
   getUiLanguagePref,
-  localizeDaemonStatus,
   localizeHotkeyMessage,
   localizePromptContext,
   setUiLanguagePref,
@@ -69,6 +68,7 @@ function resetServerModels(sm) {
 const state = {
   route: "general",
   navSeq: 0,
+  daemonEventSeq: 0,
   app: null,
   settings: null,
   draft: null,
@@ -268,8 +268,7 @@ function updateDaemonBadge() {
   const app = state.app;
   if (!app) return;
   const st = app.daemon_state || "idle";
-  const status = localizeDaemonStatus(app);
-  dom.daemonBadge.textContent = status.label;
+  dom.daemonBadge.textContent = app.status_label || t("common.ready");
   dom.daemonBadge.className = "badge " + (
     st === "error" ? "badge-error"
       : st === "recording" || st === "listening" ? "badge-success"
@@ -833,7 +832,6 @@ async function saveSettingsAction() {
     refine_base_url: submittedDraft.refine_base_url ?? "",
     refine_reasoning_effort: submittedDraft.refine_reasoning_effort ?? "",
     audio_refine: Boolean(submittedDraft.audio_refine),
-    context: submittedDraft.context,
     voice_commands: submittedDraft.voice_commands,
     streaming: submittedDraft.streaming,
     local_preview: submittedDraft.local_preview,
@@ -848,11 +846,8 @@ async function saveSettingsAction() {
     hold_hotkey: submittedDraft.hold_hotkey,
     secondary_toggle_hotkey: submittedDraft.secondary_toggle_hotkey ?? "",
     secondary_hold_hotkey: submittedDraft.secondary_hold_hotkey ?? "",
-    transcribing_timeout_secs: Number(submittedDraft.transcribing_timeout_secs) || 45,
     openai_compatible_base_url: submittedDraft.openai_compatible_base_url,
     openai_compatible_model: submittedDraft.openai_compatible_model,
-    openrouter_provider_order: submittedDraft.openrouter_provider_order,
-    openrouter_allow_fallbacks: submittedDraft.openrouter_allow_fallbacks,
     api_keys: apiKeysPatch,
   };
   await runSafe(async () => {
@@ -1049,8 +1044,17 @@ function enqueueUiLanguageSave({ pref, resolved, silent = false }) {
     try {
       await invoke("save_ui_language", { language: pref, resolved });
       state.committedUiLanguagePref = pref;
-      if (!silent && seq === state.uiLanguageSaveSeq) {
-        showToast(t("general.uiLangSaved"));
+      const appSeq = ++state.daemonEventSeq;
+      const refreshedApp = await invoke("get_app_state");
+      if (seq === state.uiLanguageSaveSeq) {
+        if (appSeq === state.daemonEventSeq) {
+          state.app = refreshedApp;
+          updateDaemonBadge();
+          if (state.route === "diagnostics") render();
+        }
+        if (!silent) {
+          showToast(t("general.uiLangSaved"));
+        }
       }
     } catch (err) {
       if (silent) return;
@@ -3322,7 +3326,6 @@ function renderOnboardingView() {
 function renderDiagnosticsView() {
   const stack = el("div", { className: "page-stack" });
   const app = state.app || {};
-  const status = localizeDaemonStatus(app);
   const perms = state.permissions || { microphone: "unknown", accessibility: false, input_monitoring: false };
   const isError = app.daemon_state === "error";
   const missingPerms = perms.microphone !== "authorized" || !perms.accessibility || !perms.input_monitoring;
@@ -3341,7 +3344,7 @@ function renderDiagnosticsView() {
       ]),
       el("div", {}, [
         el("h2", { className: "verdict-title", text: verdictText }),
-        el("div", { className: "meta", text: status.hint }),
+        el("div", { className: "meta", text: app.status_hint || t("diag.allReady") }),
       ]),
     ]),
   );
@@ -3611,15 +3614,15 @@ async function bootstrap() {
 
   // A reloaded window starts without edits.
   invoke("set_unsaved_changes", { unsaved: false }).catch(() => {});
-  await listen("pulsescribe://confirm-close", async () => {
+  await listen("pulsescribe://confirm-close", () => runSafe(async () => {
     if (await confirmUnsavedChanges()) await invoke("close_main_window");
-  });
+  }));
 
   await listen("pulsescribe://navigate", (ev) => {
     if (typeof ev.payload === "string") navigate(ev.payload);
   });
 
-  await listen("pulsescribe://daemon-event", async (ev) => {
+  await listen("pulsescribe://daemon-event", (ev) => runSafe(async () => {
     const payload = ev.payload;
     if (!payload) return;
     if (payload.type === "captured_fn_key") {
@@ -3629,10 +3632,15 @@ async function bootstrap() {
     // A dictation started elsewhere (menu bar, IPC) needs its hotkeys back to be stopped.
     if (payload.type === "state_changed" && payload.state === "listening") endHotkeyCapture();
     if (payload.type === "state_changed" || payload.type === "test_transcript" || payload.type === "transcript_delivered") {
-      state.app = await invoke("get_app_state");
-      updateDaemonBadge();
+      const seq = ++state.daemonEventSeq;
+      const nextApp = await invoke("get_app_state");
+      if (seq === state.daemonEventSeq) {
+        state.app = nextApp;
+        updateDaemonBadge();
+      }
       if (state.route === "history" && payload.type === "transcript_delivered") {
         state.history = await invoke("get_history", { limit: 200 });
+        if (state.route !== "history") return;
         const listHost = document.getElementById("history-list");
         if (listHost) {
           renderHistoryList(listHost);
@@ -3640,13 +3648,15 @@ async function bootstrap() {
         } else {
           render();
         }
-      } else if (state.route === "onboarding" && state.onboardingStep === "test_dictation") {
-        render();
-      } else {
-        renderTopbarActions();
+      } else if (seq === state.daemonEventSeq) {
+        if (state.route === "onboarding" && state.onboardingStep === "test_dictation") {
+          render();
+        } else {
+          renderTopbarActions();
+        }
       }
     }
-  });
+  }));
 
   await listen("pulsescribe://model-download-progress", (ev) => {
     const p = ev.payload;

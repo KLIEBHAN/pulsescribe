@@ -1112,8 +1112,26 @@ mod tests {
     #[test]
     fn begin_install_blocks_when_daemon_is_busy_or_not_ready() {
         let ctrl = UpdateController::with_target("2.1.0", None);
-        assert!(ctrl.begin_install(true).is_err());
-        assert!(ctrl.begin_install(false).is_err());
+        let not_ready = ctrl.begin_install(false).unwrap_err();
+        assert!(
+            not_ready.contains("No verified update is ready"),
+            "expected not-ready error, got: {not_ready}"
+        );
+
+        let root = temp_dir("begin-install-busy");
+        let listener: StateListener = Arc::new(|_| {});
+        ctrl.adopt(offer("2.2.0"), staged(&root, "2.2.0"), &listener);
+        assert_eq!(ctrl.snapshot().status, UpdatePhase::Ready);
+
+        let busy = ctrl.begin_install(true).unwrap_err();
+        assert!(
+            busy.contains("active dictation"),
+            "expected busy-daemon error, got: {busy}"
+        );
+        assert_eq!(ctrl.snapshot().status, UpdatePhase::Ready);
+        assert!(!ctrl.inner.lock().unwrap().installing);
+
+        let _ = fs::remove_dir_all(&root);
     }
 
     fn offer(version: &str) -> UpdateOffer {

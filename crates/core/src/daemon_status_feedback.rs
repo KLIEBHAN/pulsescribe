@@ -491,21 +491,33 @@ pub fn build_daemon_status_label<'a>(
     }
 }
 
-fn build_loading_hint(detail: &str, detail_lower: &str) -> &'static str {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LoadingHintKind {
+    StartingUp,
+    WarmingUp,
+    LoadingModel,
+    Connecting,
+    PreparingDetail,
+    Default,
+}
+
+pub(crate) fn classify_loading_hint(detail: &str) -> LoadingHintKind {
+    let normalized = normalize_daemon_status_text(Some(detail));
+    if normalized.is_empty() {
+        return LoadingHintKind::Default;
+    }
+    let lower = normalized.to_lowercase();
     if contains_any(
-        detail_lower,
+        &lower,
         &["starting up", "startup", "initializing", "prewarm"],
     ) {
-        return "PulseScribe is starting in the background. Hotkeys and audio are still getting ready.";
-    }
-    if detail_lower.contains("warming up") {
-        return "Offline dictation is warming up after a model or settings change.";
-    }
-    if detail_lower.starts_with("loading ") {
-        return "Offline dictation is loading your selected local model. The first run can take a moment.";
-    }
-    if contains_any(
-        detail_lower,
+        LoadingHintKind::StartingUp
+    } else if lower.contains("warming up") {
+        LoadingHintKind::WarmingUp
+    } else if lower.starts_with("loading ") {
+        LoadingHintKind::LoadingModel
+    } else if contains_any(
+        &lower,
         &[
             "connection",
             "connect",
@@ -515,17 +527,16 @@ fn build_loading_hint(detail: &str, detail_lower: &str) -> &'static str {
             "service",
         ],
     ) {
-        return "PulseScribe is reconnecting to the transcription service. Try again once it returns to ready.";
+        LoadingHintKind::Connecting
+    } else {
+        LoadingHintKind::PreparingDetail
     }
-    if !detail.is_empty() {
-        return "PulseScribe is preparing the current provider or model.";
-    }
-    default_daemon_hint(AppState::Loading)
 }
 
-fn build_no_speech_hint(detail_lower: &str) -> &'static str {
-    if contains_any(
-        detail_lower,
+pub(crate) fn is_quiet_or_short_no_speech(detail: &str) -> bool {
+    let lower = normalize_daemon_status_text(Some(detail)).to_lowercase();
+    contains_any(
+        &lower,
         &[
             "no audio",
             "empty transcript",
@@ -533,7 +544,32 @@ fn build_no_speech_hint(detail_lower: &str) -> &'static str {
             "silence",
             "too short",
         ],
-    ) {
+    )
+}
+
+fn build_loading_hint(detail: &str) -> &'static str {
+    match classify_loading_hint(detail) {
+        LoadingHintKind::StartingUp => {
+            "PulseScribe is starting in the background. Hotkeys and audio are still getting ready."
+        }
+        LoadingHintKind::WarmingUp => {
+            "Offline dictation is warming up after a model or settings change."
+        }
+        LoadingHintKind::LoadingModel => {
+            "Offline dictation is loading your selected local model. The first run can take a moment."
+        }
+        LoadingHintKind::Connecting => {
+            "PulseScribe is reconnecting to the transcription service. Try again once it returns to ready."
+        }
+        LoadingHintKind::PreparingDetail => {
+            "PulseScribe is preparing the current provider or model."
+        }
+        LoadingHintKind::Default => default_daemon_hint(AppState::Loading),
+    }
+}
+
+fn build_no_speech_hint(detail: &str) -> &'static str {
+    if is_quiet_or_short_no_speech(detail) {
         return "Try again and speak a little earlier, louder, or closer to the microphone.";
     }
     default_daemon_hint(AppState::NoSpeech)
@@ -562,15 +598,8 @@ pub fn build_daemon_status_hint<'a>(
 ) -> String {
     let detail_input = text.into();
     let hint = match state {
-        AppState::Loading => {
-            let detail = normalize_daemon_status_text(Some(detail_input.raw_text()));
-            let lower = detail.to_lowercase();
-            build_loading_hint(&detail, &lower)
-        }
-        AppState::NoSpeech => {
-            let lower = normalize_daemon_status_text(Some(detail_input.raw_text())).to_lowercase();
-            build_no_speech_hint(&lower)
-        }
+        AppState::Loading => build_loading_hint(detail_input.raw_text()),
+        AppState::NoSpeech => build_no_speech_hint(detail_input.raw_text()),
         AppState::Done => RefineFailure::from_transcribed_status(detail_input.raw_text())
             .map_or(default_daemon_hint(AppState::Done), RefineFailure::hint),
         AppState::Error => build_error_hint(detail_input),

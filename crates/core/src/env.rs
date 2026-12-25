@@ -39,24 +39,11 @@ pub fn parse_int(value: Option<&str>) -> Option<i64> {
     value?.trim().parse::<i64>().ok()
 }
 
-/// Parse one `.env` line with lightweight `export`, quote, and inline comment handling.
+/// Parse one `.env` line with `python-dotenv`-compatible `export`, quote, and inline comment handling.
 ///
-/// Mirrors `utils.env.parse_env_line` (used by `read_env_file_values` / Preferences reads).
+/// Delegates to [`parse_dotenv_line`] so read and write paths parse assignments identically.
 pub fn parse_env_line(raw_line: &str) -> Option<(String, String)> {
-    let trimmed = raw_line.trim();
-    let line = match trimmed.strip_prefix("export ") {
-        Some(rest) => rest.trim_start(),
-        None => trimmed,
-    };
-    if line.is_empty() || line.starts_with('#') {
-        return None;
-    }
-    let (raw_key, raw_value) = line.split_once('=')?;
-    let key = raw_key.trim();
-    if key.is_empty() {
-        return None;
-    }
-    Some((key.to_string(), parse_env_value(raw_value.trim())))
+    parse_dotenv_line(raw_line)
 }
 
 /// Parse one `.env` line with `python-dotenv`-compatible key and quote handling.
@@ -158,41 +145,6 @@ fn parse_double_quoted_value(value: &str) -> Option<String> {
         }
     }
     None
-}
-
-fn parse_env_value(value: &str) -> String {
-    if value.is_empty() {
-        return String::new();
-    }
-
-    if let Some(parsed) = parse_single_quoted_value(value) {
-        return parsed;
-    }
-
-    let mut out = String::with_capacity(value.len());
-    let mut in_single = false;
-    let mut in_double = false;
-    let mut prev: Option<char> = None;
-
-    for ch in value.chars() {
-        if ch == '\'' && !in_double {
-            in_single = !in_single;
-            prev = Some(ch);
-            continue;
-        }
-        if ch == '"' && !in_single {
-            in_double = !in_double;
-            prev = Some(ch);
-            continue;
-        }
-        if ch == '#' && !in_single && !in_double && prev.is_none_or(char::is_whitespace) {
-            break;
-        }
-        out.push(ch);
-        prev = Some(ch);
-    }
-
-    out.trim().to_string()
 }
 
 /// Matches Python's `re.fullmatch(r"'((?:\\.|[^'\\])*)'(?:\s*#.*)?", value)`
@@ -338,18 +290,13 @@ pub fn parse_dotenv_str(
         let Some((key, raw_value)) = parse_dotenv_line(line) else {
             continue;
         };
-        let expanded = expand_dotenv_variables(&raw_value, &values, process_env);
-        values.insert(key, expanded);
-    }
-
-    // Device names are literal identifiers, never dotenv interpolation templates.
-    if values.contains_key(LITERAL_INPUT_DEVICE_KEY) {
-        if let Some(literal_device) = parse_env_str(content, false).remove(LITERAL_INPUT_DEVICE_KEY)
-        {
-            values.insert(LITERAL_INPUT_DEVICE_KEY.to_string(), literal_device);
+        // Device names are literal identifiers, never dotenv interpolation templates.
+        let value = if key == LITERAL_INPUT_DEVICE_KEY {
+            raw_value
         } else {
-            values.remove(LITERAL_INPUT_DEVICE_KEY);
-        }
+            expand_dotenv_variables(&raw_value, &values, process_env)
+        };
+        values.insert(key, value);
     }
 
     values
@@ -596,6 +543,50 @@ mod tests {
         let (out, changed) = apply_env_updates_to_lines(&lines, &updates, false).unwrap();
         assert!(changed);
         assert_eq!(out, vec!["EXISTING=old", "NEW_A=second"]);
+    }
+
+    #[test]
+    fn literal_input_device_survives_export_tab_and_quoted_key_without_expansion() {
+        let process_env = BTreeMap::from([("HOME".to_string(), "/Users/tester".to_string())]);
+
+        let export_tab = parse_dotenv_str(
+            "export\tPULSESCRIBE_INPUT_DEVICE=Mic ($HOME)\nOTHER=${HOME}\n",
+            &process_env,
+        );
+        assert_eq!(
+            export_tab.get(LITERAL_INPUT_DEVICE_KEY).map(String::as_str),
+            Some("Mic ($HOME)")
+        );
+        assert_eq!(
+            export_tab.get("OTHER").map(String::as_str),
+            Some("/Users/tester")
+        );
+
+        let quoted_key = parse_dotenv_str("'PULSESCRIBE_INPUT_DEVICE'=Mic ($HOME)\n", &process_env);
+        assert_eq!(
+            quoted_key.get(LITERAL_INPUT_DEVICE_KEY).map(String::as_str),
+            Some("Mic ($HOME)")
+        );
+
+        let braced_export_tab = parse_dotenv_str(
+            "export\tPULSESCRIBE_INPUT_DEVICE=Mic (${HOME})\n",
+            &process_env,
+        );
+        assert_eq!(
+            braced_export_tab
+                .get(LITERAL_INPUT_DEVICE_KEY)
+                .map(String::as_str),
+            Some("Mic (${HOME})")
+        );
+
+        let braced_quoted_key =
+            parse_dotenv_str("'PULSESCRIBE_INPUT_DEVICE'=Mic (${HOME})\n", &process_env);
+        assert_eq!(
+            braced_quoted_key
+                .get(LITERAL_INPUT_DEVICE_KEY)
+                .map(String::as_str),
+            Some("Mic (${HOME})")
+        );
     }
 
     #[cfg(unix)]

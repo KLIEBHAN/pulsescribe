@@ -320,6 +320,8 @@ pub fn redact_log_text(raw: &str) -> String {
                 || lower.contains("bearer ")
                 || lower.contains("authorization:")
                 || lower.contains("token=")
+                || lower.contains("x-goog-api-key")
+                || lower.contains("aiza")
                 || line.contains("sk-")
                 || line.contains("gsk_")
             {
@@ -803,18 +805,44 @@ fn build_prompts_payload(config: &PromptsConfig) -> PromptsPayload {
     }
 }
 
+fn localized_app_status(
+    state: AppState,
+    detail: Option<&str>,
+    error: Option<&DaemonStatusError>,
+    lang: UiLanguage,
+) -> (String, String) {
+    match lang {
+        UiLanguage::En => {
+            let status_detail = match (error, detail) {
+                (Some(err), _) => StatusDetail::Error(err),
+                (None, Some(text)) => StatusDetail::Text(text),
+                (None, None) => StatusDetail::None,
+            };
+            (
+                build_daemon_status_label(state, status_detail, false, 80),
+                build_daemon_status_hint(state, status_detail, 140),
+            )
+        }
+        UiLanguage::De => (
+            status_de::label(state, detail, error),
+            status_de::hint(state, detail, error),
+        ),
+    }
+}
+
 #[tauri::command]
 pub fn get_app_state(state: State<'_, DesktopState>) -> AppStatePayload {
     let cached = state.cached_status();
     let cfg = state.daemon.config();
     let platform = PlatformKind::current();
-    let detail = match (cached.error.as_ref(), cached.detail.as_deref()) {
-        (Some(err), _) => StatusDetail::Error(err),
-        (None, Some(text)) => StatusDetail::Text(text),
-        (None, None) => StatusDetail::None,
-    };
 
     let (ui_language, resolved_ui_language) = load_ui_language_pref(&state.preferences);
+    let (status_label, status_hint) = localized_app_status(
+        cached.state,
+        cached.detail.as_deref(),
+        cached.error.as_ref(),
+        resolved_ui_language,
+    );
 
     AppStatePayload {
         version: env!("CARGO_PKG_VERSION").to_owned(),
@@ -828,8 +856,8 @@ pub fn get_app_state(state: State<'_, DesktopState>) -> AppStatePayload {
         paste_shortcut: platform.paste_shortcut_hint().to_owned(),
         config_dir: state.config_dir.display().to_string(),
         daemon_state: cached.state,
-        status_label: build_daemon_status_label(cached.state, detail, false, 80),
-        status_hint: build_daemon_status_hint(cached.state, detail, 140),
+        status_label,
+        status_hint,
         status_detail: cached.detail,
         status_error: cached.error,
         last_transcript: cached.last_transcript,
@@ -1310,22 +1338,38 @@ pub async fn set_onboarding_state(
     };
     let prefs = Arc::clone(&state.preferences);
     tokio::task::spawn_blocking(move || {
-        if let Some(step) = parsed_step {
-            prefs
-                .set_onboarding_step(step)
-                .map_err(|err| err.to_string())?;
+        if parsed_step.is_none() && parsed_choice.is_none() && show_welcome_on_startup.is_none() {
+            return Ok(());
         }
-        if let Some(choice) = parsed_choice {
-            prefs
-                .set_onboarding_choice(choice)
-                .map_err(|err| err.to_string())?;
-        }
-        if let Some(show) = show_welcome_on_startup {
-            prefs
-                .set_show_welcome_on_startup(show)
-                .map_err(|err| err.to_string())?;
-        }
-        Ok(())
+        prefs
+            .mutate_preferences(|map| {
+                if let Some(step) = parsed_step {
+                    map.insert(
+                        "onboarding_step".to_owned(),
+                        Value::String(step.as_str().to_owned()),
+                    );
+                    if step == OnboardingStep::Done {
+                        map.insert("has_seen_onboarding".to_owned(), Value::Bool(true));
+                    }
+                }
+                if let Some(choice) = parsed_choice {
+                    match choice {
+                        Some(choice) => {
+                            map.insert(
+                                "onboarding_choice".to_owned(),
+                                Value::String(choice.as_str().to_owned()),
+                            );
+                        }
+                        None => {
+                            map.remove("onboarding_choice");
+                        }
+                    }
+                }
+                if let Some(show) = show_welcome_on_startup {
+                    map.insert("show_welcome_on_startup".to_owned(), Value::Bool(show));
+                }
+            })
+            .map_err(|err| err.to_string())
     })
     .await
     .map_err(|err| format!("Onboarding state save failed: {err}"))?
@@ -1367,14 +1411,14 @@ pub async fn save_theme_preference(
     };
     let prefs_store = Arc::clone(&state.preferences);
     let saved = tokio::task::spawn_blocking(move || {
-        let mut prefs = prefs_store.load_preferences();
-        prefs.insert("ui_theme".to_owned(), Value::String(norm_theme.to_owned()));
-        prefs.insert(
-            "ui_accent".to_owned(),
-            Value::String(norm_accent.to_owned()),
-        );
         prefs_store
-            .save_preferences(&prefs)
+            .mutate_preferences(|prefs| {
+                prefs.insert("ui_theme".to_owned(), Value::String(norm_theme.to_owned()));
+                prefs.insert(
+                    "ui_accent".to_owned(),
+                    Value::String(norm_accent.to_owned()),
+                );
+            })
             .map_err(|err| err.to_string())?;
         Ok::<ThemePreferencePayload, String>(ThemePreferencePayload {
             theme: norm_theme.to_owned(),
@@ -1399,17 +1443,17 @@ pub async fn save_ui_language(
     let resolved_str = resolved_lang.as_str();
     let prefs_store = Arc::clone(&state.preferences);
     let payload = tokio::task::spawn_blocking(move || {
-        let mut prefs = prefs_store.load_preferences();
-        prefs.insert(
-            "ui_language".to_owned(),
-            Value::String(norm_pref.to_owned()),
-        );
-        prefs.insert(
-            "ui_language_resolved".to_owned(),
-            Value::String(resolved_str.to_owned()),
-        );
         prefs_store
-            .save_preferences(&prefs)
+            .mutate_preferences(|prefs| {
+                prefs.insert(
+                    "ui_language".to_owned(),
+                    Value::String(norm_pref.to_owned()),
+                );
+                prefs.insert(
+                    "ui_language_resolved".to_owned(),
+                    Value::String(resolved_str.to_owned()),
+                );
+            })
             .map_err(|err| err.to_string())?;
         Ok::<UiLanguagePayload, String>(UiLanguagePayload {
             language: norm_pref.to_owned(),
@@ -2005,8 +2049,10 @@ mod tests {
         );
         assert_eq!(redact_url_for_diagnostics(""), "");
         assert_eq!(
-            redact_log_text("INFO ok\nWARN Authorization: Bearer sk-123456\nINFO done"),
-            "INFO ok\n[REDACTED_LOG_LINE]\nINFO done"
+            redact_log_text(
+                "INFO ok\nWARN Authorization: Bearer sk-123456\nDEBUG key=AIzaSyTestGeminiKey123\nDEBUG X-Goog-Api-Key: secret-val\nINFO done"
+            ),
+            "INFO ok\n[REDACTED_LOG_LINE]\n[REDACTED_LOG_LINE]\n[REDACTED_LOG_LINE]\nINFO done"
         );
     }
 
@@ -2244,6 +2290,42 @@ mod tests {
         assert_eq!(
             format_file_transcription_error(&pro_license, UiLanguage::En),
             "PulseScribe Pro license key invalid or subscription ended"
+        );
+    }
+
+    #[test]
+    fn localized_app_status_uses_rust_german_and_english_copy() {
+        let (en_label, en_hint) = localized_app_status(
+            AppState::Loading,
+            Some("Warming up local model"),
+            None,
+            UiLanguage::En,
+        );
+        assert_eq!(en_label, "Warming up local model");
+        assert!(en_hint.contains("warming up"));
+
+        let (de_label, de_hint) = localized_app_status(
+            AppState::Loading,
+            Some("Warming up local model"),
+            None,
+            UiLanguage::De,
+        );
+        assert_eq!(de_label, "Lokales Modell wird vorbereitet");
+        assert_eq!(
+            de_hint,
+            "Lokales Diktat wird nach Modell- oder Einstellungswechsel vorbereitet."
+        );
+
+        let (err_label, err_hint) = localized_app_status(
+            AppState::Error,
+            Some("DEEPGRAM_API_KEY not configured"),
+            None,
+            UiLanguage::De,
+        );
+        assert_eq!(err_label, "API-Schlüssel fehlt");
+        assert_eq!(
+            err_hint,
+            "API-Schlüssel in den Einstellungen hinterlegen und erneut versuchen."
         );
     }
 }

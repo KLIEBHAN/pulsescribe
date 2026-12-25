@@ -1,8 +1,9 @@
-//! German labels and hints for daemon states, shared by the menu bar and the overlay.
-//!
-//! The settings window has its own copy in `apps/desktop/ui/i18n.js`.
+//! German labels and hints for daemon states, shared by the menu bar, overlay, and settings window.
 
-use crate::daemon_status_feedback::{PRO_LICENSE_INVALID, PRO_QUOTA_EXHAUSTED};
+use crate::daemon_status_feedback::{
+    build_daemon_status_label, classify_loading_hint, infer_daemon_status_error,
+    is_quiet_or_short_no_speech, LoadingHintKind, PRO_LICENSE_INVALID, PRO_QUOTA_EXHAUSTED,
+};
 use crate::overlay_feedback::SAVING_AUDIO;
 use crate::state::{AppState, DaemonErrorCode, DaemonStatusError};
 use crate::transcript_delivery::{
@@ -10,6 +11,20 @@ use crate::transcript_delivery::{
     AUDIO_PASTE_FAILED_MACOS, AUDIO_PASTE_FAILED_OTHER, COPIED, COPY_FAILED, PASTE_FAILED_MACOS,
     PASTE_FAILED_OTHER, TEST_COMPLETE,
 };
+
+fn resolved_error_code(
+    state: AppState,
+    detail: Option<&str>,
+    error: Option<&DaemonStatusError>,
+) -> Option<DaemonErrorCode> {
+    if let Some(err) = error {
+        return Some(err.code);
+    }
+    if state == AppState::Error {
+        return detail.and_then(|raw| infer_daemon_status_error(raw).map(|e| e.code));
+    }
+    None
+}
 
 /// Status label for a daemon state and its English status detail.
 pub fn label(state: AppState, detail: Option<&str>, error: Option<&DaemonStatusError>) -> String {
@@ -28,8 +43,8 @@ pub fn label(state: AppState, detail: Option<&str>, error: Option<&DaemonStatusE
         return pro_label.to_owned();
     }
 
-    if let Some(err) = error {
-        if let Some(text) = error_code_label(err.code) {
+    if let Some(code) = resolved_error_code(state, effective_detail, error) {
+        if let Some(text) = error_code_label(code) {
             return text.to_owned();
         }
     }
@@ -37,6 +52,10 @@ pub fn label(state: AppState, detail: Option<&str>, error: Option<&DaemonStatusE
     if let Some(raw) = effective_detail {
         if let Some(text) = download_label(raw) {
             return text;
+        }
+        if state == AppState::Loading {
+            let en = build_daemon_status_label(AppState::Loading, raw, false, 0);
+            return loading_label(&en);
         }
     }
 
@@ -71,8 +90,8 @@ pub fn hint(state: AppState, detail: Option<&str>, error: Option<&DaemonStatusEr
         return pro_hint.to_owned();
     }
 
-    if let Some(err) = error {
-        let mapped = match err.code {
+    if let Some(code) = resolved_error_code(state, effective_detail, error) {
+        let mapped = match code {
             DaemonErrorCode::MissingApiKey => {
                 Some("API-Schlüssel in den Einstellungen hinterlegen und erneut versuchen.")
             }
@@ -104,6 +123,39 @@ pub fn hint(state: AppState, detail: Option<&str>, error: Option<&DaemonStatusEr
         };
         if let Some(text) = mapped {
             return text.to_owned();
+        }
+    }
+
+    if let Some(raw) = effective_detail {
+        match state {
+            AppState::Loading => {
+                let text = match classify_loading_hint(raw) {
+                    LoadingHintKind::StartingUp => {
+                        "PulseScribe startet im Hintergrund. Kürzel und Audio werden vorbereitet."
+                    }
+                    LoadingHintKind::WarmingUp => {
+                        "Lokales Diktat wird nach Modell- oder Einstellungswechsel vorbereitet."
+                    }
+                    LoadingHintKind::LoadingModel => {
+                        "Lokales Modell wird geladen. Der erste Start kann einen Moment dauern."
+                    }
+                    LoadingHintKind::Connecting => {
+                        "Verbindung zum Transkriptionsdienst wird aufgebaut. Kurz warten."
+                    }
+                    LoadingHintKind::PreparingDetail => {
+                        "PulseScribe bereitet den aktuellen Anbieter oder das Modell vor."
+                    }
+                    LoadingHintKind::Default => {
+                        "Erster Start oder Anbieterwechsel kann einen Moment dauern."
+                    }
+                };
+                return text.to_owned();
+            }
+            AppState::NoSpeech if is_quiet_or_short_no_speech(raw) => {
+                return "Erneut versuchen und etwas früher, lauter oder näher am Mikrofon sprechen."
+                    .to_owned();
+            }
+            _ => {}
         }
     }
 
@@ -286,5 +338,99 @@ pub fn pro_error(detail: Option<&str>) -> Option<(&'static str, &'static str)> {
             "Kontingent wird nächsten Monat zurückgesetzt. Bis dahin Anbieter wechseln.",
         )),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn loading_substates_and_hints_translate_to_german() {
+        assert_eq!(
+            label(AppState::Loading, Some("Starting up PulseScribe"), None),
+            "PulseScribe startet"
+        );
+        assert_eq!(
+            label(AppState::Loading, Some("Warming up whisper"), None),
+            "Lokales Modell wird vorbereitet"
+        );
+        assert_eq!(
+            label(AppState::Loading, Some("Preparing microphone"), None),
+            "Mikrofon wird vorbereitet"
+        );
+        assert_eq!(
+            label(AppState::Loading, Some("Connecting to websocket"), None),
+            "Verbinde mit Transkriptionsdienst"
+        );
+        assert_eq!(
+            label(AppState::Loading, Some("Preparing transcription"), None),
+            "Transkription wird vorbereitet"
+        );
+        assert_eq!(
+            label(AppState::Loading, Some("Downloading whisper-v3"), None),
+            "Lade whisper-v3"
+        );
+        assert_eq!(
+            label(AppState::Loading, Some("Loading parakeet-tdt"), None),
+            "Lade parakeet-tdt"
+        );
+
+        assert_eq!(
+            hint(AppState::Loading, Some("Starting up PulseScribe"), None),
+            "PulseScribe startet im Hintergrund. Kürzel und Audio werden vorbereitet."
+        );
+        assert_eq!(
+            hint(AppState::Loading, Some("Warming up local model"), None),
+            "Lokales Diktat wird nach Modell- oder Einstellungswechsel vorbereitet."
+        );
+        assert_eq!(
+            hint(AppState::Loading, Some("Loading parakeet-tdt"), None),
+            "Lokales Modell wird geladen. Der erste Start kann einen Moment dauern."
+        );
+        assert_eq!(
+            hint(AppState::Loading, Some("Reconnecting service"), None),
+            "Verbindung zum Transkriptionsdienst wird aufgebaut. Kurz warten."
+        );
+        assert_eq!(
+            hint(AppState::Loading, Some("Downloading model"), None),
+            "PulseScribe bereitet den aktuellen Anbieter oder das Modell vor."
+        );
+        assert_eq!(
+            hint(AppState::Loading, None, None),
+            "Erster Start oder Anbieterwechsel kann einen Moment dauern."
+        );
+    }
+
+    #[test]
+    fn error_code_is_inferred_when_structured_error_is_absent_and_no_speech_hints_match() {
+        assert_eq!(
+            label(
+                AppState::Error,
+                Some("DEEPGRAM_API_KEY not configured"),
+                None
+            ),
+            "API-Schlüssel fehlt"
+        );
+        assert_eq!(
+            hint(
+                AppState::Error,
+                Some("DEEPGRAM_API_KEY not configured"),
+                None
+            ),
+            "API-Schlüssel in den Einstellungen hinterlegen und erneut versuchen."
+        );
+        assert_eq!(
+            label(AppState::Error, Some("WebSocket connection failed"), None),
+            "Transkriptionsdienst nicht erreichbar"
+        );
+        assert_eq!(
+            hint(AppState::NoSpeech, Some("Audio was silent"), None),
+            "Erneut versuchen und etwas früher, lauter oder näher am Mikrofon sprechen."
+        );
+        assert_eq!(
+            hint(AppState::NoSpeech, None, None),
+            "Erneut versuchen und nach dem Signal kurz sprechen."
+        );
     }
 }
