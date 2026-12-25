@@ -4,15 +4,15 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use pulsescribe_core::transcript_delivery::{
     audio_paste_failed_message, RefineFailure, AUDIO_COPIED, AUDIO_COPY_FAILED, AUDIO_PASTED,
 };
 use pulsescribe_core::{
-    AppState, DaemonStatusError, DeliveryOutcome, FilePasteResult, HistoryStore, PreferencesStore,
-    TranscriptClipboardBackend, TranscriptDelivery,
+    lock_unpoisoned, AppState, DaemonStatusError, DeliveryOutcome, FilePasteResult, HistoryStore,
+    PreferencesStore, TranscriptClipboardBackend, TranscriptDelivery,
 };
 use pulsescribe_platform::{
     AppDetector, HotkeyBinding, HotkeyCallback, HotkeyEvent, HotkeyRegistration, SoundName,
@@ -28,6 +28,14 @@ use crate::config::{DaemonConfig, RecordingMode, ReloadTracker};
 use crate::events::{DaemonEvent, DaemonEventBus};
 use crate::platform_bundle::DaemonPlatform;
 use crate::state_machine::{AudioFallback, DaemonAction, DaemonStateMachine};
+
+/// Acquire the unsized clipboard mutex while recovering from poison.
+/// Replace with `pulsescribe_core::lock_unpoisoned` once its type parameter allows `T: ?Sized`.
+fn lock_clipboard<'a>(
+    clipboard: &'a Mutex<dyn TranscriptClipboardBackend + Send + 'static>,
+) -> MutexGuard<'a, dyn TranscriptClipboardBackend + Send + 'static> {
+    clipboard.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 /// Default interval for polling `~/.pulsescribe/.env` changes.
 pub const DEFAULT_RELOAD_POLL_INTERVAL: Duration = Duration::from_secs(1);
@@ -654,7 +662,7 @@ impl DaemonActor {
             RuntimeCommand::FinishLoading => self.state_machine.on_loading_finished(),
             RuntimeCommand::ReloadConfig => self.state_machine.on_config_reload_requested(),
             RuntimeCommand::RecordLastTranscript(text) => {
-                let mut d = self.delivery.lock().unwrap_or_else(|e| e.into_inner());
+                let mut d = lock_unpoisoned(&self.delivery);
                 d.record_last(text);
                 Vec::new()
             }
@@ -663,8 +671,8 @@ impl DaemonActor {
                 let clipboard = Arc::clone(&self.platform.clipboard);
                 let handle = tokio::task::spawn_blocking(move || {
                     let msg = {
-                        let d = delivery.lock().unwrap_or_else(|e| e.into_inner());
-                        let mut c = clipboard.lock().unwrap_or_else(|e| e.into_inner());
+                        let d = lock_unpoisoned(&delivery);
+                        let mut c = lock_clipboard(&clipboard);
                         let mut backend_ref = DynClipboardRef(&mut *c);
                         d.copy_last(&mut backend_ref)
                     };
@@ -724,10 +732,7 @@ impl DaemonActor {
                             let cmd_tx = self.cmd_tx.clone();
                             let handle = tokio::task::spawn_blocking(move || {
                                 let still_on_clipboard = change_token.is_some_and(|expected| {
-                                    clipboard
-                                        .lock()
-                                        .unwrap_or_else(|e| e.into_inner())
-                                        .clipboard_change_token()
+                                    lock_clipboard(&clipboard).clipboard_change_token()
                                         == Some(expected)
                                 });
                                 if still_on_clipboard {
@@ -951,8 +956,8 @@ impl DaemonActor {
                         // right at delivery time (matching Python `_done_status`).
                         let display_app = target_app.or_else(|| app_detector.frontmost_app_label());
                         let outcome = {
-                            let mut d = delivery.lock().unwrap_or_else(|e| e.into_inner());
-                            let mut c = clipboard.lock().unwrap_or_else(|e| e.into_inner());
+                            let mut d = lock_unpoisoned(&delivery);
+                            let mut c = lock_clipboard(&clipboard);
                             let mut backend_ref = DynClipboardRef(&mut *c);
                             d.deliver(&text, auto_paste, &mut backend_ref)
                         };
@@ -995,7 +1000,7 @@ impl DaemonActor {
                         };
                         let (outcome, file_on_clipboard, change_token) = if audio_auto_paste {
                             let paste_result = {
-                                let mut c = clipboard.lock().unwrap_or_else(|e| e.into_inner());
+                                let mut c = lock_clipboard(&clipboard);
                                 // Re-check after acquiring the clipboard mutex so a cancellation that
                                 // raced while queued never overwrites the clipboard.
                                 if cancel_flag.load(Ordering::Acquire) {
@@ -1060,7 +1065,7 @@ impl DaemonActor {
                             }
                         } else {
                             let copy_result = {
-                                let mut c = clipboard.lock().unwrap_or_else(|e| e.into_inner());
+                                let mut c = lock_clipboard(&clipboard);
                                 // Re-check after acquiring the clipboard mutex so a cancellation that
                                 // raced while queued never overwrites the clipboard.
                                 if cancel_flag.load(Ordering::Acquire) {
@@ -1205,7 +1210,7 @@ impl DaemonActor {
         let clip_dir = clipboard_audio_dir_for_config(self.store.paths().config_dir());
         let clipboard = Arc::clone(&self.platform.clipboard);
         let existing = tokio::task::spawn_blocking(move || {
-            let guard = clipboard.lock().unwrap_or_else(|e| e.into_inner());
+            let guard = lock_clipboard(&clipboard);
             let path = guard.read_file().ok()??;
             let token = guard.clipboard_change_token();
             Some((path, token))
@@ -1251,9 +1256,7 @@ impl DaemonActor {
                 ticker.tick().await;
                 let cb = Arc::clone(&clipboard);
                 let current = tokio::task::spawn_blocking(move || {
-                    cb.lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .clipboard_change_token()
+                    lock_clipboard(&cb).clipboard_change_token()
                 })
                 .await;
                 match current {
@@ -1402,11 +1405,7 @@ impl DaemonActor {
             let clipboard = Arc::clone(&self.platform.clipboard);
             let _ = tokio::task::spawn_blocking(move || {
                 let still_active = tracked.change_token.is_some_and(|expected| {
-                    clipboard
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .clipboard_change_token()
-                        == Some(expected)
+                    lock_clipboard(&clipboard).clipboard_change_token() == Some(expected)
                 });
                 if !still_active {
                     remove_clipboard_audio_file(&tracked.path);

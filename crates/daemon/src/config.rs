@@ -7,7 +7,7 @@ use std::fmt;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use pulsescribe_core::env::{current_process_env, parse_bool, resolve_environment};
+use pulsescribe_core::env::{current_process_env, keys, parse_bool, resolve_environment};
 use pulsescribe_core::hotkey::{macos_hotkeys_conflict, windows_hotkeys_conflict};
 use pulsescribe_core::overlay_feedback::ERROR_FEEDBACK_SECONDS;
 use pulsescribe_core::paths::{build_file_signature, AppPaths, FileSignature};
@@ -40,28 +40,28 @@ const MAX_TRANSCRIBING_TIMEOUT_SECS: f64 = 300.0;
 /// credentials, endpoint overrides, refinement routing, and Deepgram stream timeouts without
 /// mutating process-global environment variables.
 const PROVIDER_ENV_KEYS: &[&str] = &[
-    "OPENAI_API_KEY",
-    "GROQ_API_KEY",
-    "DEEPGRAM_API_KEY",
-    "OPENAI_COMPATIBLE_BASE_URL",
-    "OPENAI_COMPATIBLE_API_KEY",
-    "OPENAI_COMPATIBLE_MODEL",
-    "OPENROUTER_API_KEY",
-    "OPENROUTER_PROVIDER_ORDER",
-    "OPENROUTER_ALLOW_FALLBACKS",
-    "GEMINI_API_KEY",
-    "PULSESCRIBE_REFINE_BASE_URL",
-    "PULSESCRIBE_REFINE_API_KEY",
-    "PULSESCRIBE_REFINE_REASONING_EFFORT",
-    "PULSESCRIBE_APP_CONTEXTS",
-    "PULSESCRIBE_VOICE_COMMANDS",
-    "PULSESCRIBE_DEEPGRAM_CLOSE_TIMEOUT",
-    "PULSESCRIBE_DEEPGRAM_TAIL_PADDING_SECONDS",
-    "PULSESCRIBE_DEEPGRAM_EMPTY_FINALIZE_GRACE_SECONDS",
-    "PULSESCRIBE_DEEPGRAM_KEEPALIVE_INTERVAL_SECONDS",
-    "PULSESCRIBE_DEEPGRAM_FINALIZE_SEND_TIMEOUT",
-    "PULSESCRIBE_DEEPGRAM_CLOSE_STREAM_SEND_TIMEOUT",
-    "PULSESCRIBE_DEEPGRAM_KEEPALIVE_SEND_TIMEOUT",
+    keys::OPENAI_API_KEY,
+    keys::GROQ_API_KEY,
+    keys::DEEPGRAM_API_KEY,
+    keys::OPENAI_COMPATIBLE_BASE_URL,
+    keys::OPENAI_COMPATIBLE_API_KEY,
+    keys::OPENAI_COMPATIBLE_MODEL,
+    keys::OPENROUTER_API_KEY,
+    keys::OPENROUTER_PROVIDER_ORDER,
+    keys::OPENROUTER_ALLOW_FALLBACKS,
+    keys::GEMINI_API_KEY,
+    keys::PULSESCRIBE_REFINE_BASE_URL,
+    keys::PULSESCRIBE_REFINE_API_KEY,
+    keys::PULSESCRIBE_REFINE_REASONING_EFFORT,
+    keys::PULSESCRIBE_APP_CONTEXTS,
+    keys::PULSESCRIBE_VOICE_COMMANDS,
+    keys::PULSESCRIBE_DEEPGRAM_CLOSE_TIMEOUT,
+    keys::PULSESCRIBE_DEEPGRAM_TAIL_PADDING_SECONDS,
+    keys::PULSESCRIBE_DEEPGRAM_EMPTY_FINALIZE_GRACE_SECONDS,
+    keys::PULSESCRIBE_DEEPGRAM_KEEPALIVE_INTERVAL_SECONDS,
+    keys::PULSESCRIBE_DEEPGRAM_FINALIZE_SEND_TIMEOUT,
+    keys::PULSESCRIBE_DEEPGRAM_CLOSE_STREAM_SEND_TIMEOUT,
+    keys::PULSESCRIBE_DEEPGRAM_KEEPALIVE_SEND_TIMEOUT,
 ];
 
 /// Secret-safe environment subset carried inside [`DaemonConfig`].
@@ -313,11 +313,11 @@ impl DaemonConfig {
         env: &BTreeMap<String, String>,
         platform: PlatformKind,
     ) -> Self {
-        let recording_mode = get_trimmed(env, "PULSESCRIBE_RECORDING_MODE")
+        let recording_mode = get_trimmed(env, keys::PULSESCRIBE_RECORDING_MODE)
             .and_then(|raw| RecordingMode::parse(&raw))
             .unwrap_or_default();
 
-        let (mode, invalid_mode) = match get_trimmed(env, "PULSESCRIBE_MODE") {
+        let (mode, invalid_mode) = match get_trimmed(env, keys::PULSESCRIBE_MODE) {
             None => (DaemonMode::default(), None),
             Some(raw) => match DaemonMode::parse(&raw) {
                 Some(parsed) => (parsed, None),
@@ -326,38 +326,39 @@ impl DaemonConfig {
         };
 
         let model = match mode {
-            DaemonMode::Local => get_trimmed(env, "PULSESCRIBE_LOCAL_MODEL")
-                .or_else(|| get_trimmed(env, "PULSESCRIBE_MODEL")),
-            DaemonMode::OpenAiCompatible => get_trimmed(env, "OPENAI_COMPATIBLE_MODEL")
-                .or_else(|| get_trimmed(env, "PULSESCRIBE_MODEL")),
-            _ => get_trimmed(env, "PULSESCRIBE_MODEL"),
+            DaemonMode::Local => get_trimmed(env, keys::PULSESCRIBE_LOCAL_MODEL)
+                .or_else(|| get_trimmed(env, keys::PULSESCRIBE_MODEL)),
+            DaemonMode::OpenAiCompatible => get_trimmed(env, keys::OPENAI_COMPATIBLE_MODEL)
+                .or_else(|| get_trimmed(env, keys::PULSESCRIBE_MODEL)),
+            _ => get_trimmed(env, keys::PULSESCRIBE_MODEL),
         };
 
-        let language = get_trimmed(env, "PULSESCRIBE_LANGUAGE")
+        let language = get_trimmed(env, keys::PULSESCRIBE_LANGUAGE)
             .filter(|lang| !lang.eq_ignore_ascii_case("auto"));
 
-        let refine = get_bool(env, "PULSESCRIBE_REFINE", false);
-        let refine_provider = get_trimmed(env, "PULSESCRIBE_REFINE_PROVIDER");
-        let refine_model = get_trimmed(env, "PULSESCRIBE_REFINE_MODEL");
-        let context = get_trimmed(env, "PULSESCRIBE_CONTEXT");
+        let refine = get_bool(env, keys::PULSESCRIBE_REFINE, false);
+        let refine_provider = get_trimmed(env, keys::PULSESCRIBE_REFINE_PROVIDER);
+        let refine_model = get_trimmed(env, keys::PULSESCRIBE_REFINE_MODEL);
+        let context = get_trimmed(env, keys::PULSESCRIBE_CONTEXT);
 
-        let streaming = get_bool(env, "PULSESCRIBE_STREAMING", true);
-        let local_preview = get_trimmed(env, "PULSESCRIBE_LOCAL_PREVIEW")
+        let streaming = get_bool(env, keys::PULSESCRIBE_STREAMING, true);
+        let local_preview = get_trimmed(env, keys::PULSESCRIBE_LOCAL_PREVIEW)
             .and_then(|raw| LocalPreviewMode::parse(&raw))
             .unwrap_or_default();
-        let deepgram_warm_websocket = get_bool(env, "PULSESCRIBE_DEEPGRAM_WARM_WEBSOCKET", true);
-        let overlay_enabled = get_bool(env, "PULSESCRIBE_OVERLAY", true);
-        let sound_enabled = get_bool(env, "PULSESCRIBE_SOUND", true);
-        let auto_paste = get_bool(env, "PULSESCRIBE_AUTO_PASTE", true);
-        let audio_auto_paste = get_bool(env, "PULSESCRIBE_AUDIO_AUTO_PASTE", false);
-        let audio_refine = get_bool(env, "PULSESCRIBE_AUDIO_REFINE", false);
-        let show_rtf = get_bool(env, "PULSESCRIBE_SHOW_RTF", false);
-        let input_device = get_trimmed(env, "PULSESCRIBE_INPUT_DEVICE");
+        let deepgram_warm_websocket =
+            get_bool(env, keys::PULSESCRIBE_DEEPGRAM_WARM_WEBSOCKET, true);
+        let overlay_enabled = get_bool(env, keys::PULSESCRIBE_OVERLAY, true);
+        let sound_enabled = get_bool(env, keys::PULSESCRIBE_SOUND, true);
+        let auto_paste = get_bool(env, keys::PULSESCRIBE_AUTO_PASTE, true);
+        let audio_auto_paste = get_bool(env, keys::PULSESCRIBE_AUDIO_AUTO_PASTE, false);
+        let audio_refine = get_bool(env, keys::PULSESCRIBE_AUDIO_REFINE, false);
+        let show_rtf = get_bool(env, keys::PULSESCRIBE_SHOW_RTF, false);
+        let input_device = get_trimmed(env, keys::PULSESCRIBE_INPUT_DEVICE);
 
         let hotkeys = resolve_hotkeys_for_platform(env, platform);
 
         let mut timings = DaemonTimings::default();
-        if let Some(secs) = get_trimmed(env, "PULSESCRIBE_TRANSCRIBING_TIMEOUT")
+        if let Some(secs) = get_trimmed(env, keys::PULSESCRIBE_TRANSCRIBING_TIMEOUT)
             .and_then(|s| s.parse::<f64>().ok())
             .filter(|v| v.is_finite())
         {
@@ -505,16 +506,16 @@ fn resolve_hotkeys_for_platform(
     env: &BTreeMap<String, String>,
     platform: PlatformKind,
 ) -> HotkeyBinding {
-    let mut toggle = get_trimmed(env, "PULSESCRIBE_TOGGLE_HOTKEY");
-    let mut hold = get_trimmed(env, "PULSESCRIBE_HOLD_HOTKEY");
-    let secondary_toggle = get_trimmed(env, "PULSESCRIBE_SECONDARY_TOGGLE_HOTKEY");
-    let secondary_hold = get_trimmed(env, "PULSESCRIBE_SECONDARY_HOLD_HOTKEY");
+    let mut toggle = get_trimmed(env, keys::PULSESCRIBE_TOGGLE_HOTKEY);
+    let mut hold = get_trimmed(env, keys::PULSESCRIBE_HOLD_HOTKEY);
+    let secondary_toggle = get_trimmed(env, keys::PULSESCRIBE_SECONDARY_TOGGLE_HOTKEY);
+    let secondary_hold = get_trimmed(env, keys::PULSESCRIBE_SECONDARY_HOLD_HOTKEY);
 
     // Preserve legacy `PULSESCRIBE_HOTKEY` + `PULSESCRIBE_HOTKEY_MODE` fallback when neither
     // modern slot is explicitly configured.
     if toggle.is_none() && hold.is_none() {
-        if let Some(legacy_key) = get_trimmed(env, "PULSESCRIBE_HOTKEY") {
-            let mode = get_trimmed(env, "PULSESCRIBE_HOTKEY_MODE")
+        if let Some(legacy_key) = get_trimmed(env, keys::PULSESCRIBE_HOTKEY) {
+            let mode = get_trimmed(env, keys::PULSESCRIBE_HOTKEY_MODE)
                 .map(|m| m.to_ascii_lowercase())
                 .unwrap_or_default();
             if mode == "hold" {
