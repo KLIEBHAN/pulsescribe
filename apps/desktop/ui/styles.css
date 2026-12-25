@@ -348,9 +348,6 @@ html, body {
   .settings .panel-row:has(> .row-ctrl-wide) { flex-direction: column; align-items: stretch; gap: 8px; }
   .settings .panel-row:has(> .row-ctrl-wide) > * { flex: 0 0 auto; }
 }
-@media (max-width: 639px) {
-  .settings .row-ctrl:has(> .select, > .input) { flex: 0 0 auto; }
-}
 
 /* === Controls === */
 .btn, .icon-btn, .input, .select {
@@ -996,58 +993,6 @@ details.panel-details > summary.changelog-summary {
 }
 .toast-success .ic { color: var(--success-fg); }
 .toast-error .ic { color: var(--error-fg); }
-
-/* === Mobile Tab Bar (below desktop min_inner_size 760px) === */
-.mobile-tabs { display: none; }
-
-@media (max-width: 639px) {
-  .sidebar { display: none; }
-  .workspace { padding: 0 0 58px; }
-  .surface { border-radius: 0; border-left: none; border-right: none; border-bottom: none; }
-  .content { padding: 16px; }
-  .panel-row { flex-direction: column; align-items: stretch; }
-  .row-copy { flex: 1 1 auto; }
-  .row-ctrl,
-  .row-ctrl:has(> .select, > .input) { max-width: 100%; justify-content: flex-start; flex-wrap: wrap; }
-  .select, .input { max-width: 100%; }
-  .metrics-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .metric-cell:nth-child(odd) { border-left: none; }
-  .metric-cell:nth-child(n + 3) { border-top: 1px solid var(--line); }
-  .choice-grid { grid-template-columns: 1fr; }
-  .topbar .topbar-expand-btn { display: none !important; }
-  .mobile-tabs {
-    display: flex;
-    position: fixed;
-    left: 0;
-    right: 0;
-    bottom: 0;
-    height: 58px;
-    overflow-x: auto;
-    scrollbar-width: none;
-    border-top: 1px solid var(--border);
-    background: var(--glass);
-    backdrop-filter: blur(12px);
-    z-index: 40;
-  }
-  .mobile-tabs::-webkit-scrollbar { display: none; }
-  .mobile-tab {
-    flex: 1 0 64px;
-    border: none;
-    background: transparent;
-    color: var(--fg-muted);
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    justify-content: center;
-    gap: 2px;
-    padding: 0 4px;
-    font-size: 11px;
-    white-space: nowrap;
-    cursor: pointer;
-  }
-  .mobile-tab.active { color: var(--fg); font-weight: 600; }
-  .toast-stack { bottom: 68px; }
-}
 
 /* === Audio File Transcription Popup (transcribe.html) === */
 .popup-shell {

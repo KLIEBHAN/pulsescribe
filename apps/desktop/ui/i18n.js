@@ -3,7 +3,6 @@
 const STRINGS = {
   en: {
     "nav.main": "Main navigation",
-    "nav.primary": "Primary navigation",
     "nav.hideSidebar": "Hide sidebar",
     "nav.showSidebar": "Show sidebar",
     "route.general": "General",
@@ -14,14 +13,6 @@ const STRINGS = {
     "route.onboarding": "Setup Wizard",
     "route.diagnostics": "Diagnostics",
     "route.changelog": "Changelog",
-    "mobile.general": "General",
-    "mobile.models": "Models",
-    "mobile.prompts": "Prompts",
-    "mobile.vocabulary": "Vocab",
-    "mobile.history": "History",
-    "mobile.onboarding": "Setup",
-    "mobile.diagnostics": "Status",
-    "mobile.changelog": "Changelog",
 
     "theme.group": "Color mode",
     "theme.system": "System",
@@ -435,7 +426,6 @@ const STRINGS = {
 
   de: {
     "nav.main": "Hauptnavigation",
-    "nav.primary": "Primäre Navigation",
     "nav.hideSidebar": "Seitenleiste ausblenden",
     "nav.showSidebar": "Seitenleiste einblenden",
     "route.general": "Allgemein",
@@ -446,14 +436,6 @@ const STRINGS = {
     "route.onboarding": "Einrichtungsassistent",
     "route.diagnostics": "Diagnose",
     "route.changelog": "Changelog",
-    "mobile.general": "Allgemein",
-    "mobile.models": "Modelle",
-    "mobile.prompts": "Prompts",
-    "mobile.vocabulary": "Vokabular",
-    "mobile.history": "Verlauf",
-    "mobile.onboarding": "Setup",
-    "mobile.diagnostics": "Status",
-    "mobile.changelog": "Changelog",
 
     "theme.group": "Farbmodus",
     "theme.system": "System",
@@ -956,9 +938,11 @@ export function detectSystemLanguage() {
   return "en";
 }
 
-export function resolveUiLanguage(pref) {
+export function resolveUiLanguage(pref, resolvedFallback = null) {
   const normalized = normalizeUiLanguagePref(pref);
   if (normalized === "de" || normalized === "en") return normalized;
+  const fallback = normalizeUiLanguagePref(resolvedFallback);
+  if (fallback === "de" || fallback === "en") return fallback;
   return detectSystemLanguage();
 }
 
@@ -966,13 +950,9 @@ export function getUiLanguagePref() {
   return currentPref;
 }
 
-export function getUiLanguage() {
-  return currentLang;
-}
-
-export function setUiLanguagePref(pref) {
+export function setUiLanguagePref(pref, resolvedFallback = null) {
   currentPref = normalizeUiLanguagePref(pref);
-  currentLang = resolveUiLanguage(currentPref);
+  currentLang = resolveUiLanguage(currentPref, resolvedFallback);
   document.documentElement.lang = currentLang;
   return { pref: currentPref, resolved: currentLang };
 }
