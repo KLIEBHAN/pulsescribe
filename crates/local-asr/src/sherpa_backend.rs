@@ -371,7 +371,7 @@ impl LocalAsrEngine for SherpaOfflineEngine {
 /// Online streaming `sherpa-onnx` CPU model (Nemotron 3.5 live preview).
 pub struct SherpaOnlineModel {
     model_id: String,
-    recognizer: Arc<OnlineRecognizerHandle>,
+    recognizer: Arc<Mutex<OnlineRecognizerHandle>>,
     supported_languages: HashSet<String>,
 }
 
@@ -407,7 +407,7 @@ impl SherpaOnlineModel {
         cfg.model_config.num_threads = ONLINE_CPU_THREADS;
         cfg.model_config.provider = provider.as_ptr();
 
-        let recognizer = Arc::new(api.create_online_recognizer(&cfg)?);
+        let recognizer = Arc::new(Mutex::new(api.create_online_recognizer(&cfg)?));
         let supported_languages = fs::read_to_string(&tokens_path)
             .map(|text| parse_nemotron_token_languages(&text))
             .unwrap_or_default();
@@ -431,7 +431,7 @@ impl SherpaOnlineModel {
             .and_then(|l| l.get(..2).map(ToOwned::to_owned))
             .filter(|code| self.supported_languages.contains(code))
             .unwrap_or_else(|| "auto".to_owned());
-        let stream = self.recognizer.create_stream(Some(&code))?;
+        let stream = OnlineRecognizerHandle::create_stream(&self.recognizer, Some(&code))?;
         Ok(SherpaStreamingSession { stream })
     }
 }
@@ -486,5 +486,14 @@ mod tests {
         assert!(langs.contains("en"));
         assert!(!langs.contains("fr"));
         assert!(!langs.contains("es"));
+    }
+
+    #[test]
+    fn online_model_is_send_sync_and_session_is_send() {
+        fn assert_send_sync<T: Send + Sync>() {}
+        fn assert_send<T: Send>() {}
+
+        assert_send_sync::<SherpaOnlineModel>();
+        assert_send::<SherpaStreamingSession>();
     }
 }

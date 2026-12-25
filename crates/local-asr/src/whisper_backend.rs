@@ -134,8 +134,10 @@ impl LocalAsrEngine for WhisperEngine {
     }
 }
 
-#[allow(unsafe_code)]
 fn attach_cancel_callback(params: &mut FullParams<'_, '_>, cancel_flag: &AtomicBool) {
+    // SAFETY: Invoked synchronously by `whisper.cpp` during `WhisperState::full` with `user_data`
+    // pointing to the caller's live `AtomicBool` cancel flag (or null).
+    #[allow(unsafe_code)]
     unsafe extern "C" fn whisper_abort_cb(user_data: *mut c_void) -> bool {
         if user_data.is_null() {
             return false;
@@ -148,6 +150,7 @@ fn attach_cancel_callback(params: &mut FullParams<'_, '_>, cancel_flag: &AtomicB
     let flag_ptr = std::ptr::from_ref(cancel_flag) as *mut c_void;
     // SAFETY: `params` is consumed synchronously by `WhisperState::full` while `cancel_flag` is
     // borrowed on the caller's stack, and `whisper_abort_cb` only performs an atomic read.
+    #[allow(unsafe_code)]
     unsafe {
         params.set_abort_callback(Some(whisper_abort_cb));
         params.set_abort_callback_user_data(flag_ptr);
