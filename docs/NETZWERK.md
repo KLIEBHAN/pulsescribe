@@ -25,6 +25,7 @@ Gib jeweils nur die Endpunkte für die tatsächlich genutzten Anbieter und Funkt
 | **OpenAI** | `api.openai.com` | 443 | HTTPS |
 | **OpenRouter** | `openrouter.ai` | 443 | HTTPS |
 | **Google Gemini** | `generativelanguage.googleapis.com` | 443 | HTTPS |
+| **Eigener Server** (`openai_compatible`) | Host aus `PULSESCRIBE_REFINE_BASE_URL` | wie konfiguriert | HTTPS empfohlen; reines HTTP (Text/Audio & Key unverschlüsselt) nur im vertrauenswürdigen LAN |
 
 ### Lokale Modell-Downloads (Einmaliges Setup)
 
@@ -111,7 +112,7 @@ Die Hugging-Face-Cache-Erkennung berücksichtigt zusätzlich `HF_HUB_CACHE`, `HU
 
 ### Offline-Einschränkungen
 
-- **LLM-Refine:** Erfordert Netzwerk (nur Cloud-Anbieter).
+- **LLM-Refine:** Erfordert ein erreichbares Refine-Backend (Cloud-Anbieter oder einen lokalen/LAN-`openai_compatible`-Server über `PULSESCRIBE_REFINE_BASE_URL`).
 - **Modell-Downloads:** Erstes Laden erfordert Internet (oder vorbefüllten Cache bzw. lokale Whisper-GGML-`.bin`-Datei).
 - **Custom Vocabulary:** Funktioniert vollständig offline (`~/.pulsescribe/vocabulary.json`).
 
@@ -137,7 +138,8 @@ Die Hugging-Face-Cache-Erkennung berücksichtigt zusätzlich `HF_HUB_CACHE`, `HU
 | **Deepgram Control-Sends & Close-Handshake** | 1,0 s (`Finalize` / `KeepAlive`), 0,5 s (`CloseStream` / Close) *(konfigurierbar)* |
 | **Cloud-REST-Transkription** (Deepgram REST, OpenAI, Groq, `openai_compatible`) | 15 s Connect, 120 s Gesamt-Request |
 | **Modellabfrage eigener Server** (`GET /models`) | 2 s |
-| **LLM-Refine** (Groq, OpenAI, OpenRouter, Gemini) | 30 s |
+| **LLM-Refine** (Groq, OpenAI, OpenRouter, Gemini, `openai_compatible`) | 30 s (`openai_compatible`: 3 s Connect) |
+| **Audio-Refine** (`PULSESCRIBE_AUDIO_REFINE`, `openai_compatible`) | 3 s Connect, `30 s + 0,5 × Aufnahmedauer` (gedeckelt bei 300 s) |
 | **Lokaler Modell-Download** | 20 s Connect, 60 s Lese-Inaktivität je Chunk (kein Gesamt-Zeitlimit) |
 | **App-Update-Prüfung & -Download** | 15 s Metadaten-Request & Connect, 30 s Lese-Inaktivität |
 

@@ -1,6 +1,6 @@
-//! App-aware context detection and prompt resolution for LLM transcript refinement.
+//! App-aware context detection for LLM transcript refinement.
 //!
-//! Priority matches `refine/context.py`:
+//! Priority:
 //! `CLI override > PULSESCRIBE_CONTEXT > Frontmost App (PULSESCRIBE_APP_CONTEXTS > prompts.toml > defaults) > default`.
 
 use std::collections::BTreeMap;
@@ -9,8 +9,8 @@ use pulsescribe_core::prompts::{PromptsConfig, KNOWN_CONTEXTS};
 
 use crate::http::read_env_non_empty;
 
-pub const CONTEXT_ENV_VAR: &str = "PULSESCRIBE_CONTEXT";
-pub const APP_CONTEXTS_ENV_VAR: &str = "PULSESCRIBE_APP_CONTEXTS";
+const CONTEXT_ENV_VAR: &str = "PULSESCRIBE_CONTEXT";
+const APP_CONTEXTS_ENV_VAR: &str = "PULSESCRIBE_APP_CONTEXTS";
 
 /// Indicates where a detected refinement context originated.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -44,7 +44,7 @@ pub struct DetectedContext {
 ///
 /// Unknown or blank values return `None` so callers safely fall back instead of silently running
 /// the default prompt under a misleading custom context label.
-pub fn normalize_context_value(value: Option<&str>) -> Option<&'static str> {
+fn normalize_context_value(value: Option<&str>) -> Option<&'static str> {
     let normalized = value?.trim().to_ascii_lowercase();
     if normalized.is_empty() {
         return None;
@@ -109,7 +109,7 @@ pub fn parse_app_contexts_json(raw: &str) -> BTreeMap<String, String> {
 ///
 /// Priority: `env_overrides` (`PULSESCRIBE_APP_CONTEXTS`) > `prompts.app_contexts`
 /// (`~/.pulsescribe/prompts.toml` merged with defaults) > `"default"`.
-pub fn context_for_app(
+fn context_for_app(
     app_name: &str,
     env_overrides: &BTreeMap<String, String>,
     prompts: &PromptsConfig,
@@ -183,7 +183,7 @@ pub fn detect_context_with(
 }
 
 /// Resolve context reading `PULSESCRIBE_CONTEXT` and `PULSESCRIBE_APP_CONTEXTS` from process env.
-pub fn detect_context_from_env(
+pub(crate) fn detect_context_from_env(
     override_ctx: Option<&str>,
     frontmost_app: Option<&str>,
     prompts: &PromptsConfig,
@@ -200,22 +200,6 @@ pub fn detect_context_from_env(
         &env_app_contexts,
         prompts,
     )
-}
-
-/// Resolve the final system/instruction prompt for refinement.
-///
-/// Non-blank explicit prompts override context prompts verbatim; blank or unset prompts use
-/// `prompts.refine_prompt_for_context(detected.context, voice_commands)`.
-pub fn resolve_refine_prompt(
-    explicit_prompt: Option<&str>,
-    detected: &DetectedContext,
-    prompts: &PromptsConfig,
-    voice_commands: bool,
-) -> String {
-    if let Some(custom) = explicit_prompt.filter(|p| !p.trim().is_empty()) {
-        return custom.to_string();
-    }
-    prompts.refine_prompt_for_context(detected.context, voice_commands)
 }
 
 #[cfg(test)]

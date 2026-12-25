@@ -90,8 +90,8 @@ pub fn create_clipboard_audio_wav_writer(
     }
 }
 
-/// Delete a temporary clipboard audio file with bounded retries for transient Windows file locks.
-pub fn remove_clipboard_audio_file(path: &Path) {
+/// Delete a temporary file with bounded retries for transient Windows file locks.
+pub(crate) fn remove_file_with_retry(path: &Path) {
     for attempt in 0..8 {
         match fs::remove_file(path) {
             Ok(()) => return,
@@ -103,12 +103,17 @@ pub fn remove_clipboard_audio_file(path: &Path) {
                 tracing::debug!(
                     path = %path.display(),
                     error = %err,
-                    "failed to delete temporary clipboard audio file"
+                    "failed to delete temporary file"
                 );
                 return;
             }
         }
     }
+}
+
+/// Delete a temporary clipboard audio file with bounded retries for transient Windows file locks.
+pub(crate) fn remove_clipboard_audio_file(path: &Path) {
+    remove_file_with_retry(path);
 }
 
 fn paths_match(a: &Path, b: &Path) -> bool {
@@ -167,9 +172,15 @@ pub fn cleanup_orphaned_clipboard_audio_files(dir: &Path, preserve_path: Option<
     removed
 }
 
+#[cfg(windows)]
 fn is_retryable_remove_error(err: &std::io::Error) -> bool {
     err.kind() == std::io::ErrorKind::PermissionDenied
-        || matches!(err.raw_os_error(), Some(32) | Some(33))
+        || matches!(err.raw_os_error(), Some(32 | 33))
+}
+
+#[cfg(not(windows))]
+fn is_retryable_remove_error(err: &std::io::Error) -> bool {
+    err.kind() == std::io::ErrorKind::PermissionDenied
 }
 
 #[cfg(test)]

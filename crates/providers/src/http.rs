@@ -30,7 +30,7 @@ pub(crate) const WHISPER_PROMPT_MAX_UTF8_BYTES: usize = 224;
 /// Length budget applied when formatting a comma-separated vocabulary prompt.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PromptBudget {
-    /// Bound by Unicode scalar count (matches Python `len()` / server character limits).
+    /// Bound by Unicode scalar count (server character limits).
     Chars(usize),
     /// Bound by UTF-8 byte count (provably bounds byte-level BPE token count).
     Utf8Bytes(usize),
@@ -348,17 +348,6 @@ pub(crate) async fn post_multipart_transcription(
         .await?;
 
     read_checked_response(params.provider, response).await
-}
-
-/// Extract a transcript string from a JSON object (`{"text": "..."}`) or plain text response.
-pub(crate) fn extract_json_or_text_transcript(
-    provider: &'static str,
-    response: CheckedResponse,
-) -> Result<String, ProviderError> {
-    if response.is_json {
-        return parse_json_text_field(provider, &response.body);
-    }
-    Ok(response.body)
 }
 
 /// Parse a JSON response object and return its required string `"text"` field.

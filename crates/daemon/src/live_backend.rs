@@ -6,7 +6,7 @@
 //! read from the immutable [`DaemonConfig`] snapshot rather than mutating global process env.
 
 use std::fmt;
-use std::fs::{self, OpenOptions};
+use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -36,14 +36,14 @@ use pulsescribe_platform::{
 };
 use pulsescribe_providers::{
     build_http_client, build_http_client_with_connect_timeout, detect_context_with,
-    format_vocabulary_prompt, parse_app_contexts_json, resolve_refine_prompt, CloudProvider,
-    DeepgramRestProvider, DeepgramStreamClient, DeepgramStreamConfig, DeepgramStreamEvent,
-    DeepgramStreamTimeouts, DeepgramWarmConnectionManager, GroqProvider, LlmRefineProvider,
-    OpenAiCompatibleProvider, OpenAiProvider, OpenRouterRouting, ProviderError, RefineProviderKind,
-    TranscriptionRequest, DEEPGRAM_API_BASE_URL, DEEPGRAM_WS_URL, DEFAULT_DEEPGRAM_MODEL,
-    DEFAULT_GROQ_MODEL, DEFAULT_OPENAI_COMPATIBLE_MODEL, DEFAULT_OPENAI_MODEL,
-    DEFAULT_REFINE_PROVIDER, DEFAULT_REFINE_TIMEOUT, GROQ_API_BASE_URL, OPENAI_API_BASE_URL,
-    REFINE_BASE_URL_ENV_VAR, REFINE_REASONING_EFFORT_ENV_VAR,
+    format_vocabulary_prompt, parse_app_contexts_json, CloudProvider, DeepgramRestProvider,
+    DeepgramStreamClient, DeepgramStreamConfig, DeepgramStreamEvent, DeepgramStreamTimeouts,
+    DeepgramWarmConnectionManager, GroqProvider, LlmRefineProvider, OpenAiCompatibleProvider,
+    OpenAiProvider, OpenRouterRouting, ProviderError, RefineProviderKind, TranscriptionRequest,
+    DEEPGRAM_API_BASE_URL, DEEPGRAM_WS_URL, DEFAULT_DEEPGRAM_MODEL, DEFAULT_GROQ_MODEL,
+    DEFAULT_OPENAI_COMPATIBLE_MODEL, DEFAULT_OPENAI_MODEL, DEFAULT_REFINE_PROVIDER,
+    DEFAULT_REFINE_TIMEOUT, GROQ_API_BASE_URL, OPENAI_API_BASE_URL, REFINE_BASE_URL_ENV_VAR,
+    REFINE_REASONING_EFFORT_ENV_VAR,
 };
 use reqwest::Client;
 use serde::Serialize;
@@ -53,6 +53,7 @@ use tokio::task::JoinHandle;
 
 use crate::clipboard_audio::{
     clipboard_audio_dir_for_config, create_clipboard_audio_wav_writer, remove_clipboard_audio_file,
+    remove_file_with_retry,
 };
 use crate::config::{DaemonConfig, DaemonMode, LocalPreviewMode};
 use crate::local_preview::{
@@ -62,8 +63,6 @@ use crate::runtime::{ActiveSession, DaemonHandle, DictationBackend, PipelineEven
 use crate::state_machine::AudioFallback;
 
 /// Normalized RMS threshold triggering `Listening -> Recording` VAD transition.
-///
-/// Mirrors `_VAD_THRESHOLD_RMS` from `pulsescribe_windows.py`.
 pub const SPEECH_VAD_THRESHOLD_RMS: f32 = 0.002;
 
 /// Polling cadence of the blocking audio drain loop.
@@ -157,14 +156,6 @@ pub fn effective_model_name(config: &DaemonConfig) -> String {
             .unwrap_or(DEFAULT_OPENAI_COMPATIBLE_MODEL)
             .to_owned(),
     }
-}
-
-/// Return `true` when `mode` natively accepts files with `ext` without WAV transcoding.
-///
-/// Delegates to [`pulsescribe_providers::cloud_mode_accepts_extension_directly`] so daemon and CLI
-/// share one source of truth.
-pub fn cloud_provider_accepts_extension_directly(mode: DaemonMode, ext: Option<&str>) -> bool {
-    pulsescribe_providers::cloud_mode_accepts_extension_directly(mode.as_str(), ext)
 }
 
 /// Live mono audio source owned exclusively by the capture thread.
@@ -362,10 +353,6 @@ impl LocalAsrManagerTranscriber {
             manager,
             downloader: Some(downloader),
         }
-    }
-
-    pub fn manager(&self) -> &LocalAsrManager {
-        &self.manager
     }
 }
 
@@ -698,18 +685,8 @@ impl LiveDictationBackend {
     ) -> Result<Self, ProviderError> {
         let dir = config_dir.into();
         let manager = LocalAsrManager::from_config_dir(&dir);
-        Self::with_local_asr_manager(dir, permissions, manager)
-    }
-
-    /// Construct a live dictation backend wired to an externally shared [`LocalAsrManager`]
-    /// (e.g., shared between the desktop UI's model manager and live dictation).
-    pub fn with_local_asr_manager(
-        config_dir: impl Into<PathBuf>,
-        permissions: Arc<dyn PermissionsChecker>,
-        manager: LocalAsrManager,
-    ) -> Result<Self, ProviderError> {
         Self::with_components(
-            config_dir,
+            dir,
             permissions,
             Arc::new(CpalAudioSourceFactory),
             Some(Arc::new(LocalAsrManagerTranscriber::new(manager))),
@@ -852,19 +829,6 @@ impl LiveDictationBackend {
             drop(rewarm);
             invalidate_warm_slot(&self.inner).await;
         }
-    }
-
-    /// Abort any background re-warm task and close any prewarmed Deepgram WebSocket without
-    /// shutting down the backend (e.g., after hot-reloading away from Deepgram streaming).
-    pub async fn invalidate_warm_deepgram(&self) {
-        {
-            let mut rewarm = self.inner.rewarm_state.lock().await;
-            if let Some(handle) = rewarm.task.take() {
-                handle.abort();
-                let _ = handle.await;
-            }
-        }
-        invalidate_warm_slot(&self.inner).await;
     }
 
     /// Register an observer receiving overlay loading status and model download progress updates
@@ -1524,7 +1488,10 @@ impl LiveDictationBackend {
             }
             BatchBackend::Cloud(provider) => {
                 let ext = audio_path.extension().and_then(|e| e.to_str());
-                let temp_wav = if cloud_provider_accepts_extension_directly(config.mode, ext) {
+                let temp_wav = if pulsescribe_providers::cloud_mode_accepts_extension_directly(
+                    config.mode.as_str(),
+                    ext,
+                ) {
                     None
                 } else {
                     on_progress(FileTranscriptionProgress::Decoding);
@@ -2176,7 +2143,9 @@ async fn prepare_transcription_backend(
             )
         })?;
         let maintenance =
-            DeepgramMaintenanceKey::from_timeouts(&deepgram_timeouts_from_config(config));
+            DeepgramMaintenanceKey::from_timeouts(&DeepgramStreamTimeouts::from_lookup(|k| {
+                config.provider_env.get(k)
+            }));
         let (manager, warm_gen) = get_or_create_deepgram_manager(
             state,
             state.endpoints.deepgram_ws_url(),
@@ -2876,7 +2845,6 @@ struct ClipboardCapture {
     interrupted: bool,
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn run_audio_clipboard_session(
     state: &Arc<LiveBackendState>,
     run_id: u64,
@@ -3715,12 +3683,7 @@ async fn load_refine_instruction(
         &env_app_contexts,
         &prompts,
     );
-    Ok(resolve_refine_prompt(
-        None,
-        &detected,
-        &prompts,
-        voice_commands,
-    ))
+    Ok(prompts.refine_prompt_for_context(detected.context, voice_commands))
 }
 
 /// Request timeout for refining a recording of `duration`.
@@ -3991,90 +3954,14 @@ fn build_deepgram_stream_config(
         .with_sample_rate(TARGET_SAMPLE_RATE)
         .with_channels(TARGET_CHANNELS)
         .with_keywords(keywords)
-        .with_timeouts(deepgram_timeouts_from_config(config));
+        .with_timeouts(DeepgramStreamTimeouts::from_lookup(|k| {
+            config.provider_env.get(k)
+        }));
 
     if let Some(lang) = config.language.as_deref() {
         stream_cfg = stream_cfg.with_language(lang);
     }
     stream_cfg
-}
-
-fn deepgram_timeouts_from_config(config: &DaemonConfig) -> DeepgramStreamTimeouts {
-    let defaults = DeepgramStreamTimeouts::default();
-    DeepgramStreamTimeouts {
-        close: parse_bounded_duration(
-            config
-                .provider_env
-                .get("PULSESCRIBE_DEEPGRAM_CLOSE_TIMEOUT"),
-            defaults.close,
-            Duration::ZERO,
-            Duration::from_secs(10),
-        ),
-        tail_padding: parse_bounded_duration(
-            config
-                .provider_env
-                .get("PULSESCRIBE_DEEPGRAM_TAIL_PADDING_SECONDS"),
-            defaults.tail_padding,
-            Duration::ZERO,
-            Duration::from_secs(5),
-        ),
-        empty_finalize_grace: parse_bounded_duration(
-            config
-                .provider_env
-                .get("PULSESCRIBE_DEEPGRAM_EMPTY_FINALIZE_GRACE_SECONDS"),
-            defaults.empty_finalize_grace,
-            Duration::ZERO,
-            Duration::from_secs(5),
-        ),
-        keepalive_interval: parse_bounded_duration(
-            config
-                .provider_env
-                .get("PULSESCRIBE_DEEPGRAM_KEEPALIVE_INTERVAL_SECONDS"),
-            defaults.keepalive_interval,
-            Duration::from_secs(1),
-            Duration::from_secs(8),
-        ),
-        finalize_send: parse_bounded_duration(
-            config
-                .provider_env
-                .get("PULSESCRIBE_DEEPGRAM_FINALIZE_SEND_TIMEOUT"),
-            defaults.finalize_send,
-            Duration::from_millis(50),
-            Duration::from_secs(10),
-        ),
-        close_stream_send: parse_bounded_duration(
-            config
-                .provider_env
-                .get("PULSESCRIBE_DEEPGRAM_CLOSE_STREAM_SEND_TIMEOUT"),
-            defaults.close_stream_send,
-            Duration::from_millis(50),
-            Duration::from_secs(10),
-        ),
-        keepalive_send: parse_bounded_duration(
-            config
-                .provider_env
-                .get("PULSESCRIBE_DEEPGRAM_KEEPALIVE_SEND_TIMEOUT"),
-            defaults.keepalive_send,
-            Duration::from_millis(50),
-            Duration::from_secs(10),
-        ),
-        ..defaults
-    }
-}
-
-fn parse_bounded_duration(
-    raw: Option<&str>,
-    default: Duration,
-    min: Duration,
-    max: Duration,
-) -> Duration {
-    raw.and_then(|s| s.trim().parse::<f64>().ok())
-        .filter(|v| v.is_finite() && *v >= 0.0)
-        // Clamp in floating-point seconds BEFORE `Duration::from_secs_f64` so huge inputs like
-        // `1e30` cannot panic inside `Duration::from_secs_f64`.
-        .map(|secs| secs.clamp(min.as_secs_f64(), max.as_secs_f64()))
-        .map(Duration::from_secs_f64)
-        .unwrap_or(default)
 }
 
 struct TempAudioGuard {
@@ -4107,24 +3994,6 @@ impl Drop for TempAudioGuard {
             }
         }
     }
-}
-
-fn remove_file_with_retry(path: &Path) {
-    for attempt in 0..6 {
-        match fs::remove_file(path) {
-            Ok(()) => return,
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return,
-            Err(err) if is_retryable_remove_error(&err) && attempt < 5 => {
-                std::thread::sleep(Duration::from_millis(25 * (attempt + 1)));
-            }
-            Err(_) => return,
-        }
-    }
-}
-
-fn is_retryable_remove_error(err: &std::io::Error) -> bool {
-    err.kind() == std::io::ErrorKind::PermissionDenied
-        || matches!(err.raw_os_error(), Some(32) | Some(33))
 }
 
 /// Write a recording for upload: Ogg Opus when the provider accepts it (about a tenth of the WAV
@@ -4375,31 +4244,7 @@ fn emit_if_active(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn parse_bounded_duration_clamps_extreme_values_without_panicking() {
-        let default = Duration::from_secs(2);
-        let min = Duration::from_millis(50);
-        let max = Duration::from_secs(10);
-
-        assert_eq!(parse_bounded_duration(Some("1e30"), default, min, max), max);
-        assert_eq!(
-            parse_bounded_duration(Some("0.5"), default, min, max),
-            Duration::from_millis(500)
-        );
-        assert_eq!(
-            parse_bounded_duration(Some("0.001"), default, min, max),
-            min
-        );
-        assert_eq!(
-            parse_bounded_duration(Some("-5"), default, min, max),
-            default
-        );
-        assert_eq!(
-            parse_bounded_duration(Some("NaN"), default, min, max),
-            default
-        );
-    }
+    use std::fs;
 
     #[test]
     fn temp_recording_is_ogg_opus_only_when_requested_and_removed_on_drop() {
@@ -4562,62 +4407,6 @@ mod tests {
         assert_eq!(effective_model_name(&cfg), "parakeet-ultra");
     }
 
-    fn build_minimal_ogg_opus_bytes() -> Vec<u8> {
-        fn ogg_crc(data: &[u8]) -> u32 {
-            let mut crc: u32 = 0;
-            for &byte in data {
-                crc ^= u32::from(byte) << 24;
-                for _ in 0..8 {
-                    crc = if (crc & 0x8000_0000) != 0 {
-                        (crc << 1) ^ 0x04c1_1db7
-                    } else {
-                        crc << 1
-                    };
-                }
-            }
-            crc
-        }
-        fn page(header_type: u8, granule: u64, seq: u32, packets: &[&[u8]]) -> Vec<u8> {
-            let mut segs = Vec::new();
-            let mut payload_len = 0usize;
-            for pkt in packets {
-                payload_len += pkt.len();
-                segs.push(pkt.len() as u8);
-            }
-            let mut out = Vec::with_capacity(27 + segs.len() + payload_len);
-            out.extend_from_slice(b"OggS");
-            out.push(0);
-            out.push(header_type);
-            out.extend_from_slice(&granule.to_le_bytes());
-            out.extend_from_slice(&0x1122_3344u32.to_le_bytes());
-            out.extend_from_slice(&seq.to_le_bytes());
-            out.extend_from_slice(&0u32.to_le_bytes());
-            out.push(segs.len() as u8);
-            out.extend_from_slice(&segs);
-            for pkt in packets {
-                out.extend_from_slice(pkt);
-            }
-            let crc = ogg_crc(&out);
-            out[22..26].copy_from_slice(&crc.to_le_bytes());
-            out
-        }
-        let opus_head: [u8; 19] = [
-            b'O', b'p', b'u', b's', b'H', b'e', b'a', b'd', 1, 1, 0, 0, 0x80, 0xBB, 0, 0, 0, 0, 0,
-        ];
-        let mut opus_tags = Vec::new();
-        opus_tags.extend_from_slice(b"OpusTags");
-        opus_tags.extend_from_slice(&4u32.to_le_bytes());
-        opus_tags.extend_from_slice(b"test");
-        opus_tags.extend_from_slice(&0u32.to_le_bytes());
-        let pkt: [u8; 3] = [0xF8, 0xFF, 0xFE];
-        let packets: [&[u8]; 5] = [&pkt; 5];
-        let mut out = Vec::new();
-        out.extend_from_slice(&page(0x02, 0, 0, &[&opus_head]));
-        out.extend_from_slice(&page(0x00, 0, 1, &[&opus_tags]));
-        out.extend_from_slice(&page(0x04, 960 * 5, 2, &packets));
-        out
-    }
-
     struct StubPermissions;
     impl PermissionsChecker for StubPermissions {
         fn microphone_status(&self) -> MicrophonePermissionStatus {
@@ -4693,7 +4482,11 @@ mod tests {
         ));
         fs::create_dir_all(&tmp).unwrap();
         let opus_path = tmp.join("voice.opus");
-        fs::write(&opus_path, build_minimal_ogg_opus_bytes()).unwrap();
+        fs::write(
+            &opus_path,
+            encode_ogg_opus_16k_mono(&vec![0.1_f32; 1600]).unwrap(),
+        )
+        .unwrap();
         fs::write(
             tmp.join("vocabulary.json"),
             r#"{"keywords":["PulseScribe"]}"#,
@@ -4972,7 +4765,11 @@ mod tests {
         ));
         fs::create_dir_all(&tmp).unwrap();
         let opus_path = tmp.join("memo.opus");
-        fs::write(&opus_path, build_minimal_ogg_opus_bytes()).unwrap();
+        fs::write(
+            &opus_path,
+            encode_ogg_opus_16k_mono(&vec![0.1_f32; 1600]).unwrap(),
+        )
+        .unwrap();
 
         // Build a non-constant 5 s 16 kHz mono WAV (~160 KB, spanning >2 streaming upload chunks)
         // to verify multi-packet uploads drain completely without truncation or Winsock resets.

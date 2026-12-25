@@ -1,6 +1,5 @@
 //! Single-slot prewarmed Deepgram WebSocket connection manager with background `KeepAlive`.
 //!
-//! Mirrors `DeepgramWarmConnectionManager` from `providers/deepgram_stream.py`:
 //! Deepgram's `CloseStream` ends a session, so each prewarmed socket is claimed at most once.
 //! While idle, a background task sends periodic `{"type":"KeepAlive"}` frames, flushes Pong
 //! replies to server Pings, and immediately marks the slot closed if the remote drops it.
@@ -17,46 +16,16 @@ use tokio::sync::{mpsc, oneshot, Mutex};
 use tokio::task::JoinHandle;
 use tokio::time::MissedTickBehavior;
 use tokio_tungstenite::tungstenite::{Error as WsError, Message};
+use url::Url;
 
 use crate::deepgram_stream::{
-    close_idle_websocket, normalized_keywords, parse_server_error_message, run_stream_session,
-    DeepgramStreamClient, DeepgramStreamConfig, DeepgramStreamEvent, DeepgramStreamResult,
-    DeepgramWsStream,
+    close_idle_websocket, parse_server_error_message, run_stream_session, DeepgramStreamClient,
+    DeepgramStreamConfig, DeepgramStreamEvent, DeepgramStreamResult, DeepgramWsStream,
 };
 use crate::{normalize_auto_language, ProviderError};
 
 const KEEPALIVE_MESSAGE: &str = r#"{"type":"KeepAlive"}"#;
 const MIN_KEEPALIVE_TIMER: Duration = Duration::from_millis(10);
-
-/// Normalized URL parameters that determine whether a prewarmed socket matches a request.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct DeepgramConnectionKey {
-    model: String,
-    language: Option<String>,
-    sample_rate: u32,
-    channels: u16,
-    encoding: String,
-    smart_format: bool,
-    punctuate: bool,
-    interim_results: bool,
-    keywords: Vec<String>,
-}
-
-impl DeepgramConnectionKey {
-    fn from_config(config: &DeepgramStreamConfig) -> Self {
-        Self {
-            model: config.model.trim().to_string(),
-            language: normalize_auto_language(config.language.as_deref()),
-            sample_rate: config.sample_rate,
-            channels: config.channels,
-            encoding: config.encoding.trim().to_string(),
-            smart_format: config.smart_format,
-            punctuate: config.punctuate,
-            interim_results: config.interim_results,
-            keywords: normalized_keywords(&config.keywords),
-        }
-    }
-}
 
 enum WarmCommand {
     Claim(oneshot::Sender<Option<DeepgramWsStream>>),
@@ -64,7 +33,7 @@ enum WarmCommand {
 }
 
 struct ActiveWarmEntry {
-    key: DeepgramConnectionKey,
+    url: Url,
     close_timeout: Duration,
     cmd_tx: mpsc::Sender<WarmCommand>,
     closed_flag: Arc<AtomicBool>,
@@ -107,13 +76,12 @@ impl DeepgramWarmConnectionManager {
     /// Reuses an existing healthy connection with matching session parameters; otherwise closes
     /// any stale entry and opens a fresh socket outside the internal state lock.
     pub async fn warm_up(&self, config: &DeepgramStreamConfig) -> Result<(), ProviderError> {
-        config.validate()?;
-        let key = DeepgramConnectionKey::from_config(config);
+        let url = self.client.stream_ws_url(config)?;
 
         let (my_gen, previous) = {
             let mut slot = self.slot.lock().await;
             if let Some(entry) = slot.entry.as_ref() {
-                if entry.key == key && !entry.closed_flag.load(Ordering::Acquire) {
+                if entry.url == url && !entry.closed_flag.load(Ordering::Acquire) {
                     return Ok(());
                 }
             }
@@ -125,7 +93,10 @@ impl DeepgramWarmConnectionManager {
             close_warm_entry(prev).await;
         }
 
-        let mut ws = self.client.connect(config).await?;
+        let mut ws = self
+            .client
+            .connect_url(&url, config.timeouts.connect)
+            .await?;
         let keepalive_interval = config.timeouts.keepalive_interval.max(MIN_KEEPALIVE_TIMER);
         let keepalive_send = config.timeouts.keepalive_send;
         let close_timeout = config.timeouts.close;
@@ -151,7 +122,7 @@ impl DeepgramWarmConnectionManager {
         ));
 
         slot.entry = Some(ActiveWarmEntry {
-            key,
+            url,
             close_timeout,
             cmd_tx,
             closed_flag,
@@ -184,13 +155,18 @@ impl DeepgramWarmConnectionManager {
         audio_rx: mpsc::Receiver<Bytes>,
         event_tx: Option<mpsc::Sender<DeepgramStreamEvent>>,
     ) -> Result<DeepgramStreamResult, ProviderError> {
-        config.validate()?;
-        let (ws, used_prewarmed) = match self.claim(config).await {
+        let url = self.client.stream_ws_url(config)?;
+        let (ws, used_prewarmed) = match self.claim(&url).await {
             Some(ws) => {
                 tracing::info!("claimed prewarmed Deepgram WebSocket");
                 (ws, true)
             }
-            None => (self.client.connect(config).await?, false),
+            None => (
+                self.client
+                    .connect_url(&url, config.timeouts.connect)
+                    .await?,
+                false,
+            ),
         };
         run_stream_session(ws, config, audio_rx, event_tx, used_prewarmed).await
     }
@@ -207,14 +183,13 @@ impl DeepgramWarmConnectionManager {
         }
     }
 
-    async fn claim(&self, config: &DeepgramStreamConfig) -> Option<DeepgramWsStream> {
-        let key = DeepgramConnectionKey::from_config(config);
+    async fn claim(&self, url: &Url) -> Option<DeepgramWsStream> {
         let entry = {
             let mut slot = self.slot.lock().await;
             slot.entry.take()
         }?;
 
-        if entry.key != key || entry.closed_flag.load(Ordering::Acquire) {
+        if entry.url != *url || entry.closed_flag.load(Ordering::Acquire) {
             close_warm_entry(entry).await;
             return None;
         }
@@ -374,25 +349,5 @@ async fn run_keepalive_loop(
                 }
             }
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn connection_key_normalizes_auto_language_and_whitespace() {
-        let a = DeepgramStreamConfig::default()
-            .with_model(" nova-3 ")
-            .with_language("auto")
-            .with_keywords(vec![" PulseScribe ".to_string(), "  ".to_string()]);
-        let b = DeepgramStreamConfig::default()
-            .with_model("nova-3")
-            .with_keywords(vec!["PulseScribe".to_string()]);
-        assert_eq!(
-            DeepgramConnectionKey::from_config(&a),
-            DeepgramConnectionKey::from_config(&b)
-        );
     }
 }

@@ -49,7 +49,7 @@ Kein Electron. Kein Python-Runtime-Ballast. Kein Cloud-Lock-in. Kein Abo.
 - **Lokale Offline-ASR:** `whisper-rs` (Metal/CPU), `sherpa-onnx` (Parakeet Ultra/v3, Canary 1B v2, Cohere Transcribe, Qwen3-ASR) sowie macOS CoreML/ANE (`FluidAudio`) mit Live-Vorschau und automatischem Modell-Download.
 - **Cloud- & Self-Hosted-Provider:** Deepgram (WebSocket-Streaming ~300 ms Latenz + REST), OpenAI, Groq sowie OpenAI-kompatible LAN-Server mit Custom-Vocabulary-`prompt` und automatischem HTTP-503-Retry.
 - **Audiodatei-Transkription (Tray-Popup, Finder „Öffnen mit“ & CLI):** Reines Rust-Decoding via `symphonia` + `symphonia-opus` (`.opus`, `.ogg`, `.mp3`, `.m4a`, `.mp4`, `.aac`, `.wav`, `.flac`, `.webm`, `.mkv`, `.aiff`, `.caf`) ohne `ffmpeg`, mit automatischem 16-kHz-Mono-WAV-Transcoding für Cloud- und LAN-Provider.
-- **Natives UI & Feedback:** 60-FPS-Overlay (`NSPanel`/`CALayer` auf macOS, Direct2D/DirectWrite auf Windows), Zero-Build-Settings-UI in Tauri v2, Verlauf & *Copy Last Transcript*, kontextabhängiges LLM-Refine (Groq, OpenAI, OpenRouter, Gemini).
+- **Natives UI & Feedback:** 60-FPS-Overlay (`NSPanel`/`CALayer` auf macOS, Direct2D/DirectWrite auf Windows), Zero-Build-Settings-UI in Tauri v2, Verlauf & *Copy Last Transcript*, Audio-Zwischenablage (`audio_clipboard`, optional mit direktem Audio-Refine über `PULSESCRIBE_AUDIO_REFINE`) sowie kontextabhängiges LLM-Refine (Groq, OpenAI, OpenRouter, Gemini und eigene `openai_compatible`-Server).
 
 ### Offen / Geplant
 
@@ -72,9 +72,10 @@ Kein Electron. Kein Python-Runtime-Ballast. Kein Cloud-Lock-in. Kein Abo.
 ├──────────────┼──────────────────────────────────────────────────────────┤
 │ Feedback     │ Natives 60-FPS-Overlay (CALayer / Direct2D) + Tauri v2   │
 ├──────────────┼──────────────────────────────────────────────────────────┤
-│ Nachbearbeit.│ Optionales LLM-Refine (Groq, OpenAI, OpenRouter, Gemini) │
+│ Nachbearbeit.│ Optionales LLM-Refine (Groq, OpenAI, OpenRouter, Gemini, │
+│              │ OpenAI-Compat; auch direkt via PULSESCRIBE_AUDIO_REFINE) │
 ├──────────────┼──────────────────────────────────────────────────────────┤
-│ Output       │ Auto-Paste, Zwischenablage, Verlauf, CLI stdout          │
+│ Output       │ Auto-Paste, Zwischenablage (Text/Audio), Verlauf, stdout │
 └──────────────┴──────────────────────────────────────────────────────────┘
 ```
 
@@ -86,7 +87,7 @@ pulsescribe/
 ├── crates/
 │   ├── core/               # Konfiguration (.env, preferences), Vokabular, Prompts, Verlauf, Hotkey-Logik
 │   ├── audio/              # Live-Aufnahme (cpal/ringbuf), Multi-Format-Decoding (Symphonia/Opus), DSP
-│   ├── providers/          # Deepgram (WS/REST), OpenAI, Groq, OpenAI-Compatible, LLM-Refine
+│   ├── providers/          # Deepgram (WS/REST), OpenAI, Groq, OpenAI-Compatible, LLM- & Audio-Refine
 │   ├── local-asr/          # Lokale Modelle (whisper-rs, sherpa-onnx, macOS CoreML/Swift-Bridge)
 │   ├── platform/           # Native OS-Adapter (macOS & Windows: Hotkeys, Clipboard, Sound, App-Erkennung)
 │   ├── daemon/             # Deterministische State-Machine, LiveDictationBackend
@@ -104,11 +105,13 @@ Nutzerspezifische Daten liegen unter `~/.pulsescribe/` (zusätzlich lädt die CL
 
 ```
 ~/.pulsescribe/
-├── .env                    # API-Keys & Umgebungs-Overrides
-├── preferences.json        # Desktop-Einstellungen (Modus, Modell, Hotkeys, Sprache)
+├── .env                    # API-Keys, Modus, Modell, Hotkeys, Sprache & Overrides
+├── preferences.json        # Onboarding- und UI-Zustand (UI-Sprache, Update-Status)
 ├── vocabulary.json         # Custom Vocabulary (Korrekturen & Prompt-Biasing)
 ├── prompts.toml            # Eigene Refine-Prompts
 ├── history.jsonl           # Transkript-Verlauf (rotiert bei 10 MB)
+├── models/                 # Heruntergeladene lokale ASR-Modelle
+├── libs/                   # Plattform-Bibliotheken für lokale ASR-Backends
 └── logs/pulsescribe.log    # Rotierendes Anwendungslog
 ```
 

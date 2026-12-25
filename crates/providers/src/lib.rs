@@ -5,16 +5,15 @@
 //! without buffering whole files in memory, and direct `tokio-tungstenite` WebSockets with
 //! bounded ADR-001 shutdown for Deepgram live streaming.
 
-pub mod deepgram;
-pub mod deepgram_stream;
-pub mod deepgram_warm;
+mod deepgram;
+mod deepgram_stream;
+mod deepgram_warm;
 pub mod groq;
 mod http;
-pub mod openai;
+mod openai;
 pub mod openai_compatible;
-pub mod refine;
+mod refine;
 
-use std::fmt;
 use std::path::PathBuf;
 use std::str::FromStr;
 use std::time::Duration;
@@ -52,12 +51,6 @@ impl ResponseFormat {
             Self::Srt => "srt",
             Self::Vtt => "vtt",
         }
-    }
-}
-
-impl fmt::Display for ResponseFormat {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.as_str())
     }
 }
 
@@ -154,8 +147,8 @@ pub enum ProviderError {
     },
 }
 
-/// Return `None` for unset, blank, or `"auto"` language sentinels (`providers/_language.py`).
-pub fn normalize_auto_language(language: Option<&str>) -> Option<String> {
+/// Return `None` for unset, blank, or `"auto"` language sentinels.
+pub(crate) fn normalize_auto_language(language: Option<&str>) -> Option<String> {
     let trimmed = language?.trim();
     if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("auto") {
         return None;
@@ -243,23 +236,6 @@ impl CloudProvider {
         }
     }
 
-    pub fn default_model(&self) -> &str {
-        match self {
-            Self::OpenAi(p) => p.default_model(),
-            Self::Groq(p) => p.default_model(),
-            Self::Deepgram(p) => p.default_model(),
-            Self::OpenAiCompatible(p) => p.default_model(),
-        }
-    }
-
-    /// Returns `true` when this provider supports live streaming transcription.
-    ///
-    /// All REST file-upload providers return `false`; live Deepgram WebSocket streaming lives in a
-    /// dedicated streaming client (PR 2.4).
-    pub fn supports_streaming(&self) -> bool {
-        false
-    }
-
     /// Return `true` when this cloud provider natively accepts files with `ext` without WAV transcoding.
     pub fn accepts_extension_directly(&self, ext: Option<&str>) -> bool {
         cloud_mode_accepts_extension_directly(self.name(), ext)
@@ -294,26 +270,23 @@ impl CloudProvider {
     }
 }
 
-pub use deepgram::{build_listen_url, DeepgramRestProvider};
+pub use deepgram::DeepgramRestProvider;
 pub use deepgram_stream::{
-    build_stream_ws_url, DeepgramStreamClient, DeepgramStreamConfig, DeepgramStreamEvent,
-    DeepgramStreamResult, DeepgramStreamTimeouts, DEEPGRAM_WS_URL,
+    DeepgramStreamClient, DeepgramStreamConfig, DeepgramStreamEvent, DeepgramStreamResult,
+    DeepgramStreamTimeouts, DEEPGRAM_WS_URL,
 };
 pub use deepgram_warm::DeepgramWarmConnectionManager;
 pub use groq::GroqProvider;
 pub use openai::OpenAiProvider;
 pub use openai_compatible::{
-    format_vocabulary_prompt, is_unencrypted_remote_key, list_server_models,
-    OpenAiCompatibleProvider, DEFAULT_BUSY_RETRY_DELAYS, DEFAULT_LIST_MODELS_TIMEOUT,
-    MAX_PROMPT_CHARS,
+    format_vocabulary_prompt, list_server_models, OpenAiCompatibleProvider,
+    DEFAULT_LIST_MODELS_TIMEOUT,
 };
 pub use refine::{
-    context_for_app, detect_context_from_env, detect_context_with, maybe_refine,
-    normalize_context_value, parse_app_contexts_json, resolve_refine_prompt, ContextSource,
-    DetectedContext, LlmRefineProvider, OpenRouterRouting, RefineProviderKind, RefineRequest,
-    DEFAULT_GEMINI_REFINE_MODEL, DEFAULT_OPENAI_REFINE_MODEL, DEFAULT_REFINE_MODEL,
-    DEFAULT_REFINE_PROVIDER, DEFAULT_REFINE_TIMEOUT, GEMINI_API_BASE_URL, OPENROUTER_API_BASE_URL,
-    REFINE_API_KEY_ENV_VAR, REFINE_BASE_URL_ENV_VAR, REFINE_REASONING_EFFORT_ENV_VAR,
+    detect_context_with, maybe_refine, parse_app_contexts_json, ContextSource, DetectedContext,
+    LlmRefineProvider, OpenRouterRouting, RefineProviderKind, RefineRequest,
+    DEFAULT_REFINE_PROVIDER, DEFAULT_REFINE_TIMEOUT, REFINE_API_KEY_ENV_VAR,
+    REFINE_BASE_URL_ENV_VAR, REFINE_REASONING_EFFORT_ENV_VAR,
 };
 
 #[cfg(test)]

@@ -156,10 +156,6 @@ impl DaemonStateMachine {
         self.state
     }
 
-    pub const fn state_generation(&self) -> u64 {
-        self.state_generation
-    }
-
     pub fn active_run(&self) -> Option<&ActiveRun> {
         self.active_run.as_ref()
     }
@@ -389,11 +385,6 @@ impl DaemonStateMachine {
         actions
     }
 
-    /// Notify the state machine that microphone startup failed for `run_id`.
-    pub fn on_capture_failed(&mut self, run_id: u64, err: DaemonStatusError) -> Vec<DaemonAction> {
-        self.on_run_failed(run_id, err)
-    }
-
     /// Transition `Listening` -> `Recording` once live audio/speech is active.
     pub fn on_speech_detected(&mut self, run_id: u64) -> Vec<DaemonAction> {
         let Some(run) = self.active_run.as_ref() else {
@@ -437,21 +428,14 @@ impl DaemonStateMachine {
         detail: Option<String>,
         update_detail: bool,
     ) -> Vec<DaemonAction> {
-        let Some(run) = self.active_run.as_mut() else {
+        let Some(run) = self.active_run.as_ref() else {
             return Vec::new();
         };
         if run.run_id != run_id || self.state != AppState::Transcribing || run.delivering {
             return Vec::new();
         }
-        let token = self.next_watchdog_token;
-        self.next_watchdog_token = self.next_watchdog_token.wrapping_add(1).max(1);
-        run.watchdog_token = token;
-
-        let mut actions = vec![DaemonAction::ScheduleWatchdog {
-            run_id,
-            token,
-            timeout: self.timings.transcribing_timeout,
-        }];
+        let mut actions = Vec::new();
+        self.replace_watchdog(self.timings.transcribing_timeout, &mut actions);
         if update_detail {
             self.transition_to(AppState::Transcribing, detail, None, &mut actions);
         }
@@ -915,11 +899,6 @@ impl DaemonStateMachine {
         let run_id = run.run_id;
         let is_test = run.is_test();
         let is_audio_clipboard = run.recording_mode.is_audio_clipboard();
-        let token = self.next_watchdog_token;
-        self.next_watchdog_token = self.next_watchdog_token.wrapping_add(1).max(1);
-        if let Some(active) = self.active_run.as_mut() {
-            active.watchdog_token = token;
-        }
         self.hold_state.reset();
 
         let mut actions = Vec::new();
@@ -927,11 +906,7 @@ impl DaemonStateMachine {
         let detail = (is_audio_clipboard && !is_test).then(|| SAVING_AUDIO.to_owned());
         self.transition_to(AppState::Transcribing, detail, None, &mut actions);
         actions.push(DaemonAction::StopCapture { run_id });
-        actions.push(DaemonAction::ScheduleWatchdog {
-            run_id,
-            token,
-            timeout: self.timings.transcribing_timeout,
-        });
+        self.replace_watchdog(self.timings.transcribing_timeout, &mut actions);
         actions
     }
 
@@ -1035,7 +1010,7 @@ mod tests {
         );
         assert_eq!(sm.state(), AppState::Done);
         assert!(sm.active_run().is_none());
-        let done_gen = sm.state_generation();
+        let done_gen = sm.state_generation;
         assert!(delivered.iter().any(|a| matches!(
             a,
             DaemonAction::PublishEvent(DaemonEvent::StateChanged {
@@ -1376,7 +1351,7 @@ mod tests {
             None,
             false,
         );
-        let _ = sm.on_reset_timer(sm.state_generation());
+        let _ = sm.on_reset_timer(sm.state_generation);
         assert_eq!(sm.state(), AppState::Idle);
 
         let _ = sm.on_start_test();

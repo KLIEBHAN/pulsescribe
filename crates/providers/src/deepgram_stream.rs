@@ -29,30 +29,27 @@ use tokio_tungstenite::{connect_async_with_config, MaybeTlsStream, WebSocketStre
 use url::Url;
 
 use crate::deepgram::DEEPGRAM_API_KEY_ENV_VAR;
-use crate::http::{
-    read_env_non_empty, redact_url_for_debug, truncate_chars, validate_header_secret,
-};
+use crate::http::{redact_url_for_debug, truncate_chars, validate_header_secret};
 use crate::{normalize_auto_language, ProviderError, DEFAULT_DEEPGRAM_MODEL};
 
 pub const DEEPGRAM_WS_URL: &str = "wss://api.deepgram.com/v1/listen";
-pub const DEFAULT_STREAM_SAMPLE_RATE: u32 = 16_000;
-pub const DEFAULT_STREAM_CHANNELS: u16 = 1;
-pub const DEFAULT_STREAM_ENCODING: &str = "linear16";
+const DEFAULT_STREAM_SAMPLE_RATE: u32 = 16_000;
+const DEFAULT_STREAM_CHANNELS: u16 = 1;
 
-pub const MIN_STREAM_SAMPLE_RATE: u32 = 8_000;
-pub const MAX_STREAM_SAMPLE_RATE: u32 = 48_000;
-pub const MAX_STREAM_CHANNELS: u16 = 8;
+const MIN_STREAM_SAMPLE_RATE: u32 = 8_000;
+const MAX_STREAM_SAMPLE_RATE: u32 = 48_000;
+const MAX_STREAM_CHANNELS: u16 = 8;
 
-pub const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
-pub const DEFAULT_SEND_MEDIA_TIMEOUT: Duration = Duration::from_secs(10);
-pub const DEFAULT_FINALIZE_TIMEOUT: Duration = Duration::from_secs(5);
-pub const DEFAULT_EMPTY_FINALIZE_GRACE: Duration = Duration::from_millis(250);
-pub const DEFAULT_TAIL_PADDING: Duration = Duration::from_millis(250);
-pub const DEFAULT_FINALIZE_SEND_TIMEOUT: Duration = Duration::from_secs(1);
-pub const DEFAULT_CLOSE_STREAM_SEND_TIMEOUT: Duration = Duration::from_millis(500);
-pub const DEFAULT_CLOSE_TIMEOUT: Duration = Duration::from_millis(500);
-pub const DEFAULT_KEEPALIVE_INTERVAL: Duration = Duration::from_secs(3);
-pub const DEFAULT_KEEPALIVE_SEND_TIMEOUT: Duration = Duration::from_secs(1);
+const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+const DEFAULT_SEND_MEDIA_TIMEOUT: Duration = Duration::from_secs(10);
+const DEFAULT_FINALIZE_TIMEOUT: Duration = Duration::from_secs(5);
+const DEFAULT_EMPTY_FINALIZE_GRACE: Duration = Duration::from_millis(250);
+const DEFAULT_TAIL_PADDING: Duration = Duration::from_millis(250);
+const DEFAULT_FINALIZE_SEND_TIMEOUT: Duration = Duration::from_secs(1);
+const DEFAULT_CLOSE_STREAM_SEND_TIMEOUT: Duration = Duration::from_millis(500);
+const DEFAULT_CLOSE_TIMEOUT: Duration = Duration::from_millis(500);
+const DEFAULT_KEEPALIVE_INTERVAL: Duration = Duration::from_secs(3);
+const DEFAULT_KEEPALIVE_SEND_TIMEOUT: Duration = Duration::from_secs(1);
 
 const MAX_TAIL_PADDING: Duration = Duration::from_secs(5);
 
@@ -94,48 +91,47 @@ impl Default for DeepgramStreamTimeouts {
 }
 
 impl DeepgramStreamTimeouts {
-    /// Load Deepgram timeout overrides from `PULSESCRIBE_DEEPGRAM_*` environment variables,
-    /// mirroring `config.py`'s bounds and defaults.
-    pub fn from_env() -> Self {
+    /// Load Deepgram timeout overrides for `PULSESCRIBE_DEEPGRAM_*` keys via `lookup`.
+    pub fn from_lookup<'a>(lookup: impl Fn(&str) -> Option<&'a str>) -> Self {
         Self {
-            close: read_bounded_duration_env(
-                "PULSESCRIBE_DEEPGRAM_CLOSE_TIMEOUT",
+            close: parse_bounded_duration(
+                lookup("PULSESCRIBE_DEEPGRAM_CLOSE_TIMEOUT"),
                 DEFAULT_CLOSE_TIMEOUT,
                 Duration::ZERO,
                 Duration::from_secs(10),
             ),
-            tail_padding: read_bounded_duration_env(
-                "PULSESCRIBE_DEEPGRAM_TAIL_PADDING_SECONDS",
+            tail_padding: parse_bounded_duration(
+                lookup("PULSESCRIBE_DEEPGRAM_TAIL_PADDING_SECONDS"),
                 DEFAULT_TAIL_PADDING,
                 Duration::ZERO,
                 MAX_TAIL_PADDING,
             ),
-            empty_finalize_grace: read_bounded_duration_env(
-                "PULSESCRIBE_DEEPGRAM_EMPTY_FINALIZE_GRACE_SECONDS",
+            empty_finalize_grace: parse_bounded_duration(
+                lookup("PULSESCRIBE_DEEPGRAM_EMPTY_FINALIZE_GRACE_SECONDS"),
                 DEFAULT_EMPTY_FINALIZE_GRACE,
                 Duration::ZERO,
                 Duration::from_secs(5),
             ),
-            keepalive_interval: read_bounded_duration_env(
-                "PULSESCRIBE_DEEPGRAM_KEEPALIVE_INTERVAL_SECONDS",
+            keepalive_interval: parse_bounded_duration(
+                lookup("PULSESCRIBE_DEEPGRAM_KEEPALIVE_INTERVAL_SECONDS"),
                 DEFAULT_KEEPALIVE_INTERVAL,
                 Duration::from_secs(1),
                 Duration::from_secs(8),
             ),
-            finalize_send: read_bounded_duration_env(
-                "PULSESCRIBE_DEEPGRAM_FINALIZE_SEND_TIMEOUT",
+            finalize_send: parse_bounded_duration(
+                lookup("PULSESCRIBE_DEEPGRAM_FINALIZE_SEND_TIMEOUT"),
                 DEFAULT_FINALIZE_SEND_TIMEOUT,
                 Duration::from_millis(50),
                 Duration::from_secs(10),
             ),
-            close_stream_send: read_bounded_duration_env(
-                "PULSESCRIBE_DEEPGRAM_CLOSE_STREAM_SEND_TIMEOUT",
+            close_stream_send: parse_bounded_duration(
+                lookup("PULSESCRIBE_DEEPGRAM_CLOSE_STREAM_SEND_TIMEOUT"),
                 DEFAULT_CLOSE_STREAM_SEND_TIMEOUT,
                 Duration::from_millis(50),
                 Duration::from_secs(10),
             ),
-            keepalive_send: read_bounded_duration_env(
-                "PULSESCRIBE_DEEPGRAM_KEEPALIVE_SEND_TIMEOUT",
+            keepalive_send: parse_bounded_duration(
+                lookup("PULSESCRIBE_DEEPGRAM_KEEPALIVE_SEND_TIMEOUT"),
                 DEFAULT_KEEPALIVE_SEND_TIMEOUT,
                 Duration::from_millis(50),
                 Duration::from_secs(10),
@@ -152,10 +148,6 @@ pub struct DeepgramStreamConfig {
     pub language: Option<String>,
     pub sample_rate: u32,
     pub channels: u16,
-    pub encoding: String,
-    pub smart_format: bool,
-    pub punctuate: bool,
-    pub interim_results: bool,
     pub keywords: Vec<String>,
     pub timeouts: DeepgramStreamTimeouts,
 }
@@ -167,10 +159,6 @@ impl Default for DeepgramStreamConfig {
             language: None,
             sample_rate: DEFAULT_STREAM_SAMPLE_RATE,
             channels: DEFAULT_STREAM_CHANNELS,
-            encoding: DEFAULT_STREAM_ENCODING.to_string(),
-            smart_format: true,
-            punctuate: true,
-            interim_results: true,
             keywords: Vec::new(),
             timeouts: DeepgramStreamTimeouts::default(),
         }
@@ -208,16 +196,11 @@ impl DeepgramStreamConfig {
         self
     }
 
-    /// Validate model, encoding, sample rate, and channel bounds before opening a socket.
+    /// Validate model, sample rate, and channel bounds before opening a socket.
     pub fn validate(&self) -> Result<(), ProviderError> {
         if self.model.trim().is_empty() {
             return Err(ProviderError::InvalidInput(
                 "Deepgram stream model must not be empty".to_string(),
-            ));
-        }
-        if self.encoding.trim().is_empty() {
-            return Err(ProviderError::InvalidInput(
-                "Deepgram stream encoding must not be empty".to_string(),
             ));
         }
         if !(MIN_STREAM_SAMPLE_RATE..=MAX_STREAM_SAMPLE_RATE).contains(&self.sample_rate) {
@@ -256,16 +239,15 @@ pub struct DeepgramStreamResult {
 /// Build the Deepgram `/v1/listen` WebSocket URL with streaming query parameters.
 ///
 /// Deepgram live streaming does not support `detect_language`, so unset or `"auto"` languages
-/// map to `language=multi` (matching `providers/deepgram_stream.py`). Optional vocabulary terms
-/// use `keyterm` for `nova-3*` models and `keywords` otherwise, capped at `DEEPGRAM_KEYWORD_LIMIT`.
-pub fn build_stream_ws_url(
+/// map to `language=multi`. Optional vocabulary terms use `keyterm` for `nova-3*` models and
+/// `keywords` otherwise, capped at `DEEPGRAM_KEYWORD_LIMIT`.
+pub(crate) fn build_stream_ws_url(
     ws_base_url: &str,
     config: &DeepgramStreamConfig,
 ) -> Result<Url, ProviderError> {
     config.validate()?;
     let mut url = parse_ws_base_url(ws_base_url)?;
     let model = config.model.trim();
-    let encoding = config.encoding.trim();
     let normalized_lang = normalize_auto_language(config.language.as_deref());
     let vocab_param = if model.to_ascii_lowercase().starts_with("nova-3") {
         "keyterm"
@@ -277,10 +259,10 @@ pub fn build_stream_ws_url(
         let mut query = url.query_pairs_mut();
         query.append_pair("model", model);
         query.append_pair("language", normalized_lang.as_deref().unwrap_or("multi"));
-        query.append_pair("smart_format", bool_str(config.smart_format));
-        query.append_pair("punctuate", bool_str(config.punctuate));
-        query.append_pair("interim_results", bool_str(config.interim_results));
-        query.append_pair("encoding", encoding);
+        query.append_pair("smart_format", "true");
+        query.append_pair("punctuate", "true");
+        query.append_pair("interim_results", "true");
+        query.append_pair("encoding", "linear16");
         query.append_pair("sample_rate", &config.sample_rate.to_string());
         query.append_pair("channels", &config.channels.to_string());
         for keyword in normalized_keywords(&config.keywords) {
@@ -310,11 +292,6 @@ impl fmt::Debug for DeepgramStreamClient {
 impl DeepgramStreamClient {
     pub const NAME: &'static str = "deepgram";
 
-    /// Create a Deepgram streaming client targeting `wss://api.deepgram.com/v1/listen`.
-    pub fn new(api_key: impl Into<String>) -> Result<Self, ProviderError> {
-        Self::with_ws_url(DEEPGRAM_WS_URL, api_key)
-    }
-
     /// Create a Deepgram streaming client with a custom `ws://` or `wss://` endpoint URL.
     pub fn with_ws_url(
         ws_url: impl Into<String>,
@@ -333,17 +310,6 @@ impl DeepgramStreamClient {
         Ok(Self { ws_url, api_key })
     }
 
-    /// Create a Deepgram streaming client reading `DEEPGRAM_API_KEY` from the environment.
-    pub fn from_env() -> Result<Self, ProviderError> {
-        let api_key = read_env_non_empty(DEEPGRAM_API_KEY_ENV_VAR).ok_or_else(|| {
-            ProviderError::MissingConfig(
-                "DEEPGRAM_API_KEY nicht gesetzt. Registrierung unter https://console.deepgram.com (200$ Startguthaben)"
-                    .to_string(),
-            )
-        })?;
-        Self::new(api_key)
-    }
-
     /// Stream PCM audio chunks from `audio_rx` to Deepgram until `audio_rx` closes,
     /// then run the ADR-001 graceful shutdown sequence and return the assembled transcript.
     pub async fn transcribe_stream(
@@ -352,15 +318,23 @@ impl DeepgramStreamClient {
         audio_rx: mpsc::Receiver<Bytes>,
         event_tx: Option<mpsc::Sender<DeepgramStreamEvent>>,
     ) -> Result<DeepgramStreamResult, ProviderError> {
-        let ws = self.connect(config).await?;
+        let url = self.stream_ws_url(config)?;
+        let ws = self.connect_url(&url, config.timeouts.connect).await?;
         run_stream_session(ws, config, audio_rx, event_tx, false).await
     }
 
-    pub(crate) async fn connect(
+    pub(crate) fn stream_ws_url(
         &self,
         config: &DeepgramStreamConfig,
+    ) -> Result<Url, ProviderError> {
+        build_stream_ws_url(&self.ws_url, config)
+    }
+
+    pub(crate) async fn connect_url(
+        &self,
+        url: &Url,
+        connect_timeout: Duration,
     ) -> Result<DeepgramWsStream, ProviderError> {
-        let url = build_stream_ws_url(&self.ws_url, config)?;
         let mut request = url.as_str().into_client_request().map_err(|err| {
             ProviderError::InvalidInput(format!("failed to build WebSocket request: {err}"))
         })?;
@@ -372,16 +346,13 @@ impl DeepgramStreamClient {
 
         // Disable Nagle's algorithm so small live PCM frames leave immediately.
         let (ws, _response) = tokio::time::timeout(
-            config.timeouts.connect,
+            connect_timeout,
             connect_async_with_config(request, None, true),
         )
         .await
         .map_err(|_| ProviderError::WebSocket {
             provider: Self::NAME,
-            detail: format!(
-                "WebSocket connect timed out after {:?}",
-                config.timeouts.connect
-            ),
+            detail: format!("WebSocket connect timed out after {connect_timeout:?}"),
         })?
         .map_err(|err| match err {
             WsError::Http(resp) => {
@@ -906,9 +877,7 @@ fn emit_event(tx: Option<&mpsc::Sender<DeepgramStreamEvent>>, event: DeepgramStr
 }
 
 fn build_tail_padding(config: &DeepgramStreamConfig) -> Option<Bytes> {
-    if !config.encoding.trim().eq_ignore_ascii_case("linear16")
-        || config.timeouts.tail_padding.is_zero()
-    {
+    if config.timeouts.tail_padding.is_zero() {
         return None;
     }
     let clamped = config.timeouts.tail_padding.min(MAX_TAIL_PADDING);
@@ -949,7 +918,7 @@ fn parse_ws_base_url(ws_base_url: &str) -> Result<Url, ProviderError> {
     Ok(url)
 }
 
-pub(crate) fn normalized_keywords(keywords: &[String]) -> Vec<String> {
+fn normalized_keywords(keywords: &[String]) -> Vec<String> {
     keywords
         .iter()
         .map(|k| k.trim())
@@ -959,31 +928,19 @@ pub(crate) fn normalized_keywords(keywords: &[String]) -> Vec<String> {
         .collect()
 }
 
-const fn bool_str(value: bool) -> &'static str {
-    if value {
-        "true"
-    } else {
-        "false"
-    }
-}
-
-fn read_bounded_duration_env(
-    var: &str,
+fn parse_bounded_duration(
+    raw: Option<&str>,
     default: Duration,
     min: Duration,
     max: Duration,
 ) -> Duration {
-    let Some(raw) = read_env_non_empty(var) else {
-        return default;
-    };
-    let Ok(secs) = raw.parse::<f64>() else {
-        tracing::warn!(var, value = raw, "invalid float env value; using default");
-        return default;
-    };
-    if !secs.is_finite() {
-        return default;
-    }
-    Duration::from_secs_f64(secs.clamp(min.as_secs_f64(), max.as_secs_f64()))
+    raw.and_then(|s| s.trim().parse::<f64>().ok())
+        .filter(|v| v.is_finite() && *v >= 0.0)
+        // Clamp in floating-point seconds before `Duration::from_secs_f64` so huge inputs like
+        // `1e30` cannot panic inside `Duration::from_secs_f64`.
+        .map(|secs| secs.clamp(min.as_secs_f64(), max.as_secs_f64()))
+        .map(Duration::from_secs_f64)
+        .unwrap_or(default)
 }
 
 #[cfg(test)]
@@ -1018,6 +975,23 @@ mod tests {
         let pairs2: Vec<(String, String)> = nova2_url.query_pairs().into_owned().collect();
         assert!(pairs2.contains(&("language".to_string(), "de".to_string())));
         assert_eq!(pairs2.iter().filter(|(k, _)| k == "keywords").count(), 1);
+    }
+
+    #[test]
+    fn from_lookup_clamps_extreme_values_and_ignores_negative_or_nan() {
+        let timeouts = DeepgramStreamTimeouts::from_lookup(|key| match key {
+            "PULSESCRIBE_DEEPGRAM_CLOSE_TIMEOUT" => Some("1e30"),
+            "PULSESCRIBE_DEEPGRAM_FINALIZE_SEND_TIMEOUT" => Some("0.5"),
+            "PULSESCRIBE_DEEPGRAM_CLOSE_STREAM_SEND_TIMEOUT" => Some("0.001"),
+            "PULSESCRIBE_DEEPGRAM_TAIL_PADDING_SECONDS" => Some("-5"),
+            "PULSESCRIBE_DEEPGRAM_KEEPALIVE_INTERVAL_SECONDS" => Some("NaN"),
+            _ => None,
+        });
+        assert_eq!(timeouts.close, Duration::from_secs(10));
+        assert_eq!(timeouts.finalize_send, Duration::from_millis(500));
+        assert_eq!(timeouts.close_stream_send, Duration::from_millis(50));
+        assert_eq!(timeouts.tail_padding, DEFAULT_TAIL_PADDING);
+        assert_eq!(timeouts.keepalive_interval, DEFAULT_KEEPALIVE_INTERVAL);
     }
 
     #[test]

@@ -25,6 +25,7 @@ Allow only the endpoints for the providers and features you use.
 | **OpenAI** | `api.openai.com` | 443 | HTTPS |
 | **OpenRouter** | `openrouter.ai` | 443 | HTTPS |
 | **Google Gemini** | `generativelanguage.googleapis.com` | 443 | HTTPS |
+| **Own server** (`openai_compatible`) | Host from `PULSESCRIBE_REFINE_BASE_URL` | as configured | HTTPS recommended; plain HTTP (unencrypted text/audio & key) only in a trusted LAN |
 
 ### Local Model Downloads (One-Time Setup)
 
@@ -111,7 +112,7 @@ Hugging Face cache discovery also honors `HF_HUB_CACHE`, `HUGGINGFACE_HUB_CACHE`
 
 ### Offline Limitations
 
-- **LLM Refine:** Requires network (cloud providers only).
+- **LLM Refine:** Requires a reachable refine backend (cloud providers or a local/LAN `openai_compatible` server via `PULSESCRIBE_REFINE_BASE_URL`).
 - **Model downloads:** Initial download requires internet (or pre-populated cache / local Whisper GGML `.bin` file).
 - **Custom vocabulary:** Works fully offline (`~/.pulsescribe/vocabulary.json`).
 
@@ -137,7 +138,8 @@ Hugging Face cache discovery also honors `HF_HUB_CACHE`, `HUGGINGFACE_HUB_CACHE`
 | **Deepgram control sends & close handshake** | 1.0 s (`Finalize` / `KeepAlive`), 0.5 s (`CloseStream` / close) *(configurable)* |
 | **Cloud REST transcription** (Deepgram REST, OpenAI, Groq, `openai_compatible`) | 15 s connect, 120 s total request |
 | **Own server model discovery** (`GET /models`) | 2 s |
-| **LLM Refine** (Groq, OpenAI, OpenRouter, Gemini) | 30 s |
+| **LLM Refine** (Groq, OpenAI, OpenRouter, Gemini, `openai_compatible`) | 30 s (`openai_compatible`: 3 s connect) |
+| **Audio Refine** (`PULSESCRIBE_AUDIO_REFINE`, `openai_compatible`) | 3 s connect, `30 s + 0.5 × recording duration` (capped at 300 s) |
 | **Local model download** | 20 s connect, 60 s read inactivity per chunk (no overall wall-clock cap) |
 | **App update check & download** | 15 s metadata request & connect, 30 s read inactivity |
 
