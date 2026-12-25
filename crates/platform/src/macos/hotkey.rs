@@ -7,7 +7,6 @@
 
 use std::collections::HashMap;
 use std::ffi::c_void;
-use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::ptr::{null_mut, NonNull};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{mpsc, Mutex, OnceLock};
@@ -25,7 +24,9 @@ use pulsescribe_core::hotkey::{
     macos_hotkeys_conflict, parse_macos_hotkey, CARBON_CMD_KEY, CARBON_CONTROL_KEY,
     CARBON_OPTION_KEY, CARBON_SHIFT_KEY,
 };
+use pulsescribe_core::CarbonHotkey;
 
+use crate::hotkey::invoke_hotkey_callback_guarded;
 use crate::{
     lock_unpoisoned, HotkeyBackend, HotkeyBinding, HotkeyCallback, HotkeyEvent, HotkeyRegistration,
     HotkeySource, PermissionKind, PlatformError,
@@ -99,12 +100,6 @@ fn carbon_handlers() -> &'static Mutex<HashMap<u32, CarbonHandlerEntry>> {
     CARBON_HANDLERS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-fn invoke_callback_guarded(cb: &HotkeyCallback, event: HotkeyEvent) {
-    if catch_unwind(AssertUnwindSafe(|| cb(event))).is_err() {
-        tracing::error!("hotkey callback panicked; suppressed across FFI boundary");
-    }
-}
-
 #[allow(unsafe_code)]
 unsafe extern "C" fn carbon_hotkey_callback(
     _next_handler: *mut c_void,
@@ -132,7 +127,7 @@ unsafe extern "C" fn carbon_hotkey_callback(
     }
     let entry = lock_unpoisoned(carbon_handlers()).get(&hk_id.id).cloned();
     if let Some((cb, hotkey_event)) = entry {
-        invoke_callback_guarded(&cb, hotkey_event);
+        invoke_hotkey_callback_guarded(&cb, hotkey_event);
         0
     } else {
         EVENT_NOT_HANDLED_ERR
@@ -284,15 +279,13 @@ struct EventTapRule {
 }
 
 impl EventTapRule {
-    fn from_hotkey(raw: &str, is_hold: bool, is_secondary: bool) -> Result<Self, PlatformError> {
-        let parsed =
-            parse_macos_hotkey(raw).map_err(|err| PlatformError::Hotkey(err.to_string()))?;
+    fn from_parsed(parsed: CarbonHotkey, is_hold: bool, is_secondary: bool) -> Self {
         let (modifier_flag, toggle_on_down_only) = match parsed.virtual_key {
             KVK_FUNCTION => (Some(CGEventFlags::MaskSecondaryFn), true),
             KVK_CAPS_LOCK => (Some(CGEventFlags::MaskAlphaShift), false),
             _ => (None, true),
         };
-        Ok(Self {
+        Self {
             keycode: parsed.virtual_key,
             required_flags: carbon_modifiers_to_cg_flags(parsed.modifier_mask),
             modifier_flag,
@@ -301,39 +294,14 @@ impl EventTapRule {
             toggle_on_down_only,
             active: false,
             last_modifier_state: None,
-        })
-    }
-
-    const fn toggle_event(&self) -> HotkeyEvent {
-        if self.is_secondary {
-            HotkeyEvent::SecondaryToggle
-        } else {
-            HotkeyEvent::Toggle
         }
     }
 
-    const fn hold_down_event(&self) -> HotkeyEvent {
-        if self.is_secondary {
-            HotkeyEvent::SecondaryHoldDown {
-                source: HotkeySource::EventTap,
-            }
-        } else {
-            HotkeyEvent::HoldDown {
-                source: HotkeySource::EventTap,
-            }
-        }
-    }
-
-    const fn hold_up_event(&self) -> HotkeyEvent {
-        if self.is_secondary {
-            HotkeyEvent::SecondaryHoldUp {
-                source: HotkeySource::EventTap,
-            }
-        } else {
-            HotkeyEvent::HoldUp {
-                source: HotkeySource::EventTap,
-            }
-        }
+    #[cfg(test)]
+    fn from_hotkey(raw: &str, is_hold: bool, is_secondary: bool) -> Result<Self, PlatformError> {
+        let parsed =
+            parse_macos_hotkey(raw).map_err(|err| PlatformError::Hotkey(err.to_string()))?;
+        Ok(Self::from_parsed(parsed, is_hold, is_secondary))
     }
 
     fn handle(
@@ -354,14 +322,20 @@ impl EventTapRule {
                 if self.active {
                     if !combo_down {
                         self.active = false;
-                        return Some(self.hold_up_event());
+                        return Some(HotkeyEvent::hold_up(
+                            HotkeySource::EventTap,
+                            self.is_secondary,
+                        ));
                     }
                     return None;
                 }
                 let trigger_matches = keycode == self.keycode || !self.required_flags.is_empty();
                 if combo_down && trigger_matches {
                     self.active = true;
-                    return Some(self.hold_down_event());
+                    return Some(HotkeyEvent::hold_down(
+                        HotkeySource::EventTap,
+                        self.is_secondary,
+                    ));
                 }
                 return None;
             }
@@ -375,17 +349,21 @@ impl EventTapRule {
             if self.toggle_on_down_only {
                 let was_active = self.active;
                 self.active = combo_down;
-                return (combo_down && !was_active).then_some(self.toggle_event());
+                return (combo_down && !was_active)
+                    .then_some(HotkeyEvent::toggle(self.is_secondary));
             }
             let changed = self.last_modifier_state != Some(is_down);
             self.last_modifier_state = Some(is_down);
-            return (changed && mods_ok).then_some(self.toggle_event());
+            return (changed && mods_ok).then_some(HotkeyEvent::toggle(self.is_secondary));
         }
 
         if event_type == CGEventType::FlagsChanged {
             if self.is_hold && self.active && !mods_ok {
                 self.active = false;
-                return Some(self.hold_up_event());
+                return Some(HotkeyEvent::hold_up(
+                    HotkeySource::EventTap,
+                    self.is_secondary,
+                ));
             }
             return None;
         }
@@ -396,14 +374,17 @@ impl EventTapRule {
             CGEventType::KeyDown if mods_ok && !self.active => {
                 self.active = true;
                 Some(if self.is_hold {
-                    self.hold_down_event()
+                    HotkeyEvent::hold_down(HotkeySource::EventTap, self.is_secondary)
                 } else {
-                    self.toggle_event()
+                    HotkeyEvent::toggle(self.is_secondary)
                 })
             }
             CGEventType::KeyUp if self.active => {
                 self.active = false;
-                self.is_hold.then_some(self.hold_up_event())
+                self.is_hold.then_some(HotkeyEvent::hold_up(
+                    HotkeySource::EventTap,
+                    self.is_secondary,
+                ))
             }
             _ => None,
         }
@@ -479,7 +460,7 @@ unsafe extern "C-unwind" fn event_tap_callback(
 
     for rule in &mut ctx.rules {
         if let Some(hotkey_event) = rule.handle(event_type, keycode, flags) {
-            invoke_callback_guarded(&ctx.on_event, hotkey_event);
+            invoke_hotkey_callback_guarded(&ctx.on_event, hotkey_event);
         }
     }
     event.as_ptr()
@@ -691,54 +672,37 @@ impl HotkeyBackend for MacOsHotkeyBackend {
         binding: &HotkeyBinding,
         on_event: HotkeyCallback,
     ) -> Result<Box<dyn HotkeyRegistration>, PlatformError> {
-        let slots: Vec<(&str, bool, bool)> = binding.configured_slots().collect();
-        for i in 0..slots.len() {
-            for j in (i + 1)..slots.len() {
-                if macos_hotkeys_conflict(Some(slots[i].0), Some(slots[j].0)) {
-                    return Err(PlatformError::Hotkey(format!(
-                        "hotkeys overlap ({} and {})",
-                        slots[i].0, slots[j].0
-                    )));
-                }
-            }
-        }
+        binding.ensure_no_conflicts(macos_hotkeys_conflict)?;
 
         let mut carbon = Vec::new();
         let mut tap_rules = Vec::new();
 
-        for (raw, is_hold, is_secondary) in slots {
-            if is_hold {
-                tap_rules.push(EventTapRule::from_hotkey(raw, true, is_secondary)?);
+        for (raw, is_hold, is_secondary) in binding.configured_slots() {
+            let parsed =
+                parse_macos_hotkey(raw).map_err(|err| PlatformError::Hotkey(err.to_string()))?;
+            if is_hold || parsed.virtual_key == KVK_FUNCTION || parsed.virtual_key == KVK_CAPS_LOCK
+            {
+                tap_rules.push(EventTapRule::from_parsed(parsed, is_hold, is_secondary));
             } else {
-                let parsed = parse_macos_hotkey(raw)
-                    .map_err(|err| PlatformError::Hotkey(err.to_string()))?;
-                if parsed.virtual_key == KVK_FUNCTION || parsed.virtual_key == KVK_CAPS_LOCK {
-                    tap_rules.push(EventTapRule::from_hotkey(raw, false, is_secondary)?);
-                } else {
-                    let event = if is_secondary {
-                        HotkeyEvent::SecondaryToggle
-                    } else {
-                        HotkeyEvent::Toggle
-                    };
-                    match CarbonRegistration::register(
-                        parsed.virtual_key,
-                        parsed.modifier_mask,
-                        on_event.clone(),
-                        event,
-                    ) {
-                        Ok(reg) => carbon.push(reg),
-                        Err(err) => {
-                            // Validation allows Carbon-blocked toggles when Input Monitoring is
-                            // enabled, promising an EventTap fallback instead of breaking all
-                            // registered hotkeys on reload.
-                            tracing::warn!(
-                                hotkey = raw,
-                                is_secondary,
-                                error = %err,
-                                "Carbon toggle registration rejected; falling back to CGEventTap"
-                            );
-                            tap_rules.push(EventTapRule::from_hotkey(raw, false, is_secondary)?);
-                        }
+                let event = HotkeyEvent::toggle(is_secondary);
+                match CarbonRegistration::register(
+                    parsed.virtual_key,
+                    parsed.modifier_mask,
+                    on_event.clone(),
+                    event,
+                ) {
+                    Ok(reg) => carbon.push(reg),
+                    Err(err) => {
+                        // Validation allows Carbon-blocked toggles when Input Monitoring is
+                        // enabled, promising an EventTap fallback instead of breaking all
+                        // registered hotkeys on reload.
+                        tracing::warn!(
+                            hotkey = raw,
+                            is_secondary,
+                            error = %err,
+                            "Carbon toggle registration rejected; falling back to CGEventTap"
+                        );
+                        tap_rules.push(EventTapRule::from_parsed(parsed, false, is_secondary));
                     }
                 }
             }

@@ -1,7 +1,5 @@
 //! Native macOS clipboard (`NSPasteboard` + `pbcopy` fallback) and layout-aware `Cmd+V` injector
 //! (`CGEventPost` + `osascript` fallback).
-//!
-//! Mirrors `utils/hotkey.py` and `whisper_platform/clipboard.py`.
 
 use std::ffi::{c_int, c_void};
 use std::io::Write;
@@ -438,6 +436,8 @@ mod tests {
     fn keycode_for_installed_layout(layout_id: &str) -> Option<u16> {
         let id_str = CFString::from_str(layout_id);
         #[allow(unsafe_code)]
+        // SAFETY: `kTISPropertyInputSourceID` is an immutable Carbon framework constant; `list` is
+        // owned via `OwnedCf` and index `0` is bounds-checked via `CFArrayGetCount`.
         unsafe {
             let filter =
                 CFDictionary::from_slices(&[kTISPropertyInputSourceID], &[id_str.as_ref()]);
@@ -489,6 +489,8 @@ mod tests {
             assert_eq!(read_file_from_pasteboard(&pb).as_deref(), Some(path));
 
             #[allow(unsafe_code)]
+            // SAFETY: `NSPasteboardTypeFileURL` and `NSPasteboardTypeString` are immutable AppKit
+            // string constants.
             let (file_url_type, string_type) =
                 unsafe { (NSPasteboardTypeFileURL, NSPasteboardTypeString) };
             let file_url = pb

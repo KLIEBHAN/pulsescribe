@@ -1,18 +1,16 @@
 //! Native Windows frontmost application detector via Win32 (`GetForegroundWindow`,
 //! `QueryFullProcessImageNameW`, and `version.dll`).
-//!
-//! Mirrors `whisper_platform/app_detection.py::WindowsAppDetector`.
 
 use std::collections::HashMap;
 use std::ffi::{c_void, OsStr, OsString};
-use std::os::windows::ffi::{OsStrExt, OsStringExt};
+use std::os::windows::ffi::OsStringExt;
 use std::path::Path;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use pulsescribe_core::paths::{build_file_signature, FileSignature};
 use windows::core::{PCWSTR, PWSTR};
-use windows::Win32::Foundation::{CloseHandle, ERROR_INSUFFICIENT_BUFFER, HANDLE};
+use windows::Win32::Foundation::ERROR_INSUFFICIENT_BUFFER;
 use windows::Win32::Storage::FileSystem::{
     GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW,
 };
@@ -21,28 +19,14 @@ use windows::Win32::System::Threading::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
 
-use crate::{
-    format_translation_code, lock_unpoisoned, strip_exe_suffix, AppDetector, VERSION_FALLBACK_CODES,
-};
+use super::{encode_wide_nul, OwnedHandle};
+use crate::app_detection::{format_translation_code, strip_exe_suffix, VERSION_FALLBACK_CODES};
+use crate::{lock_unpoisoned, AppDetector};
 
 const MAX_DISPLAY_NAME_CACHE_ENTRIES: usize = 64;
 const FAILED_DISPLAY_NAME_TTL: Duration = Duration::from_secs(10);
 const INITIAL_EXE_PATH_CAP: usize = 512;
 const MAX_EXE_PATH_CAP: usize = 32_768;
-
-struct OwnedHandle(HANDLE);
-
-impl Drop for OwnedHandle {
-    fn drop(&mut self) {
-        if !self.0.is_invalid() {
-            #[allow(unsafe_code)]
-            // SAFETY: `self.0` was opened via `OpenProcess` and is closed exactly once.
-            unsafe {
-                let _ = CloseHandle(self.0);
-            }
-        }
-    }
-}
 
 #[derive(Debug, Clone)]
 struct CachedDisplayName {
@@ -169,14 +153,6 @@ fn process_name_from_path(exe_path: &OsStr) -> Option<String> {
     (!stripped.is_empty()).then(|| stripped.to_owned())
 }
 
-fn os_str_to_wide_null(s: &OsStr) -> Vec<u16> {
-    s.encode_wide().chain(std::iter::once(0)).collect()
-}
-
-fn str_to_wide_null(s: &str) -> Vec<u16> {
-    os_str_to_wide_null(OsStr::new(s))
-}
-
 /// Validates that a pointer/length pair returned by `VerQueryValueW` lies completely within
 /// `version_data` before any read occurs.
 fn checked_version_span(
@@ -198,7 +174,7 @@ pub(crate) fn read_executable_display_name(exe_path: &OsStr) -> Option<String> {
     if exe_path.is_empty() {
         return None;
     }
-    let wide_path = os_str_to_wide_null(exe_path);
+    let wide_path = encode_wide_nul(exe_path);
     #[allow(unsafe_code)]
     // SAFETY: `wide_path` is NUL-terminated UTF-16; `GetFileVersionInfoSizeW` only reads it.
     let size = unsafe { GetFileVersionInfoSizeW(PCWSTR(wide_path.as_ptr()), None) };
@@ -252,7 +228,7 @@ pub(crate) fn read_executable_display_name(exe_path: &OsStr) -> Option<String> {
 }
 
 fn query_translation_codes(version_data: &[u8]) -> Vec<String> {
-    let sub_block = str_to_wide_null("\\VarFileInfo\\Translation");
+    let sub_block = encode_wide_nul("\\VarFileInfo\\Translation");
     let mut ptr: *mut c_void = std::ptr::null_mut();
     let mut byte_len = 0u32;
     #[allow(unsafe_code)]
@@ -286,7 +262,7 @@ fn query_translation_codes(version_data: &[u8]) -> Vec<String> {
 }
 
 fn query_version_string(version_data: &[u8], sub_block: &str) -> Option<String> {
-    let wide_sub_block = str_to_wide_null(sub_block);
+    let wide_sub_block = encode_wide_nul(sub_block);
     let mut ptr: *mut c_void = std::ptr::null_mut();
     let mut char_len = 0u32;
     #[allow(unsafe_code)]
@@ -333,14 +309,10 @@ mod tests {
     }
 
     #[test]
-    fn current_process_exe_path_and_detector_run_safely() {
+    fn current_process_exe_path_and_pe_version_display_name_resolve() {
         let exe = WindowsAppDetector::process_exe_path(std::process::id())
             .expect("current test process image path should resolve");
         assert!(!exe.is_empty());
-
-        let detector = WindowsAppDetector::new();
-        let _ = detector.frontmost_app();
-        let _ = detector.frontmost_app_label();
 
         let cmd_exe = OsStr::new(r"C:\Windows\System32\cmd.exe");
         if Path::new(cmd_exe).exists() {

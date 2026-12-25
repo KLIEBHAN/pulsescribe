@@ -20,17 +20,11 @@ use std::sync::{Mutex, MutexGuard};
 
 use thiserror::Error;
 
-pub use app_detection::{
-    format_translation_code, strip_exe_suffix, AppDetector, NoopAppDetector, VERSION_FALLBACK_CODES,
-};
-pub use autostart::{
-    get_autostart_status, set_autostart_enabled, AutostartStatus, MACOS_LAUNCH_AGENT_LABEL,
-    WINDOWS_RUN_KEY, WINDOWS_RUN_VALUE,
-};
+pub use app_detection::{AppDetector, NoopAppDetector};
+pub use autostart::{get_autostart_status, set_autostart_enabled, AutostartStatus};
 pub use clipboard::{
     ArboardClipboard, ClipboardBackend, ClipboardChangeToken, ClipboardPastePolicy, PasteKeySender,
-    TranscriptPasteAdapter, MACOS_CLIPBOARD_RESTORE_DELAY, WINDOWS_CLIPBOARD_RESTORE_DELAY,
-    WINDOWS_CLIPBOARD_SYNC_POLL,
+    TranscriptPasteAdapter,
 };
 pub use hotkey::{
     HotkeyBackend, HotkeyBinding, HotkeyCallback, HotkeyEvent, HotkeyRegistration, HotkeySource,
@@ -38,14 +32,9 @@ pub use hotkey::{
 pub use permissions::{
     is_permission_related_message, CachedPermissionsChecker, DefaultPermissionsChecker,
     MicrophonePermissionStatus, PermissionKind, PermissionSnapshot, PermissionsChecker,
-    PERMISSION_SNAPSHOT_TTL,
 };
 pub use single_instance::{SingleInstanceGuard, SingleInstanceOutcome};
-pub use sound::{
-    encode_ready_cue_wav, synthesize_ready_cue_samples, NoopSoundPlayer, SoundName, SoundPlayer,
-    READY_CUE_AMPLITUDE, READY_CUE_ATTACK_SEC, READY_CUE_DECAY_TAU_SEC, READY_CUE_DURATION_SEC,
-    READY_CUE_FILENAME, READY_CUE_FREQ_HZ, READY_CUE_SAMPLE_RATE,
-};
+pub use sound::{NoopSoundPlayer, SoundName, SoundPlayer};
 
 pub(crate) fn lock_unpoisoned<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|err| err.into_inner())
@@ -78,10 +67,6 @@ impl PlatformKind {
         matches!(self, Self::MacOs)
     }
 
-    pub const fn is_windows(self) -> bool {
-        matches!(self, Self::Windows)
-    }
-
     /// Shortcut hint shown to the user when auto-paste falls back to manual paste.
     pub const fn paste_shortcut_hint(self) -> &'static str {
         match self {
@@ -104,8 +89,6 @@ pub enum PlatformError {
     Paste(String),
     #[error("hotkey error: {0}")]
     Hotkey(String),
-    #[error("sound error: {0}")]
-    Sound(String),
     #[error("autostart error: {0}")]
     Autostart(String),
     #[error("I/O error: {0}")]

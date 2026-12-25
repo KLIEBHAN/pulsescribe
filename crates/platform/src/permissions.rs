@@ -1,6 +1,4 @@
 //! OS permission status types, checker trait, and short-lived UI snapshot cache.
-//!
-//! Mirrors `utils/permissions.py`.
 
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -9,8 +7,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::{lock_unpoisoned, PlatformError};
 
-/// Shared TTL for UI burst permission queries (250 ms, matching `utils/permissions.py`).
-pub const PERMISSION_SNAPSHOT_TTL: Duration = Duration::from_millis(250);
+/// Shared TTL for UI burst permission queries (250 ms).
+const PERMISSION_SNAPSHOT_TTL: Duration = Duration::from_millis(250);
 
 const PERMISSION_MESSAGE_TOKENS: [&str; 6] = [
     "eingabemonitoring",
@@ -49,7 +47,7 @@ impl PermissionKind {
     }
 }
 
-/// Fine-grained microphone permission state matching `AVAuthorizationStatus` and `utils/permissions.py`.
+/// Fine-grained microphone permission state matching `AVAuthorizationStatus`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MicrophonePermissionStatus {
@@ -58,18 +56,6 @@ pub enum MicrophonePermissionStatus {
     Denied,
     Restricted,
     Unknown,
-}
-
-impl MicrophonePermissionStatus {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Authorized => "authorized",
-            Self::NotDetermined => "not_determined",
-            Self::Denied => "denied",
-            Self::Restricted => "restricted",
-            Self::Unknown => "unknown",
-        }
-    }
 }
 
 /// Point-in-time snapshot of all three PulseScribe permissions.
@@ -88,13 +74,6 @@ impl PermissionSnapshot {
             accessibility: true,
             input_monitoring: true,
         }
-    }
-
-    /// Returns `true` when every required permission is actively granted.
-    pub const fn all_ready(self) -> bool {
-        matches!(self.microphone, MicrophonePermissionStatus::Authorized)
-            && self.accessibility
-            && self.input_monitoring
     }
 }
 
@@ -149,7 +128,7 @@ struct PermissionCacheState {
 }
 
 /// Wraps any [`PermissionsChecker`] with a short-lived snapshot cache to avoid redundant
-/// TCC queries during UI refresh bursts (`utils/permissions.py::get_permission_signature`).
+/// TCC queries during UI refresh bursts.
 pub struct CachedPermissionsChecker<P: PermissionsChecker> {
     inner: P,
     ttl: Duration,
@@ -233,8 +212,6 @@ impl<P: PermissionsChecker> PermissionsChecker for CachedPermissionsChecker<P> {
 }
 
 /// Best-effort check whether a user-facing error message relates to missing OS permissions.
-///
-/// Mirrors `utils/permissions.py::is_permission_related_message`.
 pub fn is_permission_related_message(message: &str) -> bool {
     let lower = message.to_lowercase();
     PERMISSION_MESSAGE_TOKENS
@@ -299,7 +276,14 @@ mod tests {
         });
         let cached = CachedPermissionsChecker::with_ttl(stub, Duration::from_secs(10));
 
-        assert!(!cached.snapshot().all_ready());
+        assert_eq!(
+            cached.snapshot(),
+            PermissionSnapshot {
+                microphone: MicrophonePermissionStatus::NotDetermined,
+                accessibility: false,
+                input_monitoring: true,
+            }
+        );
         assert!(!cached.has_accessibility());
         assert!(cached.has_input_monitoring());
         assert_eq!(cached.inner.calls.load(Ordering::SeqCst), 1);
@@ -311,7 +295,7 @@ mod tests {
             .request_permission(PermissionKind::Accessibility)
             .unwrap();
         assert!(cached.has_accessibility());
-        assert!(cached.snapshot().all_ready());
+        assert_eq!(cached.snapshot(), PermissionSnapshot::all_granted_default());
         assert_eq!(cached.inner.calls.load(Ordering::SeqCst), 2);
 
         // Zero TTL always bypasses caching.

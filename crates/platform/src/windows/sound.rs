@@ -3,14 +3,14 @@
 //! Plays the synthesized 12 ms `ready` cue directly from static in-memory WAV bytes
 //! (`SND_MEMORY | SND_ASYNC`) with zero temp-file I/O, falling back to system sound aliases.
 
-use std::ffi::OsStr;
-use std::os::windows::ffi::OsStrExt;
 use std::sync::OnceLock;
 
 use windows::core::PCWSTR;
 use windows::Win32::Media::Audio::{PlaySoundW, SND_ALIAS, SND_ASYNC, SND_MEMORY, SND_NODEFAULT};
 
-use crate::{encode_ready_cue_wav, SoundName, SoundPlayer};
+use super::encode_wide_nul;
+use crate::sound::encode_ready_cue_wav;
+use crate::{SoundName, SoundPlayer};
 
 /// Static 2-byte-aligned WAV buffer for `SND_MEMORY | SND_ASYNC` so `PlaySoundW` can safely read
 /// it asynchronously even after a `WindowsSoundPlayer` instance is dropped.
@@ -56,10 +56,7 @@ impl WindowsSoundPlayer {
     }
 
     fn play_system_alias(alias: &str) {
-        let wide: Vec<u16> = OsStr::new(alias)
-            .encode_wide()
-            .chain(std::iter::once(0))
-            .collect();
+        let wide = encode_wide_nul(alias);
         #[allow(unsafe_code)]
         // SAFETY: `wide` is NUL-terminated UTF-16; `PlaySoundW` resolves system aliases
         // synchronously before starting asynchronous playback.
