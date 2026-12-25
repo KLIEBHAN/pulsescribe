@@ -20,6 +20,7 @@ use std::thread::{self, JoinHandle};
 use std::time::Instant;
 
 use pulsescribe_core::animation::{BAR_GAP, BAR_WIDTH};
+use pulsescribe_core::lock_unpoisoned;
 use pulsescribe_core::overlay_style::{
     clock_width, compute_overlay_layout, hex_to_rgb, OverlayAction, OverlayBarMode, OverlayIcon,
     OverlayLayoutParams, BACKGROUND_COLOR, BAR_AREA_WIDTH, BODY_FONT_SIZE, BODY_PADDING_TOP,
@@ -243,7 +244,7 @@ impl SharedQueue {
     }
 
     fn push(&self, cmd: OverlayCommand) {
-        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let mut inner = lock_unpoisoned(&self.inner);
         if inner.closed {
             return;
         }
@@ -261,14 +262,14 @@ impl SharedQueue {
     }
 
     fn drain(&self) -> Vec<OverlayCommand> {
-        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let mut inner = lock_unpoisoned(&self.inner);
         inner.signaled = false;
         self.has_pending.store(false, Ordering::Release);
         inner.commands.drain(..).collect()
     }
 
     fn close(&self) {
-        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let mut inner = lock_unpoisoned(&self.inner);
         inner.closed = true;
         inner.signaled = false;
         inner.commands.clear();

@@ -8,6 +8,7 @@ use std::path::Path;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
+use pulsescribe_core::lock_unpoisoned;
 use pulsescribe_core::paths::{build_file_signature, FileSignature};
 use windows::core::{PCWSTR, PWSTR};
 use windows::Win32::Foundation::ERROR_INSUFFICIENT_BUFFER;
@@ -21,7 +22,7 @@ use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThre
 
 use super::{encode_wide_nul, OwnedHandle};
 use crate::app_detection::{format_translation_code, strip_exe_suffix, VERSION_FALLBACK_CODES};
-use crate::{lock_unpoisoned, AppDetector};
+use crate::AppDetector;
 
 const MAX_DISPLAY_NAME_CACHE_ENTRIES: usize = 64;
 const FAILED_DISPLAY_NAME_TTL: Duration = Duration::from_secs(10);

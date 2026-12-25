@@ -3,9 +3,10 @@
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
+use pulsescribe_core::lock_unpoisoned;
 use serde::{Deserialize, Serialize};
 
-use crate::{lock_unpoisoned, PlatformError};
+use crate::PlatformError;
 
 /// Shared TTL for UI burst permission queries (250 ms).
 const PERMISSION_SNAPSHOT_TTL: Duration = Duration::from_millis(250);

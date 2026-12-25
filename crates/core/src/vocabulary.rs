@@ -17,6 +17,7 @@ use crate::paths::{
     build_file_signature, file_signature_from_metadata, is_owner_only_file_mode, AppPaths,
     FileSignature,
 };
+use crate::sync::lock_unpoisoned;
 
 /// Maximum recommended keywords for local Whisper/Parakeet biasing.
 pub const LOCAL_KEYWORD_LIMIT: usize = 50;
@@ -315,7 +316,7 @@ impl VocabularyStore {
         };
 
         {
-            let guard = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+            let guard = lock_unpoisoned(&self.cache);
             if let Some(cached) = guard.as_ref() {
                 if cached.signature == stat_signature {
                     return VocabularyState {
@@ -386,7 +387,7 @@ impl VocabularyStore {
         &self,
         keywords: &[S],
     ) -> Result<VocabularyState, VocabularyError> {
-        let _write_guard = self.write_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let _write_guard = lock_unpoisoned(&self.write_lock);
         let vocab_file = self.paths.vocabulary_file();
 
         let cleaned: Vec<String> = keywords
@@ -450,7 +451,7 @@ impl VocabularyStore {
     }
 
     fn update_cache(&self, signature: FileSignature, data: &Map<String, Value>, issues: &[String]) {
-        let mut guard = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = lock_unpoisoned(&self.cache);
         *guard = Some(CachedVocabulary {
             signature,
             data: data.clone(),
@@ -459,7 +460,7 @@ impl VocabularyStore {
     }
 
     fn invalidate_cache(&self) {
-        let mut guard = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = lock_unpoisoned(&self.cache);
         *guard = None;
     }
 }

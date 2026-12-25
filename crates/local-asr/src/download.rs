@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use futures_util::StreamExt;
+use pulsescribe_core::lock_unpoisoned;
 use pulsescribe_core::paths::ensure_private_dir;
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
@@ -252,7 +253,7 @@ impl ModelDownloader {
 
     fn slot_for(&self, models_dir: &Path, model_id: &str) -> Arc<ModelDownloadSlot> {
         let key = (models_dir.to_path_buf(), model_id.to_owned());
-        let mut guard = self.in_flight.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = lock_unpoisoned(&self.in_flight);
         Arc::clone(guard.entry(key).or_insert_with(|| {
             let (progress_tx, _) = broadcast::channel(32);
             Arc::new(ModelDownloadSlot {

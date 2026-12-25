@@ -19,6 +19,7 @@ use crate::env::{
 };
 use crate::onboarding::{OnboardingChoice, OnboardingStep};
 use crate::paths::{build_file_signature, is_owner_only_file_mode, AppPaths, FileSignature};
+use crate::sync::lock_unpoisoned;
 
 /// Hotkey slot (toggle vs. hold-to-record).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -76,7 +77,7 @@ impl PreferencesStore {
     /// Read `~/.pulsescribe/preferences.json`, falling back to an empty object on
     /// missing, malformed, or non-object files.
     pub fn load_preferences(&self) -> Map<String, Value> {
-        let mut cache = self.prefs_state.lock().unwrap_or_else(|e| e.into_inner());
+        let mut cache = lock_unpoisoned(&self.prefs_state);
         self.load_preferences_locked(&mut cache)
     }
 
@@ -109,7 +110,7 @@ impl PreferencesStore {
     /// Persist `preferences.json` atomically as pretty-printed JSON with owner-only
     /// (`0600` on Unix) permissions.
     pub fn save_preferences(&self, prefs: &Map<String, Value>) -> Result<(), PreferencesError> {
-        let mut cache = self.prefs_state.lock().unwrap_or_else(|e| e.into_inner());
+        let mut cache = lock_unpoisoned(&self.prefs_state);
         self.save_preferences_locked(&mut cache, prefs)
     }
 
@@ -133,7 +134,7 @@ impl PreferencesStore {
     where
         F: FnOnce(&mut Map<String, Value>),
     {
-        let mut cache = self.prefs_state.lock().unwrap_or_else(|e| e.into_inner());
+        let mut cache = lock_unpoisoned(&self.prefs_state);
         let mut prefs = self.load_preferences_locked(&mut cache);
         mutate(&mut prefs);
         self.save_preferences_locked(&mut cache, &prefs)
@@ -141,7 +142,7 @@ impl PreferencesStore {
 
     #[cfg(test)]
     fn invalidate_preferences_cache(&self) {
-        let mut guard = self.prefs_state.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = lock_unpoisoned(&self.prefs_state);
         *guard = None;
     }
 
@@ -214,7 +215,7 @@ impl PreferencesStore {
 
     /// Read `~/.pulsescribe/.env` keeping the first assignment for duplicate keys.
     pub fn read_env_file(&self) -> BTreeMap<String, String> {
-        let mut cache = self.env_state.lock().unwrap_or_else(|e| e.into_inner());
+        let mut cache = lock_unpoisoned(&self.env_state);
         let env_path = self.paths.env_file();
         let Ok(sig) = build_file_signature(&env_path) else {
             *cache = None;
@@ -245,7 +246,7 @@ impl PreferencesStore {
         if updates.is_empty() {
             return Ok(false);
         }
-        let mut cache = self.env_state.lock().unwrap_or_else(|e| e.into_inner());
+        let mut cache = lock_unpoisoned(&self.env_state);
 
         let env_path = self.paths.env_file();
         let (existing_exists, existing_owner_only, existing_lines): (bool, bool, Vec<String>) =
@@ -316,6 +317,7 @@ fn coerce_bool_preference(raw: Option<&Value>, default: bool) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::env::keys::PULSESCRIBE_MODE;
     use std::time::{SystemTime, UNIX_EPOCH};
 
     fn unique_store(tag: &str) -> (PreferencesStore, PathBuf) {
@@ -349,7 +351,7 @@ mod tests {
         assert!(!store.is_onboarding_complete()); // .env still missing
 
         store
-            .update_env_settings(&[("PULSESCRIBE_MODE".to_string(), Some("local".to_string()))])
+            .update_env_settings(&[(PULSESCRIBE_MODE.to_string(), Some("local".to_string()))])
             .unwrap();
         assert!(store.is_onboarding_complete());
 
@@ -414,7 +416,7 @@ mod tests {
                 })
                 .unwrap();
                 s1.update_env_settings(&[(
-                    "PULSESCRIBE_MODE".to_string(),
+                    PULSESCRIBE_MODE.to_string(),
                     Some("local".to_string()),
                 )])
                 .unwrap();
@@ -443,7 +445,7 @@ mod tests {
             Some("de")
         );
         assert_eq!(
-            store.get_env_setting("PULSESCRIBE_MODE").as_deref(),
+            store.get_env_setting(PULSESCRIBE_MODE).as_deref(),
             Some("local")
         );
         assert_eq!(store.get_env_setting("REMOVED_KEY"), None);
@@ -485,7 +487,7 @@ mod tests {
 
         // 3. Writing .env also tightens config dir (0700) and writes .env with 0600.
         fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
-        let local_mode = [("PULSESCRIBE_MODE".to_string(), Some("local".to_string()))];
+        let local_mode = [(PULSESCRIBE_MODE.to_string(), Some("local".to_string()))];
         store.update_env_settings(&local_mode).unwrap();
         assert_eq!(mode_of(&dir), 0o700);
         assert_eq!(mode_of(&env_path), 0o600);
@@ -509,14 +511,11 @@ mod tests {
         let can_read_000 = File::open(&env_path).is_ok();
         if !can_read_000 {
             assert!(store
-                .update_env_settings(&[(
-                    "PULSESCRIBE_MODE".to_string(),
-                    Some("openai".to_string()),
-                )])
+                .update_env_settings(&[(PULSESCRIBE_MODE.to_string(), Some("openai".to_string()))])
                 .is_err());
             fs::set_permissions(&env_path, fs::Permissions::from_mode(0o600)).unwrap();
             assert_eq!(
-                store.get_env_setting("PULSESCRIBE_MODE").as_deref(),
+                store.get_env_setting(PULSESCRIBE_MODE).as_deref(),
                 Some("local")
             );
         } else {

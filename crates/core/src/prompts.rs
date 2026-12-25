@@ -13,6 +13,7 @@ use thiserror::Error;
 
 use crate::atomic_io::write_text_atomic_restricted;
 use crate::paths::{build_file_signature, file_signature_from_metadata, AppPaths, FileSignature};
+use crate::sync::lock_unpoisoned;
 
 /// Known rewrite prompt context keys.
 pub const KNOWN_CONTEXTS: [&str; 4] = ["default", "email", "chat", "code"];
@@ -713,7 +714,7 @@ impl PromptsStore {
         };
 
         {
-            let guard = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+            let guard = lock_unpoisoned(&self.cache);
             if let Some((cached_sig, cached_config)) = guard.as_ref() {
                 if *cached_sig == stat_signature {
                     return cached_config.clone();
@@ -743,7 +744,7 @@ impl PromptsStore {
             .and_then(|raw| parse_and_merge_prompts_toml(&raw).ok())
             .unwrap_or_else(PromptsConfig::defaults);
 
-        let mut guard = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = lock_unpoisoned(&self.cache);
         *guard = Some((signature, loaded.clone()));
         loaded
     }
@@ -754,7 +755,7 @@ impl PromptsStore {
         &self,
         overrides: &PromptOverrides,
     ) -> Result<PromptsConfig, PromptsError> {
-        let _write_guard = self.write_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let _write_guard = lock_unpoisoned(&self.write_lock);
         self.paths.ensure_config_dir()?;
         let prompts_file = self.paths.prompts_file();
 
@@ -766,7 +767,7 @@ impl PromptsStore {
 
     /// Remove the custom `prompts.toml` file (if present) and invalidate the cache.
     pub fn reset_to_defaults(&self) -> Result<(), PromptsError> {
-        let _write_guard = self.write_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let _write_guard = lock_unpoisoned(&self.write_lock);
         let prompts_file = self.paths.prompts_file();
 
         match fs::remove_file(&prompts_file) {
@@ -779,7 +780,7 @@ impl PromptsStore {
     }
 
     fn invalidate_cache(&self) {
-        let mut guard = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = lock_unpoisoned(&self.cache);
         *guard = None;
     }
 }

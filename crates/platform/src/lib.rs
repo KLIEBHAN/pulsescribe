@@ -16,8 +16,6 @@ pub mod sound;
 #[cfg(target_os = "windows")]
 pub mod windows;
 
-use std::sync::{Mutex, MutexGuard};
-
 use thiserror::Error;
 
 pub use app_detection::{AppDetector, NoopAppDetector};
@@ -35,10 +33,6 @@ pub use permissions::{
 };
 pub use single_instance::{SingleInstanceGuard, SingleInstanceOutcome};
 pub use sound::{NoopSoundPlayer, SoundName, SoundPlayer};
-
-pub(crate) fn lock_unpoisoned<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(|err| err.into_inner())
-}
 
 /// Operating system family recognized by PulseScribe's platform layer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

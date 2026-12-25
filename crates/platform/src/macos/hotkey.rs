@@ -24,12 +24,12 @@ use pulsescribe_core::hotkey::{
     macos_hotkeys_conflict, parse_macos_hotkey, CARBON_CMD_KEY, CARBON_CONTROL_KEY,
     CARBON_OPTION_KEY, CARBON_SHIFT_KEY,
 };
-use pulsescribe_core::CarbonHotkey;
+use pulsescribe_core::{lock_unpoisoned, CarbonHotkey};
 
 use crate::hotkey::invoke_hotkey_callback_guarded;
 use crate::{
-    lock_unpoisoned, HotkeyBackend, HotkeyBinding, HotkeyCallback, HotkeyEvent, HotkeyRegistration,
-    HotkeySource, PermissionKind, PlatformError,
+    HotkeyBackend, HotkeyBinding, HotkeyCallback, HotkeyEvent, HotkeyRegistration, HotkeySource,
+    PermissionKind, PlatformError,
 };
 
 const KVK_FUNCTION: u16 = 63;
@@ -94,7 +94,7 @@ type CarbonHandlerEntry = (HotkeyCallback, HotkeyEvent);
 
 static NEXT_CARBON_ID: AtomicU32 = AtomicU32::new(1);
 static CARBON_HANDLERS: OnceLock<Mutex<HashMap<u32, CarbonHandlerEntry>>> = OnceLock::new();
-static CARBON_INSTALLED: OnceLock<Result<(), i32>> = OnceLock::new();
+static CARBON_INSTALLED: Mutex<bool> = Mutex::new(false);
 
 fn carbon_handlers() -> &'static Mutex<HashMap<u32, CarbonHandlerEntry>> {
     CARBON_HANDLERS.get_or_init(|| Mutex::new(HashMap::new()))
@@ -134,8 +134,30 @@ unsafe extern "C" fn carbon_hotkey_callback(
     }
 }
 
+fn ensure_carbon_handler_installed_with<F>(
+    installed: &Mutex<bool>,
+    install: F,
+) -> Result<(), PlatformError>
+where
+    F: FnOnce() -> i32,
+{
+    let mut guard = lock_unpoisoned(installed);
+    if *guard {
+        return Ok(());
+    }
+    let status = install();
+    if status == 0 {
+        *guard = true;
+        Ok(())
+    } else {
+        Err(PlatformError::Hotkey(format!(
+            "InstallEventHandler failed ({status})"
+        )))
+    }
+}
+
 fn ensure_carbon_handler_installed() -> Result<(), PlatformError> {
-    let result = *CARBON_INSTALLED.get_or_init(|| {
+    ensure_carbon_handler_installed_with(&CARBON_INSTALLED, || {
         let spec = EventTypeSpec {
             event_class: K_EVENT_CLASS_KEYBOARD,
             event_kind: K_EVENT_HOT_KEY_PRESSED,
@@ -144,7 +166,7 @@ fn ensure_carbon_handler_installed() -> Result<(), PlatformError> {
         #[allow(unsafe_code)]
         // SAFETY: `GetEventDispatcherTarget` returns the process dispatcher target; the handler
         // function has `'static` lifetime and uses no raw `user_data` pointer.
-        let status = unsafe {
+        unsafe {
             InstallEventHandler(
                 GetEventDispatcherTarget(),
                 carbon_hotkey_callback,
@@ -153,14 +175,8 @@ fn ensure_carbon_handler_installed() -> Result<(), PlatformError> {
                 null_mut(),
                 &mut handler_ref,
             )
-        };
-        if status == 0 {
-            Ok(())
-        } else {
-            Err(status)
         }
-    });
-    result.map_err(|status| PlatformError::Hotkey(format!("InstallEventHandler failed ({status})")))
+    })
 }
 
 /// Probe whether macOS Carbon `RegisterEventHotKey` currently accepts `hotkey`.
@@ -872,5 +888,35 @@ mod tests {
             ),
             Some(HotkeyEvent::SecondaryToggle)
         );
+    }
+
+    #[test]
+    fn carbon_handler_install_retries_after_failure_and_caches_success() {
+        let installed = Mutex::new(false);
+        let mut calls = 0usize;
+
+        let err = ensure_carbon_handler_installed_with(&installed, || {
+            calls += 1;
+            -50
+        })
+        .unwrap_err();
+        assert!(err.to_string().contains("-50"));
+        assert!(!*lock_unpoisoned(&installed));
+        assert_eq!(calls, 1);
+
+        ensure_carbon_handler_installed_with(&installed, || {
+            calls += 1;
+            0
+        })
+        .unwrap();
+        assert!(*lock_unpoisoned(&installed));
+        assert_eq!(calls, 2);
+
+        ensure_carbon_handler_installed_with(&installed, || {
+            calls += 1;
+            -1
+        })
+        .unwrap();
+        assert_eq!(calls, 2);
     }
 }
