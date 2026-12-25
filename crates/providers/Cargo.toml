@@ -7,6 +7,9 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 
+[features]
+test-support = []
+
 [dependencies]
 bytes.workspace = true
 futures-util.workspace = true
@@ -20,6 +23,10 @@ tokio-tungstenite.workspace = true
 tokio-util.workspace = true
 tracing.workspace = true
 url.workspace = true
+
+[dev-dependencies]
+pulsescribe-providers = { path = ".", features = ["test-support"] }
+tempfile.workspace = true
 
 [lints]
 workspace = true

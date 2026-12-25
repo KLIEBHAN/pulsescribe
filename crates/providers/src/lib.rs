@@ -13,6 +13,8 @@ mod http;
 mod openai;
 pub mod openai_compatible;
 mod refine;
+#[cfg(feature = "test-support")]
+pub mod test_support;
 
 use std::path::PathBuf;
 use std::str::FromStr;

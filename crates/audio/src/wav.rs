@@ -194,13 +194,10 @@ mod tests {
             .fold(0.0_f32, f32::max);
         assert!(max_err < 1e-4, "max quantization error too high: {max_err}");
 
-        let path = std::env::temp_dir().join(format!(
-            "pulsescribe_audio_wav_test_{}.wav",
-            std::process::id()
-        ));
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("round_trip.wav");
         write_wav_i16(&path, &input, TARGET_SAMPLE_RATE, 1).unwrap();
         let from_disk = read_wav(&path).unwrap();
-        let _ = std::fs::remove_file(&path);
         assert_eq!(from_disk, decoded);
     }
 

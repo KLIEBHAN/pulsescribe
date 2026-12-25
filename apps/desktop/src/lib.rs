@@ -245,13 +245,8 @@ pub fn run() -> i32 {
         "PulseScribe desktop starting"
     );
     let platform = DaemonPlatform::native(true);
-    // `platform.clipboard` holds an unsized `dyn TranscriptClipboardBackend`, so
-    // `pulsescribe_core::lock_unpoisoned<T>` (which requires `T: Sized`) cannot wrap it yet.
-    let active_clipboard_file = platform
-        .clipboard
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .read_file();
+    let active_clipboard_file =
+        pulsescribe_core::lock_unpoisoned(platform.clipboard.as_ref()).read_file();
     let clip_dir = clipboard_audio_dir_for_config(&config_dir);
     match active_clipboard_file {
         Ok(preserve_path) => {

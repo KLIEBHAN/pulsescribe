@@ -38,6 +38,8 @@ tracing-subscriber = { workspace = true, optional = true }
 
 [dev-dependencies]
 futures-util.workspace = true
+pulsescribe-providers = { path = "../providers", features = ["test-support"] }
+tempfile.workspace = true
 tokio-tungstenite.workspace = true
 
 [lints]

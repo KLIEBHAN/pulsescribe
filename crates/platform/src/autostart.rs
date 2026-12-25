@@ -301,18 +301,6 @@ mod windows_imp {
 mod tests {
     use super::*;
     use std::fs;
-    use std::time::{SystemTime, UNIX_EPOCH};
-
-    fn temp_home(tag: &str) -> PathBuf {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let dir =
-            std::env::temp_dir().join(format!("ps-autostart-{tag}-{}-{nanos}", std::process::id()));
-        fs::create_dir_all(&dir).unwrap();
-        dir
-    }
 
     #[test]
     fn plist_escapes_xml_special_characters() {
@@ -325,47 +313,49 @@ mod tests {
 
     #[test]
     fn macos_tcc_guard_rejects_documents_desktop_downloads_and_allows_applications() {
-        let home = temp_home("tcc");
-        let docs_exe = home.join("Documents/PulseScribe.app/Contents/MacOS/pulsescribe-desktop");
-        let desktop_exe = home.join("Desktop/pulsescribe-desktop");
-        let downloads_exe = home.join("Downloads/pulsescribe-desktop");
+        let home = tempfile::tempdir().unwrap();
+        let docs_exe = home
+            .path()
+            .join("Documents/PulseScribe.app/Contents/MacOS/pulsescribe-desktop");
+        let desktop_exe = home.path().join("Desktop/pulsescribe-desktop");
+        let downloads_exe = home.path().join("Downloads/pulsescribe-desktop");
         let app_exe =
             PathBuf::from("/Applications/PulseScribe.app/Contents/MacOS/pulsescribe-desktop");
-        let workspace_exe = home.join("workspace/pulsescribe-desktop");
+        let workspace_exe = home.path().join("workspace/pulsescribe-desktop");
 
-        assert!(is_macos_tcc_protected_dir(&docs_exe, &home));
-        assert!(is_macos_tcc_protected_dir(&desktop_exe, &home));
-        assert!(is_macos_tcc_protected_dir(&downloads_exe, &home));
-        assert!(!is_macos_tcc_protected_dir(&app_exe, &home));
-        assert!(!is_macos_tcc_protected_dir(&workspace_exe, &home));
+        assert!(is_macos_tcc_protected_dir(&docs_exe, home.path()));
+        assert!(is_macos_tcc_protected_dir(&desktop_exe, home.path()));
+        assert!(is_macos_tcc_protected_dir(&downloads_exe, home.path()));
+        assert!(!is_macos_tcc_protected_dir(&app_exe, home.path()));
+        assert!(!is_macos_tcc_protected_dir(&workspace_exe, home.path()));
 
-        let err = set_macos_autostart_in(&home, &downloads_exe, true).unwrap_err();
+        let err = set_macos_autostart_in(home.path(), &downloads_exe, true).unwrap_err();
         assert!(err.to_string().contains("/Applications"));
-
-        let _ = fs::remove_dir_all(&home);
     }
 
     #[test]
     fn macos_launch_agent_toggle_writes_and_removes_plist_cleanly() {
-        let home = temp_home("toggle");
+        let home = tempfile::tempdir().unwrap();
         let exe = Path::new("/Applications/PulseScribe.app/Contents/MacOS/pulsescribe-desktop");
 
-        assert!(!get_macos_autostart_in(&home).enabled);
+        assert!(!get_macos_autostart_in(home.path()).enabled);
 
-        let enabled = set_macos_autostart_in(&home, exe, true).unwrap();
+        let enabled = set_macos_autostart_in(home.path(), exe, true).unwrap();
         assert!(enabled.supported);
         assert!(enabled.enabled);
-        let plist_path = macos_launch_agent_path(&home);
+        let plist_path = macos_launch_agent_path(home.path());
         let body = fs::read_to_string(&plist_path).unwrap();
         assert!(body.contains("/Applications/PulseScribe.app/Contents/MacOS/pulsescribe-desktop"));
 
-        let disabled = set_macos_autostart_in(&home, exe, false).unwrap();
+        let disabled = set_macos_autostart_in(home.path(), exe, false).unwrap();
         assert!(!disabled.enabled);
         assert!(!plist_path.exists());
 
         // Disabling again when already absent stays idempotent.
-        assert!(!set_macos_autostart_in(&home, exe, false).unwrap().enabled);
-
-        let _ = fs::remove_dir_all(&home);
+        assert!(
+            !set_macos_autostart_in(home.path(), exe, false)
+                .unwrap()
+                .enabled
+        );
     }
 }

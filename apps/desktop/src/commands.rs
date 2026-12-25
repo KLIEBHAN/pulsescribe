@@ -1896,25 +1896,11 @@ pub fn cancel_file_transcription(state: State<'_, DesktopState>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::{SystemTime, UNIX_EPOCH};
-
-    fn temp_dir(tag: &str) -> std::path::PathBuf {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let dir = std::env::temp_dir().join(format!(
-            "pulsescribe-desktop-{tag}-{}-{nanos}",
-            std::process::id()
-        ));
-        fs::create_dir_all(&dir).unwrap();
-        dir
-    }
 
     #[test]
     fn settings_payload_masks_api_keys_and_ignores_unset_templates() {
-        let dir = temp_dir("settings");
-        let store = PreferencesStore::new(&dir);
+        let dir = tempfile::tempdir().unwrap();
+        let store = PreferencesStore::new(dir.path());
         store
             .update_env_settings(&[
                 (
@@ -1966,8 +1952,6 @@ mod tests {
             .api_keys
             .insert("PATH".to_owned(), Some("/evil".to_owned()));
         assert!(build_env_updates(&bad_patch).is_err());
-
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

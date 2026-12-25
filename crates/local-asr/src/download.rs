@@ -717,35 +717,8 @@ impl Drop for PartFileGuard {
 mod tests {
     use super::*;
     use crate::catalog::resolve_model_spec;
-    use std::time::{SystemTime, UNIX_EPOCH};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
-
-    static DL_TEST_SEQ: AtomicU64 = AtomicU64::new(0);
-
-    struct TempDir(PathBuf);
-
-    impl TempDir {
-        fn new(tag: &str) -> Self {
-            let seq = DL_TEST_SEQ.fetch_add(1, Ordering::Relaxed);
-            let nanos = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap()
-                .as_nanos();
-            let path = std::env::temp_dir().join(format!(
-                "pulsescribe-local-dl-{tag}-{}-{nanos}-{seq}",
-                std::process::id()
-            ));
-            std::fs::create_dir_all(&path).unwrap();
-            Self(path)
-        }
-    }
-
-    impl Drop for TempDir {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
 
     async fn spawn_file_server(payloads: Vec<(&'static str, Vec<u8>)>) -> String {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -786,8 +759,8 @@ mod tests {
 
     #[tokio::test]
     async fn downloads_multi_file_model_reports_progress_and_caches_atomically() {
-        let dir = TempDir::new("canary");
-        let cache = ModelCache::new(dir.0.join("models"), None);
+        let dir = tempfile::tempdir().unwrap();
+        let cache = ModelCache::new(dir.path().join("models"), None);
         let canary = resolve_model_spec(Some("canary-1b-v2")).unwrap();
 
         let base_url = spawn_file_server(vec![
@@ -828,8 +801,8 @@ mod tests {
 
     #[tokio::test]
     async fn downloads_nested_subdirectory_model_files_atomically() {
-        let dir = TempDir::new("qwen3-nested");
-        let cache = ModelCache::new(dir.0.join("models"), None);
+        let dir = tempfile::tempdir().unwrap();
+        let cache = ModelCache::new(dir.path().join("models"), None);
         let qwen3 = resolve_model_spec(Some("qwen3-asr-0.6b")).unwrap();
 
         let base_url = spawn_file_server(vec![
@@ -858,11 +831,11 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn download_rejects_symlinked_subdirectory_without_writing_outside_cache() {
-        let dir = TempDir::new("qwen3-symlink-guard");
-        let cache = ModelCache::new(dir.0.join("models"), None);
+        let dir = tempfile::tempdir().unwrap();
+        let cache = ModelCache::new(dir.path().join("models"), None);
         let qwen3 = resolve_model_spec(Some("qwen3-asr-0.6b")).unwrap();
 
-        let external = dir.0.join("external_target");
+        let external = dir.path().join("external_target");
         std::fs::create_dir_all(&external).unwrap();
         let model_dir = cache.model_dir(qwen3);
         std::fs::create_dir_all(&model_dir).unwrap();
@@ -890,8 +863,8 @@ mod tests {
 
     #[tokio::test]
     async fn honors_pre_cancelled_and_final_callback_cancel_without_promoting_or_leaking_parts() {
-        let dir = TempDir::new("cancel");
-        let cache = ModelCache::new(dir.0.join("models"), None);
+        let dir = tempfile::tempdir().unwrap();
+        let cache = ModelCache::new(dir.path().join("models"), None);
         let tiny = resolve_model_spec(Some("tiny")).unwrap();
 
         // 1. Pre-cancelled.
@@ -932,8 +905,8 @@ mod tests {
 
     #[tokio::test]
     async fn concurrent_waiter_receives_peer_progress_without_starting_second_transfer() {
-        let dir = TempDir::new("peer-progress");
-        let cache = ModelCache::new(dir.0.join("models"), None);
+        let dir = tempfile::tempdir().unwrap();
+        let cache = ModelCache::new(dir.path().join("models"), None);
         let tiny = resolve_model_spec(Some("tiny")).unwrap();
 
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1047,8 +1020,8 @@ mod tests {
 
     #[tokio::test]
     async fn refreshes_stale_parakeet_ultra_without_marker_and_writes_revision_marker() {
-        let dir = TempDir::new("ultra-refresh");
-        let cache = ModelCache::new(dir.0.join("models"), None);
+        let dir = tempfile::tempdir().unwrap();
+        let cache = ModelCache::new(dir.path().join("models"), None);
         let ultra = resolve_model_spec(Some("parakeet-ultra")).unwrap();
 
         // Simulate a stale installation without a revision marker (including obsolete ONNX files

@@ -1046,12 +1046,6 @@ impl Drop for InFlightGuard<'_> {
 mod tests {
     use super::*;
 
-    fn temp_dir(tag: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("pulsescribe-upd-{tag}-{}", unique_suffix()));
-        fs::create_dir_all(&dir).unwrap();
-        dir
-    }
-
     #[test]
     fn detect_installed_target_ignores_cargo_dev_binaries() {
         let dev_bin = PathBuf::from("/Users/dev/pulsescribe/target/debug/pulsescribe-desktop");
@@ -1059,15 +1053,14 @@ mod tests {
 
         #[cfg(target_os = "macos")]
         {
-            let root = temp_dir("mac-target");
-            let app = root.join("PulseScribe.app");
+            let root = tempfile::tempdir().unwrap();
+            let app = root.path().join("PulseScribe.app");
             let macos = app.join("Contents/MacOS");
             fs::create_dir_all(&macos).unwrap();
             fs::write(app.join("Contents/Info.plist"), "<plist/>").unwrap();
             let bin = macos.join("pulsescribe-desktop");
             fs::write(&bin, b"bin").unwrap();
             assert_eq!(detect_installed_target_from_exe(&bin), Some(app));
-            let _ = fs::remove_dir_all(&root);
         }
     }
 
@@ -1080,31 +1073,29 @@ mod tests {
             "/private/var/folders/xx/AppTranslocation/ABC/d/PulseScribe.app"
         )));
 
-        let root = temp_dir("writable");
-        let app = root.join("PulseScribe.app");
+        let root = tempfile::tempdir().unwrap();
+        let app = root.path().join("PulseScribe.app");
         fs::create_dir_all(&app).unwrap();
         assert!(can_replace_mac(&app));
-        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
     fn verify_windows_pe_installer_rejects_non_pe_and_accepts_mz_header() {
-        let root = temp_dir("pe-check");
-        let bad = root.join("bad.exe");
+        let root = tempfile::tempdir().unwrap();
+        let bad = root.path().join("bad.exe");
         fs::write(&bad, vec![0x00u8; 120_000]).unwrap();
         assert!(verify_windows_pe_installer(&bad).is_err());
 
-        let small = root.join("small.exe");
+        let small = root.path().join("small.exe");
         fs::write(&small, b"MZshort").unwrap();
         assert!(verify_windows_pe_installer(&small).is_err());
 
-        let good = root.join("good.exe");
+        let good = root.path().join("good.exe");
         let mut bytes = vec![0x00u8; 120_000];
         bytes[0] = 0x4D;
         bytes[1] = 0x5A;
         fs::write(&good, bytes).unwrap();
         assert!(verify_windows_pe_installer(&good).is_ok());
-        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -1116,9 +1107,9 @@ mod tests {
             "expected not-ready error, got: {not_ready}"
         );
 
-        let root = temp_dir("begin-install-busy");
+        let root = tempfile::tempdir().unwrap();
         let listener: StateListener = Arc::new(|_| {});
-        ctrl.adopt(offer("2.2.0"), staged(&root, "2.2.0"), &listener);
+        ctrl.adopt(offer("2.2.0"), staged(root.path(), "2.2.0"), &listener);
         assert_eq!(ctrl.snapshot().status, UpdatePhase::Ready);
 
         let busy = ctrl.begin_install(true).unwrap_err();
@@ -1128,8 +1119,6 @@ mod tests {
         );
         assert_eq!(ctrl.snapshot().status, UpdatePhase::Ready);
         assert!(!ctrl.inner.lock().unwrap().installing);
-
-        let _ = fs::remove_dir_all(&root);
     }
 
     fn offer(version: &str) -> UpdateOffer {
@@ -1158,16 +1147,16 @@ mod tests {
 
     #[tokio::test]
     async fn a_ready_update_stays_until_a_newer_one_is_staged() {
-        let root = temp_dir("replace-ready");
+        let root = tempfile::tempdir().unwrap();
         let listener: StateListener = Arc::new(|_| {});
         let ctrl = UpdateController::with_target("2.15.0", None);
-        ctrl.adopt(offer("2.16.0"), staged(&root, "2.16.0"), &listener);
+        ctrl.adopt(offer("2.16.0"), staged(root.path(), "2.16.0"), &listener);
 
         let is_ready = |version: &str| {
             let snapshot = ctrl.snapshot();
             snapshot.status == UpdatePhase::Ready
                 && snapshot.latest_version.as_deref() == Some(version)
-                && root.join(version).is_dir()
+                && root.path().join(version).is_dir()
         };
 
         ctrl.replace_ready("2.16.0", Ok(Some(offer("2.16.0"))), &listener)
@@ -1184,27 +1173,26 @@ mod tests {
             .await;
         assert!(is_ready("2.16.0") && ctrl.last_check_failed());
 
-        ctrl.adopt(offer("2.17.0"), staged(&root, "2.17.0"), &listener);
-        assert!(is_ready("2.17.0") && !root.join("2.16.0").exists());
+        ctrl.adopt(offer("2.17.0"), staged(root.path(), "2.17.0"), &listener);
+        assert!(is_ready("2.17.0") && !root.path().join("2.16.0").exists());
 
         // The install helper is using the files of 2.17.0.
         ctrl.inner.lock().unwrap().installing = true;
-        ctrl.adopt(offer("2.18.0"), staged(&root, "2.18.0"), &listener);
-        assert!(is_ready("2.17.0") && !root.join("2.18.0").exists());
-        let _ = fs::remove_dir_all(&root);
+        ctrl.adopt(offer("2.18.0"), staged(root.path(), "2.18.0"), &listener);
+        assert!(is_ready("2.17.0") && !root.path().join("2.18.0").exists());
     }
 
     /// Starts the helper exactly like the app does; the installer and the app are stand-ins.
     #[cfg(target_os = "windows")]
     #[test]
     fn windows_helper_runs_the_installer_relaunches_the_app_and_cleans_up() {
-        let root = temp_dir("win-helper");
-        let app_dir = root.join("Pulse Scribe");
-        let work = root.join("work");
+        let root = tempfile::tempdir().unwrap();
+        let app_dir = root.path().join("Pulse Scribe");
+        let work = root.path().join("work");
         fs::create_dir_all(&app_dir).unwrap();
         fs::create_dir_all(&work).unwrap();
-        let arguments = root.join("arguments.txt");
-        let relaunched = root.join("relaunched.txt");
+        let arguments = root.path().join("arguments.txt");
+        let relaunched = root.path().join("relaunched.txt");
         let prepared = PreparedUpdate {
             package: work.join("setup.cmd"),
             target: app_dir.join("app.cmd"),
@@ -1240,7 +1228,6 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(100));
         }
         assert!(relaunched.exists(), "the app must be started again");
-        let _ = fs::remove_dir_all(&root);
     }
 
     #[cfg(target_os = "windows")]
@@ -1253,17 +1240,17 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn mac_swap_script_swaps_bundle_atomically_and_rolls_back_on_missing_new() {
-        let root = temp_dir("mac-swap");
-        let target = root.join("PulseScribe.app");
-        let work = root.join(".PulseScribe-update-test");
+        let root = tempfile::tempdir().unwrap();
+        let target = root.path().join("PulseScribe.app");
+        let work = root.path().join(".PulseScribe-update-test");
         let new_app = work.join("PulseScribe.app");
         fs::create_dir_all(&target).unwrap();
         fs::create_dir_all(&new_app).unwrap();
         fs::write(target.join("version.txt"), "2.1.0").unwrap();
         fs::write(new_app.join("version.txt"), "2.2.0").unwrap();
 
-        let opened_log = root.join("opened.log");
-        let fake_opener = root.join("fake_open.sh");
+        let opened_log = root.path().join("opened.log");
+        let fake_opener = root.path().join("fake_open.sh");
         fs::write(
             &fake_opener,
             format!("#!/bin/sh\necho \"$1\" >> \"{}\"\n", opened_log.display()),
@@ -1304,7 +1291,7 @@ mod tests {
         assert!(opened.contains(&target.display().to_string()));
 
         // Rollback test: missing new_app restores previous target and writes error.txt.
-        let work2 = root.join(".PulseScribe-update-fail");
+        let work2 = root.path().join(".PulseScribe-update-fail");
         fs::create_dir_all(&work2).unwrap();
         let missing_new = work2.join("Missing.app");
         let fail_status = Command::new("/bin/sh")
@@ -1325,7 +1312,5 @@ mod tests {
             "previous bundle must be restored on failure"
         );
         assert!(work2.join("error.txt").is_file());
-
-        let _ = fs::remove_dir_all(&root);
     }
 }

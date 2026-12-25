@@ -526,28 +526,18 @@ pub use imp::SingleInstanceGuard;
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use std::fs;
-    use std::path::PathBuf;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
-    use std::time::{Duration, SystemTime, UNIX_EPOCH};
-
-    fn temp_config_dir(tag: &str) -> PathBuf {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let dir = std::env::temp_dir().join(format!("ps-si-{tag}-{}-{nanos}", std::process::id()));
-        fs::create_dir_all(&dir).unwrap();
-        dir
-    }
+    use std::time::Duration;
 
     #[test]
     fn single_instance_blocks_duplicate_signals_existing_and_releases_on_drop() {
-        let dir_a = temp_config_dir("a");
-        let dir_b = temp_config_dir("b");
+        let dir_a = tempfile::tempdir().unwrap();
+        let dir_b = tempfile::tempdir().unwrap();
 
-        let mut guard_a = match SingleInstanceGuard::acquire(&dir_a).unwrap() {
+        let mut guard_a = match SingleInstanceGuard::acquire(dir_a.path()).unwrap() {
             SingleInstanceOutcome::Acquired(g) => g,
             SingleInstanceOutcome::AlreadyRunning => panic!("first acquire should succeed"),
         };
@@ -559,14 +549,14 @@ mod tests {
         });
 
         // Distinct config dir must acquire independently.
-        let guard_b = match SingleInstanceGuard::acquire(&dir_b).unwrap() {
+        let guard_b = match SingleInstanceGuard::acquire(dir_b.path()).unwrap() {
             SingleInstanceOutcome::Acquired(g) => g,
             SingleInstanceOutcome::AlreadyRunning => panic!("distinct config dir should acquire"),
         };
 
         // Second launch against `dir_a` must detect the running instance.
         assert!(matches!(
-            SingleInstanceGuard::acquire(&dir_a).unwrap(),
+            SingleInstanceGuard::acquire(dir_a.path()).unwrap(),
             SingleInstanceOutcome::AlreadyRunning
         ));
 
@@ -582,25 +572,22 @@ mod tests {
         drop(guard_b);
 
         // After clean drop, `dir_a` can be acquired again.
-        let reacquired = SingleInstanceGuard::acquire(&dir_a).unwrap();
+        let reacquired = SingleInstanceGuard::acquire(dir_a.path()).unwrap();
         assert!(matches!(reacquired, SingleInstanceOutcome::Acquired(_)));
         drop(reacquired);
-
-        let _ = fs::remove_dir_all(&dir_a);
-        let _ = fs::remove_dir_all(&dir_b);
     }
 
     #[test]
     fn early_activation_before_listener_start_is_preserved() {
-        let dir = temp_config_dir("early");
-        let mut guard = match SingleInstanceGuard::acquire(&dir).unwrap() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut guard = match SingleInstanceGuard::acquire(dir.path()).unwrap() {
             SingleInstanceOutcome::Acquired(g) => g,
             SingleInstanceOutcome::AlreadyRunning => panic!("first acquire should succeed"),
         };
 
         // Signal from a second launch BEFORE the listener thread starts.
         assert!(matches!(
-            SingleInstanceGuard::acquire(&dir).unwrap(),
+            SingleInstanceGuard::acquire(dir.path()).unwrap(),
             SingleInstanceOutcome::AlreadyRunning
         ));
 
@@ -619,7 +606,6 @@ mod tests {
         assert_eq!(activations.load(Ordering::SeqCst), 1);
 
         drop(guard);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[cfg(unix)]
@@ -630,8 +616,9 @@ mod tests {
         let mode_of =
             |path: &std::path::Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
 
-        let base = temp_config_dir("long");
+        let base = tempfile::tempdir().unwrap();
         let long_dir = base
+            .path()
             .join("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
             .join("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")
             .join("cfg");
@@ -656,7 +643,6 @@ mod tests {
         drop(guard);
         assert!(!socket_path.exists());
         let _ = fs::remove_dir_all(&fallback_dir);
-        let _ = fs::remove_dir_all(&base);
     }
 
     #[cfg(unix)]
@@ -667,14 +653,15 @@ mod tests {
         let mode_of =
             |path: &std::path::Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
 
-        let base = temp_config_dir("long-symlink");
+        let base = tempfile::tempdir().unwrap();
         let long_dir = base
+            .path()
             .join("cccccccccccccccccccccccccccccccccccccccc")
             .join("dddddddddddddddddddddddddddddddddddddddd")
             .join("cfg");
         fs::create_dir_all(&long_dir).unwrap();
 
-        let victim_dir = base.join("victim");
+        let victim_dir = base.path().join("victim");
         fs::create_dir_all(&victim_dir).unwrap();
         fs::set_permissions(&victim_dir, fs::Permissions::from_mode(0o755)).unwrap();
 
@@ -699,6 +686,5 @@ mod tests {
         assert!(!victim_dir.join("s.sock").exists());
 
         let _ = fs::remove_file(&fallback_dir);
-        let _ = fs::remove_dir_all(&base);
     }
 }

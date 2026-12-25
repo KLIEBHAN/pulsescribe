@@ -685,26 +685,15 @@ fn load_coreml_parakeet_engine(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::fs;
-    use std::sync::atomic::AtomicU64;
-    use std::time::{SystemTime, UNIX_EPOCH};
-
-    static MGR_TEST_SEQ: AtomicU64 = AtomicU64::new(0);
 
     #[test]
     fn manager_reports_unknown_streaming_missing_and_cancelled_cleanly() {
-        let seq = MGR_TEST_SEQ.fetch_add(1, Ordering::Relaxed);
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let dir = std::env::temp_dir().join(format!(
-            "pulsescribe-local-mgr-{}-{nanos}-{seq}",
-            std::process::id()
-        ));
-        fs::create_dir_all(&dir).unwrap();
+        let dir = tempfile::tempdir().unwrap();
 
-        let mgr = LocalAsrManager::with_cache(&dir, ModelCache::new(dir.join("models"), None));
+        let mgr = LocalAsrManager::with_cache(
+            dir.path(),
+            ModelCache::new(dir.path().join("models"), None),
+        );
 
         assert!(matches!(
             mgr.acquire_engine(Some("no-such-model"), None, None),
@@ -783,7 +772,5 @@ mod tests {
         mgr.unload_streaming_preview();
         mgr.unload();
         assert_eq!(mgr.loaded_model_id(), None);
-
-        let _ = fs::remove_dir_all(&dir);
     }
 }
