@@ -507,6 +507,78 @@ async fn in_process_test_dictation_and_env_config_hot_reload() {
 }
 
 #[tokio::test]
+async fn env_edit_immediately_after_spawn_triggers_config_reloaded() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(PreferencesStore::new(dir.path()));
+    fs::write(
+        store.paths().env_file(),
+        "PULSESCRIBE_TOGGLE_HOTKEY=f19\nPULSESCRIBE_HOLD_HOTKEY=fn\n",
+    )
+    .unwrap();
+
+    let clipboard = Arc::new(Mutex::new(RecordingClipboard::default()));
+    let hotkeys = Arc::new(StubHotkeyBackend::default());
+    let platform = DaemonPlatform {
+        app_detector: Arc::new(StubAppDetector::new("Wizard", "PulseScribe Wizard")),
+        sound: Arc::new(StubSoundPlayer::default()),
+        hotkeys: Arc::clone(&hotkeys) as Arc<dyn HotkeyBackend>,
+        permissions: Arc::new(DefaultPermissionsChecker),
+        clipboard: Arc::clone(&clipboard) as Arc<Mutex<dyn TranscriptClipboardBackend + Send>>,
+        platform_kind: PlatformKind::Windows,
+    };
+
+    let config = DaemonConfig {
+        hotkeys: HotkeyBinding::new(Some("f19".into()), Some("fn".into())),
+        timings: fast_timings(),
+        ..DaemonConfig::default()
+    };
+
+    let runtime = DaemonRuntime::spawn(
+        Arc::clone(&store),
+        config,
+        platform,
+        Arc::new(FakeDictationBackend::new(FakeBackendBehavior::ReturnText(
+            "Unused".into(),
+        ))),
+        DaemonRuntimeOptions {
+            enable_reload_watcher: true,
+            reload_poll_interval: Duration::from_millis(50),
+            ..DaemonRuntimeOptions::default()
+        },
+    )
+    .await;
+
+    let handle = runtime.handle();
+    let mut events = handle.subscribe();
+
+    // Immediately overwrite `.env` with no delay or intermediate work to catch startup races
+    // where `ReloadTracker::new` has not yet captured the initial baseline before `spawn` returns.
+    fs::write(
+        store.paths().env_file(),
+        "PULSESCRIBE_TOGGLE_HOTKEY=ctrl+alt+r\nPULSESCRIBE_HOLD_HOTKEY=ctrl+win\n",
+    )
+    .unwrap();
+
+    tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            if let Ok(DaemonEvent::ConfigReloaded) = events.recv().await {
+                break;
+            }
+        }
+    })
+    .await
+    .expect("ConfigReloaded event should fire after immediate post-spawn .env edit");
+
+    assert_eq!(
+        handle.config().hotkeys,
+        HotkeyBinding::new(Some("ctrl+alt+r".into()), Some("ctrl+win".into()))
+    );
+    assert!(hotkeys.registered_bindings().len() >= 2);
+
+    runtime.shutdown().await;
+}
+
+#[tokio::test]
 async fn watchdog_timeout_and_mid_capture_failure_cancel_active_sessions_cleanly() {
     let dir = tempfile::tempdir().unwrap();
     let store = Arc::new(PreferencesStore::new(dir.path()));

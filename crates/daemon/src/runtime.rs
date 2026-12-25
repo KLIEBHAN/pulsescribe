@@ -393,52 +393,55 @@ impl DaemonRuntime {
         let (reload_shutdown_tx, mut reload_shutdown_rx) = watch::channel(false);
         let reload_task = if options.enable_reload_watcher {
             let tracker_paths = store.paths().clone();
-            let reload_cmd_tx = cmd_tx.clone();
-            let interval = options.reload_poll_interval.max(Duration::from_millis(50));
-            Some(tokio::spawn(async move {
-                let mut tracker =
-                    tokio::task::spawn_blocking(move || ReloadTracker::new(&tracker_paths))
-                        .await
-                        .ok();
-                let mut ticker = tokio::time::interval(interval);
-                ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-                // Consume initial immediate tick so startup doesn't trigger a redundant poll.
-                ticker.tick().await;
-                loop {
-                    tokio::select! {
-                        biased;
-                        changed = reload_shutdown_rx.changed() => {
-                            if changed.is_err() || *reload_shutdown_rx.borrow() {
-                                break;
-                            }
-                        }
-                        _ = ticker.tick() => {
-                            if *reload_shutdown_rx.borrow() {
-                                break;
-                            }
-                            let Some(mut current) = tracker.take() else {
-                                break;
-                            };
-                            let res = tokio::task::spawn_blocking(move || {
-                                let changed = current.poll_changed();
-                                (current, changed)
-                            })
-                            .await;
-                            match res {
-                                Ok((updated, changed)) => {
-                                    tracker = Some(updated);
-                                    if changed
-                                        && reload_cmd_tx.send(RuntimeCommand::ReloadConfig).is_err()
-                                    {
-                                        break;
-                                    }
+            // Capture the initial `.env` baseline before `spawn` returns so immediate post-spawn
+            // edits are never absorbed into the baseline snapshot.
+            let initial_tracker =
+                tokio::task::spawn_blocking(move || ReloadTracker::new(&tracker_paths))
+                    .await
+                    .ok();
+            initial_tracker.map(|mut tracker| {
+                let reload_cmd_tx = cmd_tx.clone();
+                let interval = options.reload_poll_interval.max(Duration::from_millis(50));
+                tokio::spawn(async move {
+                    let mut ticker = tokio::time::interval(interval);
+                    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+                    // Consume initial immediate tick so startup doesn't trigger a redundant poll.
+                    ticker.tick().await;
+                    loop {
+                        tokio::select! {
+                            biased;
+                            changed = reload_shutdown_rx.changed() => {
+                                if changed.is_err() || *reload_shutdown_rx.borrow() {
+                                    break;
                                 }
-                                Err(_) => break,
+                            }
+                            _ = ticker.tick() => {
+                                if *reload_shutdown_rx.borrow() {
+                                    break;
+                                }
+                                let res = tokio::task::spawn_blocking(move || {
+                                    let changed = tracker.poll_changed();
+                                    (tracker, changed)
+                                })
+                                .await;
+                                match res {
+                                    Ok((updated, changed)) => {
+                                        tracker = updated;
+                                        if changed
+                                            && reload_cmd_tx
+                                                .send(RuntimeCommand::ReloadConfig)
+                                                .is_err()
+                                        {
+                                            break;
+                                        }
+                                    }
+                                    Err(_) => break,
+                                }
                             }
                         }
                     }
-                }
-            }))
+                })
+            })
         } else {
             None
         };
