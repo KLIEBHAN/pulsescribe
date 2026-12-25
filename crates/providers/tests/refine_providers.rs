@@ -299,9 +299,27 @@ async fn maybe_refine_returns_original_on_error_empty_response_or_blank_transcri
         "Originaltext"
     );
 
-    // Blank LLM output also falls back cleanly to original transcript.
-    let (empty_url, _rx2) =
-        spawn_json_mock(200, r#"{"choices":[{"message":{"content":"   "}}]}"#).await;
+    // Blank LLM output with `finish_reason: "stop"` returns `Ok("")`, so `maybe_refine`
+    // genuinely exercises its empty-text fallback arm rather than the `Err` arm.
+    let (empty_ok_url, _rx2) = spawn_json_mock(
+        200,
+        r#"{"choices":[{"finish_reason":"stop","message":{"content":"   "}}]}"#,
+    )
+    .await;
+    let empty_ok_provider = LlmRefineProvider::with_base_url(
+        build_http_client().unwrap(),
+        RefineProviderKind::Groq,
+        empty_ok_url,
+        "gsk-test",
+    )
+    .unwrap();
+    assert_eq!(empty_ok_provider.refine(&req, &prompts).await.unwrap(), "");
+
+    let (empty_url, _rx3) = spawn_json_mock(
+        200,
+        r#"{"choices":[{"finish_reason":"stop","message":{"content":"   "}}]}"#,
+    )
+    .await;
     let empty_provider = LlmRefineProvider::with_base_url(
         build_http_client().unwrap(),
         RefineProviderKind::Groq,
@@ -313,6 +331,18 @@ async fn maybe_refine_returns_original_on_error_empty_response_or_blank_transcri
         maybe_refine(Some(&empty_provider), &req, &prompts, true).await,
         "Originaltext"
     );
+
+    // Blank content without `finish_reason: "stop"` is rejected as `Err`.
+    let (non_stop_url, _rx4) =
+        spawn_json_mock(200, r#"{"choices":[{"message":{"content":"   "}}]}"#).await;
+    let non_stop_provider = LlmRefineProvider::with_base_url(
+        build_http_client().unwrap(),
+        RefineProviderKind::Groq,
+        non_stop_url,
+        "gsk-test",
+    )
+    .unwrap();
+    assert!(non_stop_provider.refine(&req, &prompts).await.is_err());
 
     // Disabled refine returns original even without provider.
     assert_eq!(

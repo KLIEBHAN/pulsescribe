@@ -201,6 +201,7 @@ pub(crate) fn audio_mime_for_path(path: &Path) -> &'static str {
         Some("flac") => "audio/flac",
         Some("webm") => "audio/webm",
         Some("opus") => "audio/opus",
+        Some("aac") => "audio/aac",
         _ => "application/octet-stream",
     }
 }
@@ -431,5 +432,25 @@ mod tests {
             "wss://REDACTED@proxy.example:8443/v1/listen?[REDACTED]"
         );
         assert_eq!(redact_url_for_debug("not a url"), "[INVALID_URL]");
+    }
+
+    #[test]
+    fn audio_mime_for_path_maps_supported_extensions_including_aac() {
+        for (file, expected) in [
+            ("clip.wav", "audio/wav"),
+            ("clip.mp3", "audio/mpeg"),
+            ("clip.m4a", "audio/mp4"),
+            ("clip.mp4", "audio/mp4"),
+            ("clip.ogg", "audio/ogg"),
+            ("clip.oga", "audio/ogg"),
+            ("clip.flac", "audio/flac"),
+            ("clip.webm", "audio/webm"),
+            ("clip.opus", "audio/opus"),
+            ("clip.aac", "audio/aac"),
+            ("clip.AAC", "audio/aac"),
+            ("clip.unknown", "application/octet-stream"),
+        ] {
+            assert_eq!(audio_mime_for_path(Path::new(file)), expected, "{file}");
+        }
     }
 }

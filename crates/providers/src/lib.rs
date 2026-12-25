@@ -395,4 +395,41 @@ mod tests {
             assert!(debug.contains("[REDACTED]"));
         }
     }
+
+    #[test]
+    fn provider_debug_output_redacts_base_url_credentials_and_query() {
+        let client = build_http_client().unwrap();
+        let secret_url = "https://user:secret@host.example/v1?token=abc";
+        let providers = [
+            CloudProvider::OpenAi(
+                OpenAiProvider::with_base_url(client.clone(), secret_url, "sk-key").unwrap(),
+            ),
+            CloudProvider::Groq(
+                GroqProvider::with_base_url(client.clone(), secret_url, "gsk-key").unwrap(),
+            ),
+            CloudProvider::Deepgram(
+                DeepgramRestProvider::with_base_url(client.clone(), secret_url, "dg-key").unwrap(),
+            ),
+            CloudProvider::OpenAiCompatible(
+                OpenAiCompatibleProvider::new(
+                    client,
+                    secret_url,
+                    Some("compat-key".to_string()),
+                    None,
+                )
+                .unwrap(),
+            ),
+        ];
+
+        for provider in &providers {
+            let debug = format!("{provider:?}");
+            assert!(!debug.contains("user:secret"), "{debug}");
+            assert!(!debug.contains("secret"), "{debug}");
+            assert!(!debug.contains("token=abc"), "{debug}");
+            assert!(
+                debug.contains("https://REDACTED@host.example/v1?[REDACTED]"),
+                "{debug}"
+            );
+        }
+    }
 }

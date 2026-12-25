@@ -358,9 +358,54 @@ async fn server_error_frame_returns_websocket_error_without_waiting_for_finalize
     match err {
         ProviderError::WebSocket { provider, detail } => {
             assert_eq!(provider, "deepgram");
+            assert!(detail.contains("INVALID_AUTH"));
             assert!(detail.contains("Invalid credentials"));
         }
         other => panic!("expected ProviderError::WebSocket, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn http_error_handshake_maps_to_api_status() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut buf = [0u8; 2048];
+        let _ = socket.read(&mut buf).await;
+        let body = r#"{"err_code":"INVALID_AUTH","err_msg":"Invalid credentials"}"#;
+        let resp = format!(
+            "HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        let _ = socket.write_all(resp.as_bytes()).await;
+        let _ = socket.shutdown().await;
+    });
+
+    let client =
+        DeepgramStreamClient::with_ws_url(format!("ws://{addr}/v1/listen"), "bad-key").unwrap();
+    let config = DeepgramStreamConfig::default().with_timeouts(fast_timeouts());
+    let (_audio_tx, audio_rx) = mpsc::channel(2);
+
+    let err = client
+        .transcribe_stream(&config, audio_rx, None)
+        .await
+        .unwrap_err();
+    server.await.unwrap();
+
+    match err {
+        ProviderError::ApiStatus {
+            provider,
+            status,
+            body,
+        } => {
+            assert_eq!(provider, "deepgram");
+            assert_eq!(status, 401);
+            assert!(body.contains("INVALID_AUTH"));
+        }
+        other => panic!("expected ProviderError::ApiStatus, got {other:?}"),
     }
 }
 

@@ -18,7 +18,7 @@ use url::Url;
 
 use crate::http::{
     format_vocabulary_prompt_with_budget, is_loopback_url, join_base_url, parse_json_text_field,
-    post_multipart_transcription, read_checked_response, read_env_non_empty,
+    post_multipart_transcription, read_checked_response, read_env_non_empty, redact_url_for_debug,
     validate_header_secret, MultipartTranscriptionParams, PromptBudget,
 };
 use crate::{
@@ -167,7 +167,7 @@ pub struct OpenAiCompatibleProvider {
 impl fmt::Debug for OpenAiCompatibleProvider {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("OpenAiCompatibleProvider")
-            .field("base_url", &self.base_url)
+            .field("base_url", &redact_url_for_debug(&self.base_url))
             .field("api_key", &self.api_key.as_ref().map(|_| "[REDACTED]"))
             .field("default_model", &self.default_model)
             .finish_non_exhaustive()
