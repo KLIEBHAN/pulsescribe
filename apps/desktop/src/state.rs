@@ -173,6 +173,7 @@ impl DesktopState {
     }
 
     /// Keep a file opened from Finder until the transcription window picks it up.
+    #[cfg(target_os = "macos")]
     pub fn set_opened_audio_file(&self, path: PathBuf) {
         *self
             .opened_audio_file
