@@ -166,9 +166,11 @@ pub async fn read_http_request(socket: &mut TcpStream) -> CapturedHttpRequest {
         let mut body = buffered;
         while body.len() < len {
             let n = socket.read(&mut buf).await.expect("read HTTP body");
-            if n == 0 {
-                break;
-            }
+            assert!(
+                n > 0,
+                "connection closed before HTTP body completed ({} of {len} bytes read)",
+                body.len()
+            );
             body.extend_from_slice(&buf[..n]);
         }
         body.truncate(len);
@@ -331,5 +333,25 @@ mod tests {
         assert_eq!(captured.method, "POST");
         assert_eq!(captured.target, "/v1/upload");
         assert_eq!(captured.body_text(), "hello world");
+    }
+
+    #[tokio::test]
+    #[should_panic(expected = "before HTTP body completed")]
+    async fn rejects_truncated_content_length_body_on_early_eof() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let client = tokio::spawn(async move {
+            let mut stream = TcpStream::connect(addr).await.unwrap();
+            stream
+                .write_all(b"POST /v1/echo HTTP/1.1\r\nContent-Length: 10\r\n\r\nabc")
+                .await
+                .unwrap();
+            let _ = stream.shutdown().await;
+        });
+
+        let (mut server, _) = listener.accept().await.unwrap();
+        let _ = read_http_request(&mut server).await;
+        let _ = client.await;
     }
 }
