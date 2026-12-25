@@ -222,24 +222,16 @@ mod tests {
 
         let mode_of = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
 
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let root = std::env::temp_dir().join(format!(
-            "pulsescribe-core-paths-{}-{nanos}",
-            std::process::id()
-        ));
-        fs::create_dir_all(&root).unwrap();
-        fs::set_permissions(&root, fs::Permissions::from_mode(0o755)).unwrap();
+        let root = tempfile::tempdir().unwrap();
+        fs::set_permissions(root.path(), fs::Permissions::from_mode(0o755)).unwrap();
 
-        let paths = AppPaths::from_home(&root);
+        let paths = AppPaths::from_home(root.path());
         let config_dir = paths.config_dir();
 
         // 1. Fresh creation creates ~/.pulsescribe with 0700 without altering parent permissions.
         paths.ensure_config_dir().unwrap();
         assert_eq!(mode_of(config_dir), 0o700);
-        assert_eq!(mode_of(&root), 0o755);
+        assert_eq!(mode_of(root.path()), 0o755);
 
         // 2. Existing 0755 directory is tightened to 0700.
         fs::set_permissions(config_dir, fs::Permissions::from_mode(0o755)).unwrap();
@@ -258,18 +250,16 @@ mod tests {
         fs::set_permissions(config_dir, fs::Permissions::from_mode(0o700)).unwrap();
 
         // 4. ensure_logs_dir secures both config_dir and logs_dir.
-        let logs_root = root.join("nested-home");
+        let logs_root = root.path().join("nested-home");
         let logs_paths = AppPaths::from_home(&logs_root);
         logs_paths.ensure_logs_dir().unwrap();
         assert_eq!(mode_of(logs_paths.config_dir()), 0o700);
         assert_eq!(mode_of(&logs_paths.logs_dir()), 0o700);
 
         // 5. Existing regular file at target path fails with AlreadyExists.
-        let file_obstacle = root.join("not-a-dir");
+        let file_obstacle = root.path().join("not-a-dir");
         fs::write(&file_obstacle, "obstacle").unwrap();
         let err = ensure_private_dir(&file_obstacle).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::AlreadyExists);
-
-        let _ = fs::remove_dir_all(&root);
     }
 }

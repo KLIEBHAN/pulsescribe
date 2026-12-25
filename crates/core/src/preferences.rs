@@ -308,24 +308,16 @@ fn coerce_bool_preference(raw: Option<&Value>, default: bool) -> bool {
 mod tests {
     use super::*;
     use crate::env::keys::PULSESCRIBE_MODE;
-    use std::time::{SystemTime, UNIX_EPOCH};
 
-    fn unique_store(tag: &str) -> (PreferencesStore, PathBuf) {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let dir = std::env::temp_dir().join(format!(
-            "pulsescribe-core-prefs-{tag}-{}-{nanos}",
-            std::process::id()
-        ));
-        fs::create_dir_all(&dir).unwrap();
-        (PreferencesStore::new(&dir), dir)
+    fn temp_store() -> (PreferencesStore, tempfile::TempDir) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = PreferencesStore::new(dir.path());
+        (store, dir)
     }
 
     #[test]
     fn onboarding_completion_requires_both_done_step_and_env_file() {
-        let (store, dir) = unique_store("onboarding");
+        let (store, _dir) = temp_store();
 
         assert_eq!(store.get_onboarding_step(), OnboardingStep::ChooseGoal);
         assert!(!store.is_onboarding_complete());
@@ -353,13 +345,11 @@ mod tests {
         );
         store.set_onboarding_choice(None).unwrap();
         assert_eq!(store.get_onboarding_choice(), None);
-
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn preferences_preserve_unknown_keys_and_recover_from_corrupt_json() {
-        let (store, dir) = unique_store("preserve");
+        let (store, _dir) = temp_store();
         fs::write(store.paths().preferences_file(), r#"{"future_key": 123}"#).unwrap();
 
         store.set_onboarding_step(OnboardingStep::Done).unwrap();
@@ -375,8 +365,6 @@ mod tests {
         fs::write(store.paths().preferences_file(), "{not valid json").unwrap();
         store.invalidate_preferences_cache();
         assert!(store.load_preferences().is_empty());
-
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -384,7 +372,7 @@ mod tests {
         use std::sync::Arc;
         use std::thread;
 
-        let (store, dir) = unique_store("concurrent");
+        let (store, _dir) = temp_store();
         let store = Arc::new(store);
         store
             .update_env_settings(&[("REMOVED_KEY".to_string(), Some("secret".to_string()))])
@@ -431,8 +419,6 @@ mod tests {
             Some("local")
         );
         assert_eq!(store.get_env_setting("REMOVED_KEY"), None);
-
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[cfg(unix)]
@@ -443,14 +429,8 @@ mod tests {
         let mode_of =
             |path: &std::path::Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
 
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let dir = std::env::temp_dir().join(format!(
-            "pulsescribe-core-prefs-perms-{}-{nanos}",
-            std::process::id()
-        ));
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("config");
         let store = PreferencesStore::new(&dir);
         let prefs_path = store.paths().preferences_file();
         let env_path = store.paths().env_file();
@@ -505,7 +485,5 @@ mod tests {
         } else {
             fs::set_permissions(&env_path, fs::Permissions::from_mode(0o600)).unwrap();
         }
-
-        let _ = fs::remove_dir_all(&dir);
     }
 }

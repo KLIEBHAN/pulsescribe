@@ -512,28 +512,281 @@ pub fn render_env_lines(lines: &[String]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::PathBuf;
-    use std::time::{SystemTime, UNIX_EPOCH};
 
-    fn unique_dir(tag: &str) -> PathBuf {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let dir = std::env::temp_dir().join(format!(
-            "pulsescribe-core-env-{tag}-{}-{nanos}",
-            std::process::id()
-        ));
-        fs::create_dir_all(&dir).unwrap();
-        dir
+    #[test]
+    fn parse_bool_handles_truthy_falsy_and_invalid_values() {
+        let cases = [
+            (None, None),
+            (Some(""), None),
+            (Some("   "), None),
+            (Some("1"), Some(true)),
+            (Some("true"), Some(true)),
+            (Some("TRUE"), Some(true)),
+            (Some(" yes "), Some(true)),
+            (Some("On"), Some(true)),
+            (Some("0"), Some(false)),
+            (Some("false"), Some(false)),
+            (Some("FALSE"), Some(false)),
+            (Some(" no "), Some(false)),
+            (Some("Off"), Some(false)),
+            (Some("maybe"), None),
+            (Some("2"), None),
+        ];
+
+        for (input, expected) in cases {
+            assert_eq!(parse_bool(input), expected, "input={input:?}");
+        }
+    }
+
+    #[test]
+    fn parse_env_line_handles_export_quotes_escapes_and_comments() {
+        let cases: &[(&str, Option<(&str, &str)>)] = &[
+            ("", None),
+            ("   # comment", None),
+            ("NO_EQUALS", None),
+            ("=missing_key", None),
+            ("KEY=value", Some(("KEY", "value"))),
+            ("KEY=", Some(("KEY", ""))),
+            ("  export MODE = local  ", Some(("MODE", "local"))),
+            ("export MODE = \"local\" # keep", Some(("MODE", "local"))),
+            ("export MODE = \"\" # keep", Some(("MODE", ""))),
+            (
+                "MIC='Bob\\'s #1 \"USB\" \\\\Mic' # inline",
+                Some(("MIC", "Bob's #1 \"USB\" \\Mic")),
+            ),
+            ("HASH_NO_SPACE=abc#def", Some(("HASH_NO_SPACE", "abc#def"))),
+            (
+                "HASH_WITH_SPACE=abc # trailing comment",
+                Some(("HASH_WITH_SPACE", "abc")),
+            ),
+            (
+                "QUOTED_HASH=\"abc # kept\" # trailing",
+                Some(("QUOTED_HASH", "abc # kept")),
+            ),
+        ];
+
+        for &(input, expected) in cases {
+            let expected = expected.map(|(k, v)| (k.to_string(), v.to_string()));
+            assert_eq!(parse_env_line(input), expected, "input={input:?}");
+        }
+    }
+
+    #[test]
+    fn apply_env_updates_preserves_formatting_duplicates_and_order() {
+        struct Case<'a> {
+            name: &'a str,
+            lines: &'a [&'a str],
+            updates: &'a [(&'a str, Option<&'a str>)],
+            preserve_following_duplicates: bool,
+            expected_lines: &'a [&'a str],
+            expected_changed: bool,
+        }
+
+        let cases = [
+            Case {
+                name: "single-unchanged-preserves-format-and-dup",
+                lines: &["export MODE = \"local\" # keep", "MODE=legacy"],
+                updates: &[("MODE", Some("local"))],
+                preserve_following_duplicates: true,
+                expected_lines: &["export MODE = \"local\" # keep", "MODE=legacy"],
+                expected_changed: false,
+            },
+            Case {
+                name: "batch-unchanged-canonicalizes-and-dedupes",
+                lines: &["export MODE = \"local\" # keep", "MODE=legacy"],
+                updates: &[("MODE", Some("local"))],
+                preserve_following_duplicates: false,
+                expected_lines: &["MODE=local"],
+                expected_changed: true,
+            },
+            Case {
+                name: "single-changed-updates-first-keeps-dup",
+                lines: &["export MODE = \"old\"", "# keep", "MODE=legacy"],
+                updates: &[("MODE", Some("local"))],
+                preserve_following_duplicates: true,
+                expected_lines: &["MODE=local", "# keep", "MODE=legacy"],
+                expected_changed: true,
+            },
+            Case {
+                name: "batch-changed-collapses-dup",
+                lines: &["export MODE = \"old\"", "# keep", "MODE=legacy"],
+                updates: &[("MODE", Some("local"))],
+                preserve_following_duplicates: false,
+                expected_lines: &["MODE=local", "# keep"],
+                expected_changed: true,
+            },
+            Case {
+                name: "single-empty-value-not-deletion",
+                lines: &["MODE=old", "MODE=legacy"],
+                updates: &[("MODE", Some(""))],
+                preserve_following_duplicates: true,
+                expected_lines: &["MODE=", "MODE=legacy"],
+                expected_changed: true,
+            },
+            Case {
+                name: "batch-deletion-removes-all-matching",
+                lines: &[
+                    "# keep",
+                    "MODE=old",
+                    "MODE=legacy",
+                    "OTHER=first",
+                    "OTHER=second",
+                ],
+                updates: &[("MODE", None)],
+                preserve_following_duplicates: false,
+                expected_lines: &["# keep", "OTHER=first", "OTHER=second"],
+                expected_changed: true,
+            },
+            Case {
+                name: "batch-absent-deletion-is-noop",
+                lines: &["# keep", "OTHER=first"],
+                updates: &[("MODE", None)],
+                preserve_following_duplicates: false,
+                expected_lines: &["# keep", "OTHER=first"],
+                expected_changed: false,
+            },
+            Case {
+                name: "batch-append-empty-value",
+                lines: &["# keep", "OTHER=value"],
+                updates: &[("MODE", Some(""))],
+                preserve_following_duplicates: false,
+                expected_lines: &["# keep", "OTHER=value", "MODE="],
+                expected_changed: true,
+            },
+            Case {
+                name: "batch-multi-key-order",
+                lines: &["PULSESCRIBE_HOTKEY=f18", "PULSESCRIBE_HOLD_HOTKEY=fn"],
+                updates: &[
+                    ("PULSESCRIBE_TOGGLE_HOTKEY", Some("f19")),
+                    ("PULSESCRIBE_HOTKEY", None),
+                    ("PULSESCRIBE_HOTKEY_MODE", None),
+                ],
+                preserve_following_duplicates: false,
+                expected_lines: &[
+                    "PULSESCRIBE_HOLD_HOTKEY=fn",
+                    "PULSESCRIBE_TOGGLE_HOTKEY=f19",
+                ],
+                expected_changed: true,
+            },
+            Case {
+                name: "quoted-key-deletion",
+                lines: &["'OPENAI_API_KEY'=secret", "OTHER=1"],
+                updates: &[("OPENAI_API_KEY", None)],
+                preserve_following_duplicates: false,
+                expected_lines: &["OTHER=1"],
+                expected_changed: true,
+            },
+            Case {
+                name: "quoted-key-replacement",
+                lines: &["'OPENAI_API_KEY'=old"],
+                updates: &[("OPENAI_API_KEY", Some("new"))],
+                preserve_following_duplicates: false,
+                expected_lines: &["OPENAI_API_KEY=new"],
+                expected_changed: true,
+            },
+            Case {
+                name: "quoted-key-single-unchanged",
+                lines: &["'OPENAI_API_KEY'=same"],
+                updates: &[("OPENAI_API_KEY", Some("same"))],
+                preserve_following_duplicates: true,
+                expected_lines: &["'OPENAI_API_KEY'=same"],
+                expected_changed: false,
+            },
+            Case {
+                name: "export-tab-key-replacement",
+                lines: &["export\tMODE=old"],
+                updates: &[("MODE", Some("local"))],
+                preserve_following_duplicates: false,
+                expected_lines: &["MODE=local"],
+                expected_changed: true,
+            },
+        ];
+
+        for case in cases {
+            let lines: Vec<String> = case.lines.iter().map(|s| (*s).to_string()).collect();
+            let updates: Vec<(String, Option<String>)> = case
+                .updates
+                .iter()
+                .map(|(k, v)| ((*k).to_string(), v.map(ToOwned::to_owned)))
+                .collect();
+            let (actual_lines, actual_changed) =
+                apply_env_updates_to_lines(&lines, &updates, case.preserve_following_duplicates)
+                    .unwrap_or_else(|err| panic!("case '{}' failed: {err}", case.name));
+            let expected_lines: Vec<String> = case
+                .expected_lines
+                .iter()
+                .map(|s| (*s).to_string())
+                .collect();
+            assert_eq!(actual_lines, expected_lines, "case '{}'", case.name);
+            assert_eq!(
+                actual_changed, case.expected_changed,
+                "changed flag mismatch for case '{}'",
+                case.name
+            );
+        }
+    }
+
+    #[test]
+    fn parse_dotenv_str_resolves_variables_precedence_and_literal_input_device() {
+        let process_env = BTreeMap::from([
+            ("BASE".to_string(), "from-proc-base".to_string()),
+            (
+                "PULSESCRIBE_TEST_PROC_VAR".to_string(),
+                "from-proc".to_string(),
+            ),
+        ]);
+        let content = concat!(
+            "BASE=actual-key\n",
+            "GROQ_API_KEY=${BASE}\n",
+            "CHAINED=${GROQ_API_KEY}-suffix\n",
+            "FROM_PROC=${PULSESCRIBE_TEST_PROC_VAR}\n",
+            "WITH_DEFAULT=${PULSESCRIBE_TEST_UNSET:-fallback}\n",
+            "UNSET_PLAIN=${PULSESCRIBE_TEST_UNSET}\n",
+            "SINGLE_EXP='${BASE}'\n",
+            "DOUBLE_EXP=\"${BASE}\"\n",
+            "BARE_DOLLAR=$BASE\n",
+            "'QUOTED_KEY'=quoted-val\n",
+            "PULSESCRIBE_APP_CONTEXTS={\"Slack\": \"chat\"}\n",
+            "JSON_WITH_COMMENT={\"a\": \"b\"} # comment\n",
+            "UNQUOTED_APOSTROPHE=Bob's Mic # comment\n",
+            "PULSESCRIBE_INPUT_DEVICE=USB ${PULSESCRIBE_TEST_PROC_VAR}\n",
+        );
+
+        let expected = BTreeMap::from([
+            ("BARE_DOLLAR".to_string(), "$BASE".to_string()),
+            ("BASE".to_string(), "actual-key".to_string()),
+            ("CHAINED".to_string(), "actual-key-suffix".to_string()),
+            ("DOUBLE_EXP".to_string(), "actual-key".to_string()),
+            ("FROM_PROC".to_string(), "from-proc".to_string()),
+            ("GROQ_API_KEY".to_string(), "actual-key".to_string()),
+            (
+                "JSON_WITH_COMMENT".to_string(),
+                "{\"a\": \"b\"}".to_string(),
+            ),
+            (
+                "PULSESCRIBE_APP_CONTEXTS".to_string(),
+                "{\"Slack\": \"chat\"}".to_string(),
+            ),
+            (
+                "PULSESCRIBE_INPUT_DEVICE".to_string(),
+                "USB ${PULSESCRIBE_TEST_PROC_VAR}".to_string(),
+            ),
+            ("QUOTED_KEY".to_string(), "quoted-val".to_string()),
+            ("SINGLE_EXP".to_string(), "actual-key".to_string()),
+            ("UNQUOTED_APOSTROPHE".to_string(), "Bob's Mic".to_string()),
+            ("UNSET_PLAIN".to_string(), String::new()),
+            ("WITH_DEFAULT".to_string(), "fallback".to_string()),
+        ]);
+
+        assert_eq!(parse_dotenv_str(content, &process_env), expected);
     }
 
     #[test]
     fn precedence_is_process_gt_user_gt_local_on_startup_and_files_win_on_reload() {
-        let root = unique_dir("precedence");
-        let user_dir = root.join("user");
+        let root = tempfile::tempdir().unwrap();
+        let user_dir = root.path().join("user");
         fs::create_dir_all(&user_dir).unwrap();
-        let local_env = root.join("local.env");
+        let local_env = root.path().join("local.env");
 
         fs::write(&local_env, "A=local\nB=local\nC=local\n").unwrap();
         fs::write(user_dir.join(".env"), "B=user\nC=user\n").unwrap();
@@ -553,8 +806,6 @@ mod tests {
         assert_eq!(reload.get("B").map(String::as_str), Some("user"));
         assert_eq!(reload.get("C").map(String::as_str), Some("user"));
         assert_eq!(reload.get("UNRELATED").map(String::as_str), Some("keep"));
-
-        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]

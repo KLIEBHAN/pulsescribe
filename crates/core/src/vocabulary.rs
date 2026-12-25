@@ -469,19 +469,83 @@ impl VocabularyStore {
 mod tests {
     use super::*;
     use std::fs;
-    use std::time::{SystemTime, UNIX_EPOCH};
 
-    fn unique_store(tag: &str) -> (VocabularyStore, PathBuf) {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let dir = std::env::temp_dir().join(format!(
-            "pulsescribe-core-vocab-{tag}-{}-{nanos}",
-            std::process::id()
-        ));
-        fs::create_dir_all(&dir).unwrap();
-        (VocabularyStore::new(&dir), dir)
+    fn temp_store() -> (VocabularyStore, tempfile::TempDir) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = VocabularyStore::new(dir.path());
+        (store, dir)
+    }
+
+    #[test]
+    fn parse_vocabulary_text_handles_normalization_unknown_keys_and_invalid_inputs() {
+        let cases: &[(&str, &str, Value, &[&str])] = &[
+            (
+                "valid-with-extra-nonstrings-and-dups",
+                r#"{"keywords": ["  PulseScribe  ", "pulsescribe", "", "   ", 42, true, null, "Deepgram"], "custom_meta": {"version": 1}}"#,
+                serde_json::json!({
+                    "keywords": ["PulseScribe", "Deepgram"],
+                    "custom_meta": {"version": 1}
+                }),
+                &[
+                    "3 keywords are not text and are ignored.",
+                    "1 duplicate keywords found.",
+                ],
+            ),
+            (
+                "missing-keywords-key",
+                r#"{"custom_meta": "kept"}"#,
+                serde_json::json!({"custom_meta": "kept", "keywords": []}),
+                &[],
+            ),
+            (
+                "null-keywords",
+                r#"{"keywords": null}"#,
+                serde_json::json!({"keywords": []}),
+                &[],
+            ),
+            (
+                "non-list-keywords",
+                r#"{"keywords": "not-a-list"}"#,
+                serde_json::json!({"keywords": []}),
+                &["'keywords' must be a list."],
+            ),
+            (
+                "non-object-json",
+                r#"["PulseScribe"]"#,
+                serde_json::json!({"keywords": []}),
+                &["The vocabulary file must be a JSON object."],
+            ),
+            (
+                "invalid-json",
+                "{broken json",
+                serde_json::json!({"keywords": []}),
+                &["The vocabulary file is not valid JSON."],
+            ),
+            (
+                "bom-prefixed-json-falls-back",
+                "\u{feff}{\"keywords\": [\"PulseScribe\"]}",
+                serde_json::json!({"keywords": []}),
+                &["The vocabulary file is not valid JSON."],
+            ),
+            (
+                "json-with-comment-falls-back",
+                "{\"keywords\": [] /* comment */}",
+                serde_json::json!({"keywords": []}),
+                &["The vocabulary file is not valid JSON."],
+            ),
+        ];
+
+        for &(name, input, ref expected_value, expected_issues) in cases {
+            let (actual_data, actual_issues) = parse_vocabulary_text(input);
+            let expected_data = expected_value
+                .as_object()
+                .expect("expected_value must be a JSON object")
+                .clone();
+            let expected_issues: Vec<String> =
+                expected_issues.iter().map(|s| (*s).to_string()).collect();
+            assert_eq!(actual_data, expected_data, "case '{name}'");
+            assert_eq!(actual_issues, expected_issues, "case '{name}'");
+        }
     }
 
     #[test]
@@ -502,6 +566,15 @@ mod tests {
         assert_eq!(analysis.issues, vec!["4 duplicate keywords found."]);
         assert!(!analysis.exceeds_local_limit);
         assert!(!analysis.exceeds_deepgram_limit);
+
+        let over_local_terms: Vec<String> = (0..51).map(|i| format!("term{i}")).collect();
+        let over_local = analyze_vocabulary_text(Some(&over_local_terms.join(",")));
+        assert!(over_local.exceeds_local_limit);
+        assert!(!over_local.exceeds_deepgram_limit);
+        assert_eq!(
+            over_local.issues,
+            vec!["51 keywords: Local uses at most 50."]
+        );
 
         let many: Vec<String> = (0..101).map(|i| format!("term{i}")).collect();
         let over_deepgram = analyze_vocabulary_text(Some(&many.join(",")));
@@ -532,7 +605,7 @@ mod tests {
 
     #[test]
     fn store_preserves_extra_fields_skips_noop_and_handles_corrupt_files() {
-        let (store, dir) = unique_store("store");
+        let (store, _dir) = temp_store();
         assert!(store.load_keywords().is_empty());
         assert!(store.load_state().issues.is_empty());
 
@@ -587,8 +660,6 @@ mod tests {
         assert!(repaired.keywords().is_empty());
         assert!(repaired.issues.is_empty());
         assert!(store.load_state().issues.is_empty());
-
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[cfg(unix)]
@@ -596,7 +667,7 @@ mod tests {
     fn save_sets_0600_and_enforces_mode_before_noop_and_preserves_unreadable_files() {
         use std::os::unix::fs::PermissionsExt;
 
-        let (store, dir) = unique_store("perms");
+        let (store, dir) = temp_store();
         let path = store.paths().vocabulary_file();
 
         // Matching content with loose 0644 mode must NOT take the no-op shortcut.
@@ -605,7 +676,7 @@ mod tests {
 
         let saved = store.save_state(&["PulseScribe"]).unwrap();
         assert_eq!(saved.signature, None);
-        let dir_mode = fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
+        let dir_mode = fs::metadata(dir.path()).unwrap().permissions().mode() & 0o777;
         assert_eq!(dir_mode, 0o700);
         let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600);
@@ -641,7 +712,5 @@ mod tests {
         } else {
             fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
         }
-
-        let _ = fs::remove_dir_all(&dir);
     }
 }

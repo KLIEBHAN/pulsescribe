@@ -75,25 +75,11 @@ fn create_unique_temp_file(parent: &Path, file_name: &str) -> io::Result<(File, 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::{SystemTime, UNIX_EPOCH};
-
-    fn unique_test_dir(tag: &str) -> PathBuf {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let dir = std::env::temp_dir().join(format!(
-            "pulsescribe-core-atomic-{tag}-{}-{nanos}",
-            std::process::id()
-        ));
-        fs::create_dir_all(&dir).unwrap();
-        dir
-    }
 
     #[test]
     fn write_text_atomic_restricted_creates_parents_and_overwrites_cleanly() {
-        let root = unique_test_dir("overwrite");
-        let target = root.join("nested").join("config.txt");
+        let root = tempfile::tempdir().unwrap();
+        let target = root.path().join("nested").join("config.txt");
 
         write_text_atomic_restricted(&target, "first\n").unwrap();
         assert_eq!(fs::read_to_string(&target).unwrap(), "first\n");
@@ -106,8 +92,6 @@ mod tests {
             .map(|e| e.unwrap().file_name())
             .collect();
         assert_eq!(leftovers.len(), 1);
-
-        let _ = fs::remove_dir_all(&root);
     }
 
     #[cfg(unix)]
@@ -115,13 +99,11 @@ mod tests {
     fn write_text_atomic_restricted_sets_0600_mode() {
         use std::os::unix::fs::PermissionsExt;
 
-        let root = unique_test_dir("restricted");
-        let target = root.join(".env");
+        let root = tempfile::tempdir().unwrap();
+        let target = root.path().join(".env");
 
         write_text_atomic_restricted(&target, "SECRET=1\n").unwrap();
         let mode = fs::metadata(&target).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600);
-
-        let _ = fs::remove_dir_all(&root);
     }
 }

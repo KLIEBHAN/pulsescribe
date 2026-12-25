@@ -90,24 +90,7 @@ pub fn load_ui_language_pref(store: &PreferencesStore) -> (&'static str, UiLangu
 
 #[cfg(test)]
 mod tests {
-    use std::fs;
-    use std::path::PathBuf;
-    use std::time::{SystemTime, UNIX_EPOCH};
-
     use super::*;
-
-    fn unique_dir(tag: &str) -> PathBuf {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let dir = std::env::temp_dir().join(format!(
-            "pulsescribe-core-ui-lang-{tag}-{}-{nanos}",
-            std::process::id()
-        ));
-        fs::create_dir_all(&dir).unwrap();
-        dir
-    }
 
     #[test]
     fn normalize_ui_language_pref_handles_locales_names_and_fallbacks() {
@@ -155,8 +138,8 @@ mod tests {
 
     #[test]
     fn load_ui_language_pref_reads_persisted_preference_and_cached_hint() {
-        let dir = unique_dir("load");
-        let store = PreferencesStore::new(&dir);
+        let dir = tempfile::tempdir().unwrap();
+        let store = PreferencesStore::new(dir.path());
 
         // Missing file defaults to "system".
         let (pref, _) = load_ui_language_pref(&store);
@@ -202,7 +185,5 @@ mod tests {
             })
             .unwrap();
         assert_eq!(load_ui_language_pref(&store), ("de", UiLanguage::De));
-
-        let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -548,7 +548,217 @@ mod tests {
     }
 
     #[test]
-    fn macos_validation_short_circuits_unchanged_and_handles_carbon_fallback() {
+    fn validate_macos_hotkey_change_covers_conflicts_permissions_and_carbon_fallback() {
+        struct Case<'a> {
+            name: &'a str,
+            kind: HotkeyKind,
+            hotkey: &'a str,
+            toggle_current: &'a str,
+            hold_current: &'a str,
+            replace_other: bool,
+            input_monitoring_allowed: bool,
+            carbon_ok: bool,
+            expected_normalized: &'a str,
+            expected_level: HotkeyValidationLevel,
+            expected_message: Option<&'a str>,
+        }
+
+        let cases = [
+            Case {
+                name: "empty",
+                kind: HotkeyKind::Toggle,
+                hotkey: "   ",
+                toggle_current: "f19",
+                hold_current: "fn",
+                replace_other: false,
+                input_monitoring_allowed: true,
+                carbon_ok: true,
+                expected_normalized: "",
+                expected_level: HotkeyValidationLevel::Error,
+                expected_message: Some("The hotkey is empty."),
+            },
+            Case {
+                name: "same-as-other",
+                kind: HotkeyKind::Toggle,
+                hotkey: "fn",
+                toggle_current: "f19",
+                hold_current: "fn",
+                replace_other: false,
+                input_monitoring_allowed: true,
+                carbon_ok: true,
+                expected_normalized: "fn",
+                expected_level: HotkeyValidationLevel::Error,
+                expected_message: Some("Toggle and Hold can't use the same hotkey."),
+            },
+            Case {
+                name: "overlap-other",
+                kind: HotkeyKind::Toggle,
+                hotkey: "cmd+r",
+                toggle_current: "f19",
+                hold_current: "cmd+shift+r",
+                replace_other: false,
+                input_monitoring_allowed: true,
+                carbon_ok: true,
+                expected_normalized: "cmd+r",
+                expected_level: HotkeyValidationLevel::Error,
+                expected_message: Some("Toggle and Hold can't overlap."),
+            },
+            Case {
+                name: "replace-other-skips-conflict",
+                kind: HotkeyKind::Toggle,
+                hotkey: "cmd+r",
+                toggle_current: "",
+                hold_current: "cmd+shift+r",
+                replace_other: true,
+                input_monitoring_allowed: false,
+                carbon_ok: true,
+                expected_normalized: "cmd+r",
+                expected_level: HotkeyValidationLevel::Ok,
+                expected_message: None,
+            },
+            Case {
+                name: "unchanged-current-short-circuits",
+                kind: HotkeyKind::Toggle,
+                hotkey: " F19 ",
+                toggle_current: "f19",
+                hold_current: "fn",
+                replace_other: false,
+                input_monitoring_allowed: false,
+                carbon_ok: false,
+                expected_normalized: "f19",
+                expected_level: HotkeyValidationLevel::Ok,
+                expected_message: None,
+            },
+            Case {
+                name: "hold-requires-input-monitoring",
+                kind: HotkeyKind::Hold,
+                hotkey: "f18",
+                toggle_current: "f19",
+                hold_current: "",
+                replace_other: false,
+                input_monitoring_allowed: false,
+                carbon_ok: true,
+                expected_normalized: "f18",
+                expected_level: HotkeyValidationLevel::Error,
+                expected_message: Some(
+                    "This hotkey needs Input Monitoring (System Settings → Privacy & Security).",
+                ),
+            },
+            Case {
+                name: "special-toggle-requires-input-monitoring",
+                kind: HotkeyKind::Toggle,
+                hotkey: "capslock",
+                toggle_current: "f19",
+                hold_current: "",
+                replace_other: false,
+                input_monitoring_allowed: false,
+                carbon_ok: true,
+                expected_normalized: "capslock",
+                expected_level: HotkeyValidationLevel::Error,
+                expected_message: Some(
+                    "This hotkey needs Input Monitoring (System Settings → Privacy & Security).",
+                ),
+            },
+            Case {
+                name: "special-toggle-allowed-with-input-monitoring",
+                kind: HotkeyKind::Toggle,
+                hotkey: "fn",
+                toggle_current: "f19",
+                hold_current: "",
+                replace_other: false,
+                input_monitoring_allowed: true,
+                carbon_ok: false,
+                expected_normalized: "fn",
+                expected_level: HotkeyValidationLevel::Ok,
+                expected_message: None,
+            },
+            Case {
+                name: "invalid-hotkey-error",
+                kind: HotkeyKind::Toggle,
+                hotkey: "super+r",
+                toggle_current: "f19",
+                hold_current: "",
+                replace_other: false,
+                input_monitoring_allowed: true,
+                carbon_ok: true,
+                expected_normalized: "super+r",
+                expected_level: HotkeyValidationLevel::Error,
+                expected_message: Some("Unknown modifier: super"),
+            },
+            Case {
+                name: "carbon-blocked-with-input-monitoring-warns",
+                kind: HotkeyKind::Toggle,
+                hotkey: "cmd+space",
+                toggle_current: "f19",
+                hold_current: "",
+                replace_other: false,
+                input_monitoring_allowed: true,
+                carbon_ok: false,
+                expected_normalized: "cmd+space",
+                expected_level: HotkeyValidationLevel::Warning,
+                expected_message: Some(
+                    "macOS blocks this combination as a global hotkey. PulseScribe uses Input Monitoring instead.",
+                ),
+            },
+            Case {
+                name: "carbon-blocked-without-input-monitoring-errors",
+                kind: HotkeyKind::Toggle,
+                hotkey: "cmd+space",
+                toggle_current: "f19",
+                hold_current: "",
+                replace_other: false,
+                input_monitoring_allowed: false,
+                carbon_ok: false,
+                expected_normalized: "cmd+space",
+                expected_level: HotkeyValidationLevel::Error,
+                expected_message: Some(
+                    "macOS blocks this combination as a global hotkey. Allow Input Monitoring or choose another hotkey.",
+                ),
+            },
+            Case {
+                name: "carbon-accepted-ok",
+                kind: HotkeyKind::Toggle,
+                hotkey: "cmd+shift+r",
+                toggle_current: "f19",
+                hold_current: "",
+                replace_other: false,
+                input_monitoring_allowed: false,
+                carbon_ok: true,
+                expected_normalized: "cmd+shift+r",
+                expected_level: HotkeyValidationLevel::Ok,
+                expected_message: None,
+            },
+        ];
+
+        for case in cases {
+            let ctx = HotkeyValidationContext {
+                toggle_current: case.toggle_current.to_string(),
+                hold_current: case.hold_current.to_string(),
+                replace_other: case.replace_other,
+                input_monitoring_allowed: case.input_monitoring_allowed,
+            };
+            let result = validate_macos_hotkey_change(case.kind, Some(case.hotkey), &ctx, |_| {
+                case.carbon_ok
+            });
+            assert_eq!(
+                result.normalized, case.expected_normalized,
+                "normalized mismatch for '{}'",
+                case.name
+            );
+            assert_eq!(
+                result.level, case.expected_level,
+                "level mismatch for '{}'",
+                case.name
+            );
+            assert_eq!(
+                result.message.as_deref(),
+                case.expected_message,
+                "message mismatch for '{}'",
+                case.name
+            );
+        }
+
+        // Unchanged hotkey must return immediately without probing Carbon.
         let mut probed = false;
         let unchanged = validate_macos_hotkey_change(
             HotkeyKind::Toggle,
@@ -566,41 +776,5 @@ mod tests {
         );
         assert_eq!(unchanged.level, HotkeyValidationLevel::Ok);
         assert!(!probed, "unchanged hotkey must not invoke Carbon probe");
-
-        let blocked_with_im = validate_macos_hotkey_change(
-            HotkeyKind::Toggle,
-            Some("cmd+space"),
-            &HotkeyValidationContext {
-                input_monitoring_allowed: true,
-                ..Default::default()
-            },
-            |_| false,
-        );
-        assert_eq!(blocked_with_im.level, HotkeyValidationLevel::Warning);
-
-        let blocked_without_im = validate_macos_hotkey_change(
-            HotkeyKind::Toggle,
-            Some("cmd+space"),
-            &HotkeyValidationContext {
-                input_monitoring_allowed: false,
-                ..Default::default()
-            },
-            |_| false,
-        );
-        assert_eq!(blocked_without_im.level, HotkeyValidationLevel::Error);
-
-        // replace_other clears the opposite slot conflict.
-        let replaced = validate_macos_hotkey_change(
-            HotkeyKind::Toggle,
-            Some("cmd+r"),
-            &HotkeyValidationContext {
-                toggle_current: String::new(),
-                hold_current: "cmd+shift+r".to_string(),
-                replace_other: true,
-                input_monitoring_allowed: false,
-            },
-            |_| true,
-        );
-        assert_eq!(replaced.level, HotkeyValidationLevel::Ok);
     }
 }

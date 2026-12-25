@@ -563,24 +563,16 @@ fn ensure_clean_jsonl_tail_locked(history_file: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::{SystemTime, UNIX_EPOCH};
 
-    fn unique_store(tag: &str, max_bytes: usize) -> (HistoryStore, PathBuf) {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let dir = std::env::temp_dir().join(format!(
-            "pulsescribe-core-history-{tag}-{}-{nanos}",
-            std::process::id()
-        ));
-        fs::create_dir_all(&dir).unwrap();
-        (HistoryStore::with_max_size_bytes(&dir, max_bytes), dir)
+    fn temp_store(max_bytes: usize) -> (HistoryStore, tempfile::TempDir) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = HistoryStore::with_max_size_bytes(dir.path(), max_bytes);
+        (store, dir)
     }
 
     #[test]
     fn save_load_delete_and_clear_roundtrip() {
-        let (store, dir) = unique_store("roundtrip", MAX_HISTORY_SIZE_BYTES);
+        let (store, _dir) = temp_store(MAX_HISTORY_SIZE_BYTES);
 
         let empty_outcome = store
             .save_transcript("   \n\t  ", Some("local"), None, false, None)
@@ -630,13 +622,11 @@ mod tests {
         assert!(store.get_recent_transcripts(10).is_empty());
         // Idempotent clear on absent file.
         store.clear().unwrap();
-
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn save_recovers_unterminated_complete_and_truncated_jsonl_tails() {
-        let (store, dir) = unique_store("tail-recovery", MAX_HISTORY_SIZE_BYTES);
+        let (store, _dir) = temp_store(MAX_HISTORY_SIZE_BYTES);
         let path = store.paths().history_file();
 
         // Case 1: complete JSON object missing its trailing newline -> delimited, both kept.
@@ -668,8 +658,6 @@ mod tests {
         assert_eq!(recent2[0].text, "after-truncated");
         assert_eq!(recent2[1].text, "after-complete");
         assert_eq!(recent2[2].text, "unterminated-complete");
-
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[cfg(unix)]
@@ -677,15 +665,15 @@ mod tests {
     fn save_reports_committed_entry_separately_when_rotation_cannot_create_temp_file() {
         use std::os::unix::fs::PermissionsExt;
 
-        let (store, dir) = unique_store("rotation-warning", 90);
+        let (store, dir) = temp_store(90);
         store
             .save_transcript("first-entry-padding-text", Some("local"), None, false, None)
             .unwrap();
 
         // Lock directory against creating new temp files while keeping history.jsonl writable.
-        fs::set_permissions(&dir, fs::Permissions::from_mode(0o500)).unwrap();
-        let can_create_in_dir = File::create(dir.join(".perm-probe")).is_ok();
-        let _ = fs::remove_file(dir.join(".perm-probe"));
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o500)).unwrap();
+        let can_create_in_dir = File::create(dir.path().join(".perm-probe")).is_ok();
+        let _ = fs::remove_file(dir.path().join(".perm-probe"));
         if !can_create_in_dir {
             let outcome = store
                 .save_transcript(
@@ -703,7 +691,7 @@ mod tests {
             assert_eq!(recent[0].text, "second-entry-triggers-rotation");
 
             // Restoring directory permissions allows rotation to succeed.
-            fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+            fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
             assert!(store
                 .rotate_if_needed_locked(&store.paths().history_file())
                 .unwrap());
@@ -711,15 +699,13 @@ mod tests {
             assert_eq!(after_rotate.len(), 1);
             assert_eq!(after_rotate[0].text, "second-entry-triggers-rotation");
         } else {
-            fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+            fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
         }
-
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn rotation_keeps_newest_entries_and_preserves_oversized_single_entry() {
-        let (store, dir) = unique_store("rotate", 180);
+        let (store, _dir) = temp_store(180);
 
         for i in 0..6 {
             let entry = TranscriptEntry::with_timestamp(
@@ -751,13 +737,11 @@ mod tests {
         let after_huge = store.get_recent_transcripts(10);
         assert_eq!(after_huge.len(), 1);
         assert_eq!(after_huge[0].text.len(), 300);
-
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn tail_read_falls_back_to_full_read_when_tail_contains_only_invalid_lines() {
-        let (store, dir) = unique_store("fallback", MAX_HISTORY_SIZE_BYTES);
+        let (store, _dir) = temp_store(MAX_HISTORY_SIZE_BYTES);
         let mut lines = vec![
             r#"{"timestamp":"2026-11-21T09:00:00","text":"valid-older"}"#.to_string(),
             r#"{"timestamp":"2026-11-21T09:01:00","text":"valid-newer"}"#.to_string(),
@@ -772,8 +756,6 @@ mod tests {
         assert_eq!(recent.len(), 2);
         assert_eq!(recent[0].text, "valid-newer");
         assert_eq!(recent[1].text, "valid-older");
-
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -781,7 +763,7 @@ mod tests {
         use std::sync::Arc;
         use std::thread;
 
-        let (store, dir) = unique_store("concurrent", 1024);
+        let (store, _dir) = temp_store(1024);
         let store = Arc::new(store);
         let handles: Vec<_> = (0..4)
             .map(|id| {
@@ -813,8 +795,6 @@ mod tests {
                 "corrupt JSONL line: {line:?}"
             );
         }
-
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[cfg(unix)]
@@ -825,7 +805,7 @@ mod tests {
         let mode_of = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
 
         // 1. Fresh creation via save_transcript sets 0600 immediately.
-        let (store, dir) = unique_store("perms-0600", 300);
+        let (store, _dir) = temp_store(300);
         let history_path = store.paths().history_file();
         store
             .save_transcript("first transcript", Some("local"), Some("de"), false, None)
@@ -875,7 +855,5 @@ mod tests {
         assert_eq!(mode_of(&history_path), 0o644);
         assert!(store.rotate_if_needed_locked(&history_path).unwrap());
         assert_eq!(mode_of(&history_path), 0o600);
-
-        let _ = fs::remove_dir_all(&dir);
     }
 }
