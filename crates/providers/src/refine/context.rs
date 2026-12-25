@@ -5,12 +5,10 @@
 
 use std::collections::BTreeMap;
 
+use pulsescribe_core::env::keys::{PULSESCRIBE_APP_CONTEXTS, PULSESCRIBE_CONTEXT};
 use pulsescribe_core::prompts::{PromptsConfig, KNOWN_CONTEXTS};
 
 use crate::http::read_env_non_empty;
-
-const CONTEXT_ENV_VAR: &str = "PULSESCRIBE_CONTEXT";
-const APP_CONTEXTS_ENV_VAR: &str = "PULSESCRIBE_APP_CONTEXTS";
 
 /// Indicates where a detected refinement context originated.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -188,8 +186,8 @@ pub(crate) fn detect_context_from_env(
     frontmost_app: Option<&str>,
     prompts: &PromptsConfig,
 ) -> DetectedContext {
-    let env_context = read_env_non_empty(CONTEXT_ENV_VAR);
-    let env_app_contexts = read_env_non_empty(APP_CONTEXTS_ENV_VAR)
+    let env_context = read_env_non_empty(PULSESCRIBE_CONTEXT);
+    let env_app_contexts = read_env_non_empty(PULSESCRIBE_APP_CONTEXTS)
         .map(|raw| parse_app_contexts_json(&raw))
         .unwrap_or_default();
 

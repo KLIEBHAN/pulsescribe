@@ -3,12 +3,13 @@
 
 use std::fmt;
 
+use pulsescribe_core::env::keys::OPENAI_API_KEY;
 use reqwest::Client;
 
 use crate::http::{
-    format_vocabulary_prompt_with_budget, join_base_url, parse_json_text_field,
-    post_multipart_transcription, read_env_non_empty, redact_url_for_debug, validate_header_secret,
-    MultipartTranscriptionParams, PromptBudget, WHISPER_PROMPT_MAX_UTF8_BYTES,
+    format_vocabulary_prompt_with_budget, parse_json_text_field, post_multipart_transcription,
+    resolve_model, MultipartTranscriptionParams, PromptBudget, RestEndpointConfig,
+    AUDIO_TRANSCRIPTIONS_PATH, WHISPER_PROMPT_MAX_UTF8_BYTES,
 };
 use crate::openai_compatible::MAX_PROMPT_CHARS;
 use crate::{
@@ -16,7 +17,8 @@ use crate::{
     DEFAULT_OPENAI_MODEL, OPENAI_API_BASE_URL,
 };
 
-pub(crate) const OPENAI_API_KEY_ENV_VAR: &str = "OPENAI_API_KEY";
+const MISSING_API_KEY_MSG: &str =
+    "OPENAI_API_KEY nicht gesetzt. Bitte `export OPENAI_API_KEY='sk-...'` ausführen.";
 
 const JSON_ONLY_MODEL_PREFIXES: &[&str] = &["gpt-4o-transcribe", "gpt-4o-mini-transcribe"];
 const UNSUPPORTED_PROMPT_MODEL_PREFIXES: &[&str] = &["gpt-4o-transcribe-diarize"];
@@ -70,17 +72,12 @@ fn resolve_api_response_format(
 /// OpenAI `/v1/audio/transcriptions` provider.
 #[derive(Clone)]
 pub struct OpenAiProvider {
-    client: Client,
-    base_url: String,
-    api_key: String,
+    endpoint: RestEndpointConfig,
 }
 
 impl fmt::Debug for OpenAiProvider {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("OpenAiProvider")
-            .field("base_url", &redact_url_for_debug(&self.base_url))
-            .field("api_key", &"[REDACTED]")
-            .finish_non_exhaustive()
+        self.endpoint.debug_fmt("OpenAiProvider", f)
     }
 }
 
@@ -98,33 +95,29 @@ impl OpenAiProvider {
         base_url: impl Into<String>,
         api_key: impl Into<String>,
     ) -> Result<Self, ProviderError> {
-        let base_url = base_url.into().trim().to_string();
-        let api_key = api_key.into().trim().to_string();
-        if api_key.is_empty() {
-            return Err(ProviderError::MissingConfig(
-                "OPENAI_API_KEY nicht gesetzt. Bitte `export OPENAI_API_KEY='sk-...'` ausführen."
-                    .to_string(),
-            ));
-        }
-        validate_header_secret(OPENAI_API_KEY_ENV_VAR, &api_key)?;
-        // Validate URL shape up front so callers get immediate feedback.
-        let _ = join_base_url(&base_url, &["audio", "transcriptions"])?;
         Ok(Self {
-            client,
-            base_url,
-            api_key,
+            endpoint: RestEndpointConfig::new(
+                client,
+                base_url,
+                AUDIO_TRANSCRIPTIONS_PATH,
+                OPENAI_API_KEY,
+                MISSING_API_KEY_MSG,
+                api_key,
+            )?,
         })
     }
 
     /// Create an OpenAI provider reading `OPENAI_API_KEY` from the environment.
     pub fn from_env(client: Client) -> Result<Self, ProviderError> {
-        let api_key = read_env_non_empty(OPENAI_API_KEY_ENV_VAR).ok_or_else(|| {
-            ProviderError::MissingConfig(
-                "OPENAI_API_KEY nicht gesetzt. Bitte `export OPENAI_API_KEY='sk-...'` ausführen."
-                    .to_string(),
-            )
-        })?;
-        Self::new(client, api_key)
+        Ok(Self {
+            endpoint: RestEndpointConfig::from_env(
+                client,
+                OPENAI_API_BASE_URL,
+                AUDIO_TRANSCRIPTIONS_PATH,
+                OPENAI_API_KEY,
+                MISSING_API_KEY_MSG,
+            )?,
+        })
     }
 
     /// Transcribe an audio file via OpenAI's `/audio/transcriptions` endpoint.
@@ -132,12 +125,7 @@ impl OpenAiProvider {
         &self,
         request: &TranscriptionRequest,
     ) -> Result<String, ProviderError> {
-        let model = request
-            .model
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or(DEFAULT_OPENAI_MODEL);
+        let model = resolve_model(request.model.as_deref(), DEFAULT_OPENAI_MODEL);
         let language = normalize_auto_language(request.language.as_deref());
         let api_format = resolve_api_response_format(model, request.response_format)?;
         let prompt = supports_prompt(model)
@@ -148,7 +136,7 @@ impl OpenAiProvider {
                 )
             })
             .flatten();
-        let url = join_base_url(&self.base_url, &["audio", "transcriptions"])?;
+        let url = self.endpoint.url(AUDIO_TRANSCRIPTIONS_PATH)?;
 
         tracing::info!(
             provider = Self::NAME,
@@ -160,11 +148,11 @@ impl OpenAiProvider {
         );
 
         let response = post_multipart_transcription(
-            &self.client,
+            &self.endpoint.client,
             MultipartTranscriptionParams {
                 provider: Self::NAME,
                 url,
-                api_key: &self.api_key,
+                api_key: &self.endpoint.api_key,
                 audio_path: &request.audio_path,
                 model,
                 language: language.as_deref(),

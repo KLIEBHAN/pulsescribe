@@ -17,6 +17,12 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use futures_util::{SinkExt, StreamExt};
+use pulsescribe_core::env::keys::{
+    DEEPGRAM_API_KEY, PULSESCRIBE_DEEPGRAM_CLOSE_STREAM_SEND_TIMEOUT,
+    PULSESCRIBE_DEEPGRAM_CLOSE_TIMEOUT, PULSESCRIBE_DEEPGRAM_EMPTY_FINALIZE_GRACE_SECONDS,
+    PULSESCRIBE_DEEPGRAM_FINALIZE_SEND_TIMEOUT, PULSESCRIBE_DEEPGRAM_KEEPALIVE_INTERVAL_SECONDS,
+    PULSESCRIBE_DEEPGRAM_KEEPALIVE_SEND_TIMEOUT, PULSESCRIBE_DEEPGRAM_TAIL_PADDING_SECONDS,
+};
 use pulsescribe_core::vocabulary::DEEPGRAM_KEYWORD_LIMIT;
 use serde::Deserialize;
 use tokio::net::TcpStream;
@@ -28,7 +34,7 @@ use tokio_tungstenite::tungstenite::{Error as WsError, Message};
 use tokio_tungstenite::{connect_async_with_config, MaybeTlsStream, WebSocketStream};
 use url::Url;
 
-use crate::deepgram::DEEPGRAM_API_KEY_ENV_VAR;
+use crate::deepgram::MISSING_API_KEY_MSG;
 use crate::http::{redact_url_for_debug, truncate_chars, validate_header_secret};
 use crate::{normalize_auto_language, ProviderError, DEFAULT_DEEPGRAM_MODEL};
 
@@ -95,43 +101,43 @@ impl DeepgramStreamTimeouts {
     pub fn from_lookup<'a>(lookup: impl Fn(&str) -> Option<&'a str>) -> Self {
         Self {
             close: parse_bounded_duration(
-                lookup("PULSESCRIBE_DEEPGRAM_CLOSE_TIMEOUT"),
+                lookup(PULSESCRIBE_DEEPGRAM_CLOSE_TIMEOUT),
                 DEFAULT_CLOSE_TIMEOUT,
                 Duration::ZERO,
                 Duration::from_secs(10),
             ),
             tail_padding: parse_bounded_duration(
-                lookup("PULSESCRIBE_DEEPGRAM_TAIL_PADDING_SECONDS"),
+                lookup(PULSESCRIBE_DEEPGRAM_TAIL_PADDING_SECONDS),
                 DEFAULT_TAIL_PADDING,
                 Duration::ZERO,
                 MAX_TAIL_PADDING,
             ),
             empty_finalize_grace: parse_bounded_duration(
-                lookup("PULSESCRIBE_DEEPGRAM_EMPTY_FINALIZE_GRACE_SECONDS"),
+                lookup(PULSESCRIBE_DEEPGRAM_EMPTY_FINALIZE_GRACE_SECONDS),
                 DEFAULT_EMPTY_FINALIZE_GRACE,
                 Duration::ZERO,
                 Duration::from_secs(5),
             ),
             keepalive_interval: parse_bounded_duration(
-                lookup("PULSESCRIBE_DEEPGRAM_KEEPALIVE_INTERVAL_SECONDS"),
+                lookup(PULSESCRIBE_DEEPGRAM_KEEPALIVE_INTERVAL_SECONDS),
                 DEFAULT_KEEPALIVE_INTERVAL,
                 Duration::from_secs(1),
                 Duration::from_secs(8),
             ),
             finalize_send: parse_bounded_duration(
-                lookup("PULSESCRIBE_DEEPGRAM_FINALIZE_SEND_TIMEOUT"),
+                lookup(PULSESCRIBE_DEEPGRAM_FINALIZE_SEND_TIMEOUT),
                 DEFAULT_FINALIZE_SEND_TIMEOUT,
                 Duration::from_millis(50),
                 Duration::from_secs(10),
             ),
             close_stream_send: parse_bounded_duration(
-                lookup("PULSESCRIBE_DEEPGRAM_CLOSE_STREAM_SEND_TIMEOUT"),
+                lookup(PULSESCRIBE_DEEPGRAM_CLOSE_STREAM_SEND_TIMEOUT),
                 DEFAULT_CLOSE_STREAM_SEND_TIMEOUT,
                 Duration::from_millis(50),
                 Duration::from_secs(10),
             ),
             keepalive_send: parse_bounded_duration(
-                lookup("PULSESCRIBE_DEEPGRAM_KEEPALIVE_SEND_TIMEOUT"),
+                lookup(PULSESCRIBE_DEEPGRAM_KEEPALIVE_SEND_TIMEOUT),
                 DEFAULT_KEEPALIVE_SEND_TIMEOUT,
                 Duration::from_millis(50),
                 Duration::from_secs(10),
@@ -301,11 +307,10 @@ impl DeepgramStreamClient {
         let api_key = api_key.into().trim().to_string();
         if api_key.is_empty() {
             return Err(ProviderError::MissingConfig(
-                "DEEPGRAM_API_KEY nicht gesetzt. Registrierung unter https://console.deepgram.com (200$ Startguthaben)"
-                    .to_string(),
+                MISSING_API_KEY_MSG.to_string(),
             ));
         }
-        validate_header_secret(DEEPGRAM_API_KEY_ENV_VAR, &api_key)?;
+        validate_header_secret(DEEPGRAM_API_KEY, &api_key)?;
         let _ = parse_ws_base_url(&ws_url)?;
         Ok(Self { ws_url, api_key })
     }
@@ -980,11 +985,11 @@ mod tests {
     #[test]
     fn from_lookup_clamps_extreme_values_and_ignores_negative_or_nan() {
         let timeouts = DeepgramStreamTimeouts::from_lookup(|key| match key {
-            "PULSESCRIBE_DEEPGRAM_CLOSE_TIMEOUT" => Some("1e30"),
-            "PULSESCRIBE_DEEPGRAM_FINALIZE_SEND_TIMEOUT" => Some("0.5"),
-            "PULSESCRIBE_DEEPGRAM_CLOSE_STREAM_SEND_TIMEOUT" => Some("0.001"),
-            "PULSESCRIBE_DEEPGRAM_TAIL_PADDING_SECONDS" => Some("-5"),
-            "PULSESCRIBE_DEEPGRAM_KEEPALIVE_INTERVAL_SECONDS" => Some("NaN"),
+            PULSESCRIBE_DEEPGRAM_CLOSE_TIMEOUT => Some("1e30"),
+            PULSESCRIBE_DEEPGRAM_FINALIZE_SEND_TIMEOUT => Some("0.5"),
+            PULSESCRIBE_DEEPGRAM_CLOSE_STREAM_SEND_TIMEOUT => Some("0.001"),
+            PULSESCRIBE_DEEPGRAM_TAIL_PADDING_SECONDS => Some("-5"),
+            PULSESCRIBE_DEEPGRAM_KEEPALIVE_INTERVAL_SECONDS => Some("NaN"),
             _ => None,
         });
         assert_eq!(timeouts.close, Duration::from_secs(10));

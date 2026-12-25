@@ -8,18 +8,21 @@ use std::fmt;
 use std::str::FromStr;
 use std::time::Duration;
 
+use pulsescribe_core::env::keys::{
+    GEMINI_API_KEY, GROQ_API_KEY, OPENAI_API_KEY, OPENROUTER_ALLOW_FALLBACKS, OPENROUTER_API_KEY,
+    OPENROUTER_PROVIDER_ORDER, PULSESCRIBE_REFINE_API_KEY, PULSESCRIBE_REFINE_BASE_URL,
+    PULSESCRIBE_REFINE_MODEL, PULSESCRIBE_REFINE_PROVIDER, PULSESCRIBE_REFINE_REASONING_EFFORT,
+};
 use pulsescribe_core::env::parse_bool;
 use pulsescribe_core::prompts::PromptsConfig;
 use reqwest::header::{HeaderName, AUTHORIZATION};
 use reqwest::Client;
 use serde_json::{json, Value};
 
-use crate::groq::GROQ_API_KEY_ENV_VAR;
 use crate::http::{
-    join_base_url, read_checked_response, read_env_non_empty, redact_url_for_debug,
+    join_base_url, read_checked_response, read_env_non_empty, redact_url_for_debug, resolve_model,
     validate_header_secret,
 };
-use crate::openai::OPENAI_API_KEY_ENV_VAR;
 use crate::openai_compatible::{warn_if_unencrypted_remote_key, PLACEHOLDER_API_KEY};
 use crate::refine::context::detect_context_from_env;
 use crate::{ProviderError, GROQ_API_BASE_URL, OPENAI_API_BASE_URL};
@@ -34,18 +37,12 @@ const GEMINI_API_BASE_URL: &str = "https://generativelanguage.googleapis.com/v1b
 
 pub const DEFAULT_REFINE_TIMEOUT: Duration = Duration::from_secs(30);
 
-const REFINE_PROVIDER_ENV_VAR: &str = "PULSESCRIBE_REFINE_PROVIDER";
-const REFINE_MODEL_ENV_VAR: &str = "PULSESCRIBE_REFINE_MODEL";
 /// Base URL and optional key of the own server used by `openai_compatible` refinement. Deliberately
 /// separate from `OPENAI_COMPATIBLE_*`, so the transcription key never reaches another host.
-pub const REFINE_BASE_URL_ENV_VAR: &str = "PULSESCRIBE_REFINE_BASE_URL";
-pub const REFINE_API_KEY_ENV_VAR: &str = "PULSESCRIBE_REFINE_API_KEY";
+pub const REFINE_BASE_URL_ENV_VAR: &str = PULSESCRIBE_REFINE_BASE_URL;
+pub const REFINE_API_KEY_ENV_VAR: &str = PULSESCRIBE_REFINE_API_KEY;
 /// Optional `reasoning_effort` for that server, e.g. `low` or `high`. Unset leaves it to the model.
-pub const REFINE_REASONING_EFFORT_ENV_VAR: &str = "PULSESCRIBE_REFINE_REASONING_EFFORT";
-const OPENROUTER_API_KEY_ENV_VAR: &str = "OPENROUTER_API_KEY";
-const GEMINI_API_KEY_ENV_VAR: &str = "GEMINI_API_KEY";
-const OPENROUTER_PROVIDER_ORDER_ENV_VAR: &str = "OPENROUTER_PROVIDER_ORDER";
-const OPENROUTER_ALLOW_FALLBACKS_ENV_VAR: &str = "OPENROUTER_ALLOW_FALLBACKS";
+pub const REFINE_REASONING_EFFORT_ENV_VAR: &str = PULSESCRIBE_REFINE_REASONING_EFFORT;
 
 /// Appended to the resolved refine prompt when the model listens to the recording itself.
 const AUDIO_INPUT_INSTRUCTION: &str = "Das Transkript liegt nicht als Text vor, sondern als \
@@ -80,10 +77,10 @@ impl RefineProviderKind {
 
     pub const fn api_key_env_var(self) -> &'static str {
         match self {
-            Self::Groq => GROQ_API_KEY_ENV_VAR,
-            Self::OpenAi => OPENAI_API_KEY_ENV_VAR,
-            Self::OpenRouter => OPENROUTER_API_KEY_ENV_VAR,
-            Self::Gemini => GEMINI_API_KEY_ENV_VAR,
+            Self::Groq => GROQ_API_KEY,
+            Self::OpenAi => OPENAI_API_KEY,
+            Self::OpenRouter => OPENROUTER_API_KEY,
+            Self::Gemini => GEMINI_API_KEY,
             Self::OpenAiCompatible => REFINE_API_KEY_ENV_VAR,
         }
     }
@@ -170,8 +167,8 @@ impl OpenRouterRouting {
 
     /// Load optional OpenRouter routing hints from the current environment.
     pub fn from_env() -> Option<Self> {
-        let raw_order = read_env_non_empty(OPENROUTER_PROVIDER_ORDER_ENV_VAR)?;
-        let allow_fallbacks = read_env_non_empty(OPENROUTER_ALLOW_FALLBACKS_ENV_VAR)
+        let raw_order = read_env_non_empty(OPENROUTER_PROVIDER_ORDER)?;
+        let allow_fallbacks = read_env_non_empty(OPENROUTER_ALLOW_FALLBACKS)
             .and_then(|v| parse_bool(Some(&v)))
             .unwrap_or(true);
         Self::parse(&raw_order, allow_fallbacks)
@@ -305,7 +302,7 @@ impl LlmRefineProvider {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(ToOwned::to_owned)
-            .or_else(|| read_env_non_empty(REFINE_PROVIDER_ENV_VAR))
+            .or_else(|| read_env_non_empty(PULSESCRIBE_REFINE_PROVIDER))
             .unwrap_or_else(|| DEFAULT_REFINE_PROVIDER.as_str().to_string());
         let kind: RefineProviderKind = raw_provider.parse()?;
 
@@ -322,7 +319,7 @@ impl LlmRefineProvider {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(ToOwned::to_owned)
-            .or_else(|| read_env_non_empty(REFINE_MODEL_ENV_VAR));
+            .or_else(|| read_env_non_empty(PULSESCRIBE_REFINE_MODEL));
         if let Some(model) = model {
             provider = provider.with_default_model(model)?;
         }
@@ -487,13 +484,10 @@ impl LlmRefineProvider {
         &'a self,
         model_override: Option<&'a str>,
     ) -> Result<&'a str, ProviderError> {
-        let model = model_override
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or(&self.default_model);
+        let model = resolve_model(model_override, &self.default_model);
         if model.is_empty() {
             return Err(ProviderError::MissingConfig(format!(
-                "{REFINE_MODEL_ENV_VAR} nicht gesetzt"
+                "{PULSESCRIBE_REFINE_MODEL} nicht gesetzt"
             )));
         }
         Ok(model)

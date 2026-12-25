@@ -1,6 +1,7 @@
 //! Shared HTTP transport, URL construction, multipart file streaming, and bounded response helpers.
 
 use std::collections::HashSet;
+use std::fmt;
 use std::path::Path;
 
 use pulsescribe_core::vocabulary::LOCAL_KEYWORD_LIMIT;
@@ -19,6 +20,8 @@ pub(crate) const MAX_ERROR_BODY_BYTES: usize = 16 * 1024;
 pub(crate) const MAX_RESPONSE_BODY_BYTES: usize = 16 * 1024 * 1024;
 /// Stream chunk size for disk-to-HTTP uploads without buffering whole audio files in RAM.
 pub(crate) const UPLOAD_STREAM_CHUNK_BYTES: usize = 64 * 1024;
+/// Standard OpenAI-style audio transcription path segments.
+pub(crate) const AUDIO_TRANSCRIPTIONS_PATH: &[&str] = &["audio", "transcriptions"];
 /// Maximum UTF-8 byte length for Whisper `prompt` fields (OpenAI `whisper-1` and Groq Whisper).
 ///
 /// Whisper uses a byte-level BPE tokenizer where every UTF-8 byte maps to at most one token, so
@@ -105,6 +108,77 @@ pub(crate) fn read_env_non_empty(var: &str) -> Option<String> {
         .ok()
         .map(|v| v.trim().to_string())
         .filter(|v| !v.is_empty())
+}
+
+/// Return the trimmed non-empty requested model name, falling back to `default`.
+pub(crate) fn resolve_model<'a>(requested: Option<&'a str>, default: &'a str) -> &'a str {
+    requested
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(default)
+}
+
+/// Shared HTTP client, base URL, and validated API key state for authenticated REST providers.
+#[derive(Clone)]
+pub(crate) struct RestEndpointConfig {
+    pub client: Client,
+    pub base_url: String,
+    pub api_key: String,
+}
+
+impl RestEndpointConfig {
+    pub(crate) fn new(
+        client: Client,
+        base_url: impl Into<String>,
+        path_segments: &[&str],
+        api_key_env_var: &str,
+        missing_key_msg: &str,
+        api_key: impl Into<String>,
+    ) -> Result<Self, ProviderError> {
+        let base_url = base_url.into().trim().to_string();
+        let api_key = api_key.into().trim().to_string();
+        if api_key.is_empty() {
+            return Err(ProviderError::MissingConfig(missing_key_msg.to_string()));
+        }
+        validate_header_secret(api_key_env_var, &api_key)?;
+        // Validate URL shape up front so callers get immediate feedback.
+        let _ = join_base_url(&base_url, path_segments)?;
+        Ok(Self {
+            client,
+            base_url,
+            api_key,
+        })
+    }
+
+    pub(crate) fn from_env(
+        client: Client,
+        default_base_url: &str,
+        path_segments: &[&str],
+        api_key_env_var: &str,
+        missing_key_msg: &str,
+    ) -> Result<Self, ProviderError> {
+        let api_key = read_env_non_empty(api_key_env_var)
+            .ok_or_else(|| ProviderError::MissingConfig(missing_key_msg.to_string()))?;
+        Self::new(
+            client,
+            default_base_url,
+            path_segments,
+            api_key_env_var,
+            missing_key_msg,
+            api_key,
+        )
+    }
+
+    pub(crate) fn url(&self, segments: &[&str]) -> Result<Url, ProviderError> {
+        join_base_url(&self.base_url, segments)
+    }
+
+    pub(crate) fn debug_fmt(&self, struct_name: &str, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct(struct_name)
+            .field("base_url", &redact_url_for_debug(&self.base_url))
+            .field("api_key", &"[REDACTED]")
+            .finish_non_exhaustive()
+    }
 }
 
 /// Validate a base HTTP(S) URL and append path segments while preserving any existing path prefix.
@@ -441,5 +515,84 @@ mod tests {
         ] {
             assert_eq!(audio_mime_for_path(Path::new(file)), expected, "{file}");
         }
+    }
+
+    #[test]
+    fn resolve_model_trims_and_falls_back_to_default() {
+        assert_eq!(resolve_model(None, "default-m"), "default-m");
+        assert_eq!(resolve_model(Some(""), "default-m"), "default-m");
+        assert_eq!(resolve_model(Some("   "), "default-m"), "default-m");
+        assert_eq!(resolve_model(Some(" whisper-1 "), "default-m"), "whisper-1");
+    }
+
+    #[test]
+    fn rest_endpoint_config_validates_key_and_url_and_redacts_debug() {
+        let client = crate::build_http_client().unwrap();
+        let missing = RestEndpointConfig::new(
+            client.clone(),
+            "https://api.example/v1",
+            AUDIO_TRANSCRIPTIONS_PATH,
+            "TEST_API_KEY",
+            "TEST_API_KEY fehlt",
+            "   ",
+        )
+        .err()
+        .expect("blank key should fail");
+        assert!(
+            matches!(missing, ProviderError::MissingConfig(msg) if msg == "TEST_API_KEY fehlt")
+        );
+
+        let control = RestEndpointConfig::new(
+            client.clone(),
+            "https://api.example/v1",
+            AUDIO_TRANSCRIPTIONS_PATH,
+            "TEST_API_KEY",
+            "TEST_API_KEY fehlt",
+            "sk-bad\r\nkey",
+        )
+        .err()
+        .expect("control char in key should fail");
+        assert!(matches!(control, ProviderError::InvalidInput(_)));
+
+        let bad_url = RestEndpointConfig::new(
+            client.clone(),
+            "ftp://api.example/v1",
+            AUDIO_TRANSCRIPTIONS_PATH,
+            "TEST_API_KEY",
+            "TEST_API_KEY fehlt",
+            "sk-ok",
+        )
+        .err()
+        .expect("invalid scheme should fail");
+        assert!(matches!(bad_url, ProviderError::InvalidInput(_)));
+
+        let cfg = RestEndpointConfig::new(
+            client,
+            " https://user:pw@api.example/v1?token=xyz ",
+            AUDIO_TRANSCRIPTIONS_PATH,
+            "TEST_API_KEY",
+            "TEST_API_KEY fehlt",
+            " sk-secret ",
+        )
+        .unwrap();
+        assert_eq!(cfg.api_key, "sk-secret");
+        assert_eq!(
+            cfg.url(AUDIO_TRANSCRIPTIONS_PATH).unwrap().path(),
+            "/v1/audio/transcriptions"
+        );
+
+        struct DebugWrapper(RestEndpointConfig);
+        impl fmt::Debug for DebugWrapper {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                self.0.debug_fmt("TestProvider", f)
+            }
+        }
+        let rendered = format!("{:?}", DebugWrapper(cfg));
+        assert!(rendered.starts_with("TestProvider { "));
+        assert!(rendered.contains("https://REDACTED@api.example/v1?[REDACTED]"));
+        assert!(rendered.contains("[REDACTED]"));
+        assert!(!rendered.contains("sk-secret"));
+        assert!(!rendered.contains("pw"));
+        assert!(!rendered.contains("token=xyz"));
     }
 }

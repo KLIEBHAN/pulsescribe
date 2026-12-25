@@ -10,6 +10,9 @@ use std::collections::HashSet;
 use std::fmt;
 use std::time::Duration;
 
+use pulsescribe_core::env::keys::{
+    OPENAI_COMPATIBLE_API_KEY, OPENAI_COMPATIBLE_BASE_URL, OPENAI_COMPATIBLE_MODEL,
+};
 use reqwest::header::AUTHORIZATION;
 use reqwest::Client;
 use serde::Deserialize;
@@ -18,19 +21,25 @@ use url::Url;
 use crate::http::{
     format_vocabulary_prompt_with_budget, is_loopback_url, join_base_url, parse_json_text_field,
     post_multipart_transcription, read_checked_response, read_env_non_empty, redact_url_for_debug,
-    validate_header_secret, MultipartTranscriptionParams, PromptBudget,
+    resolve_model, validate_header_secret, MultipartTranscriptionParams, PromptBudget,
+    AUDIO_TRANSCRIPTIONS_PATH,
 };
 use crate::{
     normalize_auto_language, ProviderError, TranscriptionRequest, DEFAULT_OPENAI_COMPATIBLE_MODEL,
 };
 
-const BASE_URL_ENV_VAR: &str = "OPENAI_COMPATIBLE_BASE_URL";
-pub const API_KEY_ENV_VAR: &str = "OPENAI_COMPATIBLE_API_KEY";
-const MODEL_ENV_VAR: &str = "OPENAI_COMPATIBLE_MODEL";
+pub const API_KEY_ENV_VAR: &str = OPENAI_COMPATIBLE_API_KEY;
 pub(crate) const PLACEHOLDER_API_KEY: &str = "not-needed";
 pub const DEFAULT_LIST_MODELS_TIMEOUT: Duration = Duration::from_secs(2);
 /// Host of PulseScribe Pro, the only OpenAI-compatible server known to accept Ogg Opus uploads.
 const PULSESCRIBE_PRO_HOST: &str = "pulsescribe.me";
+
+fn missing_base_url_error() -> ProviderError {
+    ProviderError::MissingConfig(format!(
+        "{OPENAI_COMPATIBLE_BASE_URL} nicht gesetzt. \
+         Bitte die Server-Adresse eintragen, z. B. {OPENAI_COMPATIBLE_BASE_URL}=http://mac-mini:7860/v1"
+    ))
+}
 
 /// Bounded backoff delays used when an OpenAI-compatible server returns HTTP 503
 /// (for example, a single-GPU/MLX server rejecting overlapping STT requests while busy
@@ -185,12 +194,9 @@ impl OpenAiCompatibleProvider {
     ) -> Result<Self, ProviderError> {
         let base_url = base_url.into().trim().to_string();
         if base_url.is_empty() {
-            return Err(ProviderError::MissingConfig(format!(
-                "{BASE_URL_ENV_VAR} nicht gesetzt. \
-                 Bitte die Server-Adresse eintragen, z. B. {BASE_URL_ENV_VAR}=http://mac-mini:7860/v1"
-            )));
+            return Err(missing_base_url_error());
         }
-        let _ = join_base_url(&base_url, &["audio", "transcriptions"])?;
+        let _ = join_base_url(&base_url, AUDIO_TRANSCRIPTIONS_PATH)?;
 
         let api_key = api_key
             .map(|k| k.trim().to_string())
@@ -231,14 +237,9 @@ impl OpenAiCompatibleProvider {
         client: Client,
         lookup: impl Fn(&str) -> Option<String>,
     ) -> Result<Self, ProviderError> {
-        let base_url = lookup(BASE_URL_ENV_VAR).ok_or_else(|| {
-            ProviderError::MissingConfig(format!(
-                "{BASE_URL_ENV_VAR} nicht gesetzt. \
-                 Bitte die Server-Adresse eintragen, z. B. {BASE_URL_ENV_VAR}=http://mac-mini:7860/v1"
-            ))
-        })?;
+        let base_url = lookup(OPENAI_COMPATIBLE_BASE_URL).ok_or_else(missing_base_url_error)?;
         let api_key = lookup(API_KEY_ENV_VAR);
-        let default_model = lookup(MODEL_ENV_VAR);
+        let default_model = lookup(OPENAI_COMPATIBLE_MODEL);
         Self::new(client, base_url, api_key, default_model)
     }
 
@@ -253,15 +254,10 @@ impl OpenAiCompatibleProvider {
         &self,
         request: &TranscriptionRequest,
     ) -> Result<String, ProviderError> {
-        let model = request
-            .model
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or(&self.default_model);
+        let model = resolve_model(request.model.as_deref(), &self.default_model);
         let language = normalize_auto_language(request.language.as_deref());
         let prompt = format_vocabulary_prompt(&request.keywords);
-        let url = join_base_url(&self.base_url, &["audio", "transcriptions"])?;
+        let url = join_base_url(&self.base_url, AUDIO_TRANSCRIPTIONS_PATH)?;
 
         tracing::info!(
             provider = Self::NAME,
@@ -332,6 +328,7 @@ impl OpenAiCompatibleProvider {
 
 #[cfg(test)]
 mod tests {
+    use pulsescribe_core::env::keys::OPENAI_API_KEY;
     use pulsescribe_core::vocabulary::LOCAL_KEYWORD_LIMIT;
 
     use super::*;
@@ -340,8 +337,8 @@ mod tests {
     fn from_env_lookup_never_falls_back_to_openai_api_key() {
         let client = crate::build_http_client().unwrap();
         let provider = OpenAiCompatibleProvider::from_env_lookup(client, |var| match var {
-            BASE_URL_ENV_VAR => Some("http://mac-mini:7860/v1".to_string()),
-            "OPENAI_API_KEY" => Some("sk-must-not-be-used".to_string()),
+            OPENAI_COMPATIBLE_BASE_URL => Some("http://mac-mini:7860/v1".to_string()),
+            OPENAI_API_KEY => Some("sk-must-not-be-used".to_string()),
             _ => None,
         })
         .unwrap();
