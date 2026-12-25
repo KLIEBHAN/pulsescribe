@@ -13,23 +13,19 @@ use pulsescribe_core::overlay_feedback::{
     describe_overlay_content, is_recording_clock_state, OverlayContent,
 };
 use pulsescribe_core::overlay_style::{
-    shimmer_track, OverlayAction, OverlayBarMode, ShimmerTrack, LIVE_TEXT_LINES,
+    shimmer_track, OverlayBarMode, ShimmerTrack, LIVE_TEXT_LINES,
 };
 use pulsescribe_core::overlay_text::{format_recording_duration, wrap_interim_text, InterimLines};
 use pulsescribe_core::{AppState, DaemonStatusError, UiLanguage};
-use pulsescribe_daemon::DaemonEvent;
-
-/// Distance above the bottom edge of the active display (clears the macOS Dock / Windows taskbar).
-pub const OVERLAY_MARGIN_BOTTOM: f64 = 110.0;
 
 /// Skip per-bar GPU layer updates for subpixel changes smaller than this threshold.
-pub const WAVE_HEIGHT_UPDATE_EPSILON: f64 = 0.25;
+const WAVE_HEIGHT_UPDATE_EPSILON: f64 = 0.25;
 
 /// Active animation cadence when speech energy is present.
-pub const ACTIVE_FPS: f64 = 60.0;
+const ACTIVE_FPS: f64 = 60.0;
 
 /// Lower cadence used while bars decay toward silence before stopping completely.
-pub const DECAY_FPS: f64 = 24.0;
+const DECAY_FPS: f64 = 24.0;
 
 const LEVEL_SETTLED_EPSILON: f64 = 0.001;
 const LEVEL_ACTIVE_THRESHOLD: f64 = 0.035;
@@ -50,38 +46,6 @@ pub enum OverlayCommand {
     SetLanguage(UiLanguage),
     Dismiss,
     Shutdown,
-}
-
-impl OverlayCommand {
-    /// Map a [`DaemonEvent`] to an [`OverlayCommand`] (`None` for non-visual events).
-    pub fn from_daemon_event(event: &DaemonEvent) -> Option<Self> {
-        match event {
-            DaemonEvent::StateChanged {
-                state,
-                detail,
-                error,
-                ..
-            } => Some(Self::ApplyState {
-                state: *state,
-                detail: detail.clone(),
-                error: error.clone(),
-            }),
-            DaemonEvent::AudioLevel { level } => Some(Self::AudioLevel(*level)),
-            DaemonEvent::InterimText { text, .. } => Some(Self::InterimText(text.clone())),
-            DaemonEvent::TranscriptDelivered { .. }
-            | DaemonEvent::TestTranscript { .. }
-            | DaemonEvent::ConfigReloaded
-            | DaemonEvent::CapturedFnKey { .. } => None,
-        }
-    }
-}
-
-/// Interactive click callbacks emitted by the overlay back to the desktop shell.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum OverlayActionEvent {
-    /// Click on the button of an error.
-    Open(OverlayAction),
-    Dismissed,
 }
 
 /// Desired OS animation timer cadence (`Stopped` = 0 FPS, 0 wakeups).
@@ -139,11 +103,6 @@ impl OverlayText {
         let muted_start = muted_start.unwrap_or_else(|| utf16_len(&text));
         Self { text, muted_start }
     }
-
-    /// Length of the whole text in UTF-16 units.
-    pub fn utf16_len(&self) -> usize {
-        utf16_len(&self.text)
-    }
 }
 
 fn utf16_len(text: &str) -> usize {
@@ -163,7 +122,6 @@ pub enum OverlayBody {
 #[derive(Debug, Clone, PartialEq)]
 pub struct OverlaySnapshot {
     pub visible: bool,
-    pub state: AppState,
     pub content: OverlayContent,
     /// Status row text: the running step, or the outcome with its muted detail.
     pub label: OverlayText,
@@ -175,7 +133,7 @@ pub struct OverlaySnapshot {
     pub interactive: bool,
     /// Current heights for all 10 equalizer bars (`px`).
     pub bar_heights: [f64; BAR_COUNT],
-    /// Shimmer track metadata when in `Line` / `Phase1` / `Phase2` processing modes.
+    /// Shimmer track metadata when in `Line` / `Phase2` processing modes.
     pub shimmer: Option<ShimmerTrack>,
     /// Required animation timer cadence (`Stopped` = 0 FPS).
     pub timer_mode: OverlayTimerMode,
@@ -187,8 +145,10 @@ pub struct OverlaySnapshot {
 #[derive(Debug, Clone, PartialEq)]
 pub struct OverlayTick {
     /// Per-bar mask indicating which bars moved by at least [`WAVE_HEIGHT_UPDATE_EPSILON`].
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub changed_bars: [bool; BAR_COUNT],
     pub any_bar_changed: bool,
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub bar_heights: [f64; BAR_COUNT],
     pub timer_mode: OverlayTimerMode,
 }
@@ -232,20 +192,8 @@ impl OverlayModel {
         self.shutdown
     }
 
-    pub fn visible(&self) -> bool {
-        self.visible
-    }
-
-    pub fn state(&self) -> AppState {
-        self.state
-    }
-
     pub fn timer_mode(&self) -> OverlayTimerMode {
         self.timer_mode
-    }
-
-    pub fn bar_heights(&self) -> [f64; BAR_COUNT] {
-        self.bar_heights
     }
 
     /// Apply one [`OverlayCommand`] without allocating a snapshot.
@@ -375,7 +323,7 @@ impl OverlayModel {
             self.recording_started_at = None;
             self.interim_lines = InterimLines::default();
             self.latest_rms = 0.0;
-            // Non-recording states use Core Animation / Direct2D shimmer (`Line`/`Phase1`/`Phase2`)
+            // Non-recording states use Core Animation / Direct2D shimmer (`Line`/`Phase2`)
             // or static outcome badges (`Done`/`NoSpeech`/`Error`) -> 0 FPS wave timer.
             self.timer_mode = OverlayTimerMode::Stopped;
             self.bar_heights = [BAR_MIN_HEIGHT; BAR_COUNT];
@@ -487,7 +435,6 @@ impl OverlayModel {
 
         OverlaySnapshot {
             visible: self.visible,
-            state: self.state,
             content: content.clone(),
             label,
             body,
@@ -563,6 +510,7 @@ impl OverlayModel {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use pulsescribe_core::overlay_style::OverlayAction;
     use pulsescribe_core::DaemonErrorCode;
 
     const LINE_CHARS: usize = 44;
@@ -631,24 +579,40 @@ mod tests {
     fn idle_processing_and_done_states_never_run_animation_timer() {
         let t0 = Instant::now();
         let mut model = OverlayModel::new(t0);
-        assert!(!model.visible());
+        assert!(!model.visible);
         assert_eq!(model.timer_mode(), OverlayTimerMode::Stopped);
 
-        let snap = model.apply_command(
+        let transcribing = model.apply_command(
             OverlayCommand::ApplyState {
                 state: AppState::Transcribing,
-                detail: Some("Transcribing, then refining".to_owned()),
+                detail: Some("Deepgram".to_owned()),
                 error: None,
             },
             t0,
         );
-        assert!(snap.visible);
-        assert_eq!(snap.content.bars, OverlayBarMode::Phase1);
-        assert!(snap.shimmer.is_some());
-        assert_eq!(snap.display_meta, "1 of 2");
-        assert_eq!(snap.timer_mode, OverlayTimerMode::Stopped);
-        assert!(!snap.clock_active);
-        assert!(!snap.interactive);
+        assert!(transcribing.visible);
+        assert_eq!(transcribing.content.bars, OverlayBarMode::Line);
+        assert!(transcribing.shimmer.is_some());
+        assert_eq!(transcribing.display_meta, "");
+        assert_eq!(transcribing.timer_mode, OverlayTimerMode::Stopped);
+        assert!(!transcribing.clock_active);
+        assert!(!transcribing.interactive);
+
+        let refining = model.apply_command(
+            OverlayCommand::ApplyState {
+                state: AppState::Refining,
+                detail: None,
+                error: None,
+            },
+            t0,
+        );
+        assert!(refining.visible);
+        assert_eq!(refining.content.bars, OverlayBarMode::Phase2);
+        assert!(refining.shimmer.is_some());
+        assert_eq!(refining.display_meta, "2 of 2");
+        assert_eq!(refining.timer_mode, OverlayTimerMode::Stopped);
+        assert!(!refining.clock_active);
+        assert!(!refining.interactive);
 
         let done = model.apply_command(
             OverlayCommand::ApplyState {
@@ -777,7 +741,6 @@ mod tests {
             String::from_utf16_lossy(&units[text.muted_start..]).trim(),
             "bleibt"
         );
-        assert_eq!(text.utf16_len(), units.len());
 
         // Dismissible error persists across daemon Idle timeout until explicit Dismiss or new run.
         let err = model.apply_command(
@@ -805,7 +768,7 @@ mod tests {
             t0 + Duration::from_secs(5),
         ));
         assert!(
-            model.visible(),
+            model.visible,
             "dismissible error must stay visible across Idle"
         );
 
@@ -823,6 +786,6 @@ mod tests {
             },
             t0 + Duration::from_secs(8),
         ));
-        assert!(!model.visible());
+        assert!(!model.visible);
     }
 }

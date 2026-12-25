@@ -1,6 +1,6 @@
 //! Native 60 FPS non-activating floating recording overlay for PulseScribe (ADR-003 Phase 5).
 //!
-//! Splits pure state/animation/layout logic ([`model`]) from platform-native GPU renderers:
+//! Splits pure state/animation/layout logic (`model`) from platform-native GPU renderers:
 //! - `macos`: AppKit `NSPanel` + Core Animation `CALayer` / `CAGradientLayer`
 //! - `windows`: Win32 layered `WS_EX_NOACTIVATE` window + Direct2D / DirectWrite
 //!
@@ -9,18 +9,13 @@
 
 #[cfg(target_os = "macos")]
 pub mod macos;
-pub mod model;
+mod model;
 #[cfg(target_os = "windows")]
 pub mod windows;
 
 use std::sync::Arc;
 
-use pulsescribe_daemon::DaemonEvent;
-
-pub use model::{
-    OverlayActionEvent, OverlayBody, OverlayCommand, OverlayModel, OverlaySnapshot, OverlayText,
-    OverlayTick, OverlayTimerMode, OVERLAY_MARGIN_BOTTOM, WAVE_HEIGHT_UPDATE_EPSILON,
-};
+pub use model::OverlayCommand;
 
 /// Internal transport trait letting [`OverlayHandle`] stay `Clone + Send + Sync` across backends.
 pub(crate) trait OverlaySink: Send + Sync {
@@ -58,13 +53,6 @@ impl OverlayHandle {
         self.sink.send(cmd);
     }
 
-    /// Translate a [`DaemonEvent`] into the corresponding [`OverlayCommand`], if any.
-    pub fn apply_daemon_event(&self, event: &DaemonEvent) {
-        if let Some(cmd) = OverlayCommand::from_daemon_event(event) {
-            self.send(cmd);
-        }
-    }
-
     /// Request dismissing any visible error/status overlay back to hidden.
     pub fn dismiss(&self) {
         self.send(OverlayCommand::Dismiss);
@@ -73,11 +61,5 @@ impl OverlayHandle {
     /// Tear down timers and hide the overlay cleanly on application shutdown.
     pub fn shutdown(&self) {
         self.send(OverlayCommand::Shutdown);
-    }
-}
-
-impl Default for OverlayHandle {
-    fn default() -> Self {
-        Self::noop()
     }
 }

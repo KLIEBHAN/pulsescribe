@@ -4,8 +4,6 @@
 //! The overlay is a card of fixed width. Its status row sits at the bottom edge in every state and
 //! never moves; live text or an error message is placed above it and lets the card grow upwards.
 
-use serde::{Deserialize, Serialize};
-
 use crate::animation::{BAR_COUNT, BAR_GAP, BAR_WIDTH};
 
 pub const OVERLAY_WIDTH: f64 = 440.0;
@@ -55,8 +53,7 @@ pub const SHIMMER_ACTIVE_STEP_COLOR: &str = "#8a8a8a";
 pub const SHIMMER_MAX_FPS: u32 = 30;
 
 /// What the meter on the right of the status row shows.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub enum OverlayBarMode {
     #[default]
     None,
@@ -64,37 +61,23 @@ pub enum OverlayBarMode {
     Level,
     /// Low static/level-metered row during `LISTENING`.
     Low,
-    /// Single flat processing line during `LOADING` or single-step `TRANSCRIBING`.
+    /// Single flat processing line during `LOADING` or `TRANSCRIBING`.
     Line,
-    /// Two-step processing line with step 1 active (`TRANSCRIBING` before `REFINING`).
-    Phase1,
     /// Two-step processing line with step 2 active (`REFINING`).
     Phase2,
 }
 
 impl OverlayBarMode {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::None => "none",
-            Self::Level => "level",
-            Self::Low => "low",
-            Self::Line => "line",
-            Self::Phase1 => "phase1",
-            Self::Phase2 => "phase2",
-        }
-    }
-
     pub const fn bar_color(self) -> Option<&'static str> {
         match self {
             Self::Level => Some("#ececec"),
             Self::Low | Self::Line => Some("#6f6f6f"),
-            Self::None | Self::Phase1 | Self::Phase2 => None,
+            Self::None | Self::Phase2 => None,
         }
     }
 
     pub const fn phase_step_colors(self) -> Option<(&'static str, &'static str)> {
         match self {
-            Self::Phase1 => Some(("#ececec", "#3a3a3a")),
             Self::Phase2 => Some(("#6f6f6f", "#ececec")),
             _ => None,
         }
@@ -102,8 +85,7 @@ impl OverlayBarMode {
 }
 
 /// Tone of an outcome, which determines its icon and color.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum OverlayTone {
     Success,
     Warn,
@@ -111,14 +93,6 @@ pub enum OverlayTone {
 }
 
 impl OverlayTone {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Success => "success",
-            Self::Warn => "warn",
-            Self::Error => "error",
-        }
-    }
-
     pub const fn color(self) -> &'static str {
         match self {
             Self::Success => "#6fd39b",
@@ -139,8 +113,7 @@ pub enum OverlayIcon {
 }
 
 /// Optional clickable action shown as a button in the status row.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum OverlayAction {
     /// PulseScribe's own settings window.
     Settings,
@@ -148,17 +121,8 @@ pub enum OverlayAction {
     MicrophoneSettings,
 }
 
-impl OverlayAction {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Settings => "settings",
-            Self::MicrophoneSettings => "microphone_settings",
-        }
-    }
-}
-
 /// Decoded 8-bit RGB color tuple.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Rgb {
     pub r: u8,
     pub g: u8,
@@ -178,7 +142,7 @@ pub fn hex_to_rgb(color: &str) -> Option<Rgb> {
 }
 
 /// Shimmer track offset and width relative to the meter origin.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ShimmerTrack {
     pub x: f64,
     pub width: f64,
@@ -190,10 +154,6 @@ pub const fn shimmer_track(mode: OverlayBarMode) -> Option<ShimmerTrack> {
         OverlayBarMode::Line => Some(ShimmerTrack {
             x: 0.0,
             width: BAR_AREA_WIDTH,
-        }),
-        OverlayBarMode::Phase1 => Some(ShimmerTrack {
-            x: 0.0,
-            width: PHASE_STEP_WIDTH,
         }),
         OverlayBarMode::Phase2 => Some(ShimmerTrack {
             x: PHASE_STEP_WIDTH + PHASE_STEP_GAP,

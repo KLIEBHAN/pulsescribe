@@ -13,7 +13,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::ffi::c_void;
-use std::ptr::{self, NonNull};
+use std::ptr::NonNull;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -30,9 +30,9 @@ use objc2_app_kit::{
     NSWindowCollectionBehavior, NSWindowStyleMask, NSWorkspace,
 };
 use objc2_core_foundation::{
-    kCFRunLoopCommonModes, kCFRunLoopDefaultMode, CFAbsoluteTimeGetCurrent, CFRetained, CFRunLoop,
-    CFRunLoopMode, CFRunLoopSource, CFRunLoopSourceContext, CFRunLoopTimer, CFRunLoopTimerContext,
-    CGPoint, CGRect, CGSize,
+    kCFRunLoopCommonModes, CFAbsoluteTimeGetCurrent, CFRetained, CFRunLoop, CFRunLoopMode,
+    CFRunLoopSource, CFRunLoopSourceContext, CFRunLoopTimer, CFRunLoopTimerContext, CGPoint,
+    CGRect, CGSize,
 };
 use objc2_core_graphics::CGColor;
 use objc2_foundation::{
@@ -54,10 +54,12 @@ use pulsescribe_core::overlay_style::{
 };
 
 use crate::model::{
-    OverlayActionEvent, OverlayBody, OverlayCommand, OverlayModel, OverlaySnapshot, OverlayText,
-    OverlayTimerMode, OVERLAY_MARGIN_BOTTOM,
+    OverlayBody, OverlayCommand, OverlayModel, OverlaySnapshot, OverlayText, OverlayTimerMode,
 };
 use crate::{OverlayHandle, OverlaySink};
+
+/// Distance above the bottom edge of the active display (clears the macOS Dock).
+const OVERLAY_MARGIN_BOTTOM: f64 = 110.0;
 
 /// Floating level above normal and fullscreen windows (`kCGStatusWindowLevel` = 25).
 const OVERLAY_WINDOW_LEVEL: isize = 25;
@@ -159,7 +161,7 @@ impl OverlaySink for MacOsOverlaySink {
 
 struct ButtonTargetIvars {
     queue: Arc<SharedQueue>,
-    on_action: Arc<dyn Fn(OverlayActionEvent) + Send + Sync>,
+    on_action: Arc<dyn Fn(OverlayAction) + Send + Sync>,
     /// What the settings button of the message shown right now opens.
     action: Cell<Option<OverlayAction>>,
 }
@@ -178,7 +180,7 @@ define_class!(
         fn on_settings_clicked(&self, _sender: Option<&AnyObject>) {
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 if let Some(action) = self.ivars().action.get() {
-                    (self.ivars().on_action)(OverlayActionEvent::Open(action));
+                    (self.ivars().on_action)(action);
                 }
                 self.ivars().queue.push(OverlayCommand::Dismiss);
             }));
@@ -193,7 +195,6 @@ define_class!(
         #[unsafe(method(onDismissClicked:))]
         fn on_dismiss_clicked(&self, _sender: Option<&AnyObject>) {
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                (self.ivars().on_action)(OverlayActionEvent::Dismissed);
                 self.ivars().queue.push(OverlayCommand::Dismiss);
             }));
             if let Err(payload) = result {
@@ -210,7 +211,7 @@ impl OverlayButtonTarget {
     fn new(
         mtm: MainThreadMarker,
         queue: Arc<SharedQueue>,
-        on_action: Arc<dyn Fn(OverlayActionEvent) + Send + Sync>,
+        on_action: Arc<dyn Fn(OverlayAction) + Send + Sync>,
     ) -> Retained<Self> {
         let this = Self::alloc(mtm).set_ivars(ButtonTargetIvars {
             queue,
@@ -254,7 +255,7 @@ struct OverlayInner {
     clock_timer: Option<CFRetained<CFRunLoopTimer>>,
     source: Option<CFRetained<CFRunLoopSource>>,
     run_loop: CFRetained<CFRunLoop>,
-    shutting_down: Cell<bool>,
+    shutting_down: bool,
 }
 
 /// Native macOS overlay controller owned on the AppKit main thread.
@@ -272,13 +273,14 @@ impl MacOsOverlay {
     /// Create the native floating `NSPanel` overlay on the AppKit main thread and return a
     /// thread-safe [`OverlayHandle`] for driving it from background Tokio tasks.
     pub fn new(
-        mtm: MainThreadMarker,
-        on_action: impl Fn(OverlayActionEvent) + Send + Sync + 'static,
+        on_action: impl Fn(OverlayAction) + Send + Sync + 'static,
     ) -> Result<(Self, OverlayHandle), String> {
+        let mtm = MainThreadMarker::new()
+            .ok_or_else(|| "macOS overlay requested off main thread".to_owned())?;
         let run_loop = CFRunLoop::main()
             .ok_or_else(|| "CFRunLoop::main() unavailable on current thread".to_owned())?;
         let queue = Arc::new(SharedQueue::new());
-        let action_cb: Arc<dyn Fn(OverlayActionEvent) + Send + Sync> = Arc::new(on_action);
+        let action_cb: Arc<dyn Fn(OverlayAction) + Send + Sync> = Arc::new(on_action);
         let button_target = OverlayButtonTarget::new(mtm, Arc::clone(&queue), action_cb);
 
         let initial_rect = CGRect::new(
@@ -339,7 +341,7 @@ impl MacOsOverlay {
             bar_layers.push(layer);
         }
 
-        // Processing lines (`Line`, `Phase1`, `Phase2`) + clipped Core Animation shimmer gradient.
+        // Processing lines (`Line`, `Phase2`) + clipped Core Animation shimmer gradient.
         let line_primary = CALayer::layer();
         line_primary.setCornerRadius(LINE_HEIGHT / 2.0);
         line_primary.setHidden(true);
@@ -491,7 +493,7 @@ impl MacOsOverlay {
             clock_timer: None,
             source: None,
             run_loop: run_loop.clone(),
-            shutting_down: Cell::new(false),
+            shutting_down: false,
         }));
 
         let ctx_box = Box::into_raw(Box::new(Rc::clone(&inner)));
@@ -531,39 +533,6 @@ impl MacOsOverlay {
         let handle = OverlayHandle::from_sink(Arc::new(MacOsOverlaySink { queue }));
         Ok((Self { inner, ctx_box }, handle))
     }
-
-    /// Synchronously drain any queued commands on the main thread (useful in smoke tests).
-    pub fn process_pending(&self) {
-        let mut inner = self.inner.borrow_mut();
-        inner.drain_and_apply(self.ctx_box);
-    }
-
-    /// Whether the underlying `NSPanel` is currently visible on screen.
-    pub fn is_visible(&self) -> bool {
-        self.inner.borrow().panel.isVisible()
-    }
-
-    /// Whether the `NSPanel` became the key window (must always remain `false` for zero focus steal).
-    pub fn is_key_window(&self) -> bool {
-        self.inner.borrow().panel.isKeyWindow()
-    }
-
-    /// Current animation timer pacing (`Stopped` = 0 FPS, 0 wakeups).
-    pub fn timer_mode(&self) -> OverlayTimerMode {
-        self.inner.borrow().anim_timer_mode
-    }
-}
-
-/// Pump the macOS main `CFRunLoop` for `duration` (helper for standalone tests and examples).
-pub fn pump_main_run_loop(_mtm: MainThreadMarker, duration: std::time::Duration) {
-    let deadline = Instant::now() + duration;
-    while Instant::now() < deadline {
-        let remaining = deadline
-            .saturating_duration_since(Instant::now())
-            .as_secs_f64()
-            .min(0.016);
-        CFRunLoop::run_in_mode(cf_run_loop_default_mode(), remaining, false);
-    }
 }
 
 impl Drop for MacOsOverlay {
@@ -584,9 +553,10 @@ impl Drop for MacOsOverlay {
 
 impl OverlayInner {
     fn teardown(&mut self) {
-        if self.shutting_down.replace(true) {
+        if self.shutting_down {
             return;
         }
+        self.shutting_down = true;
         self.queue.close();
         self.stop_anim_timer();
         self.stop_clock_timer();
@@ -608,7 +578,7 @@ impl OverlayInner {
     }
 
     fn drain_and_apply(&mut self, ctx_ptr: *mut Rc<RefCell<OverlayInner>>) {
-        if self.shutting_down.get() {
+        if self.shutting_down {
             return;
         }
         let commands = self.queue.drain();
@@ -883,15 +853,9 @@ impl OverlayInner {
                 self.line_primary.setHidden(false);
                 self.line_secondary.setHidden(true);
             }
-            OverlayBarMode::Phase1 | OverlayBarMode::Phase2 => {
-                let (c1, c2) = mode.phase_step_colors().unwrap_or(("#ececec", "#3a3a3a"));
-                let shimmer_active = !reduce_motion;
-                let step1_hex = if shimmer_active && mode == OverlayBarMode::Phase1 {
-                    SHIMMER_ACTIVE_STEP_COLOR
-                } else {
-                    c1
-                };
-                let step2_hex = if shimmer_active && mode == OverlayBarMode::Phase2 {
+            OverlayBarMode::Phase2 => {
+                let (step1_hex, c2) = mode.phase_step_colors().unwrap_or(("#6f6f6f", "#ececec"));
+                let step2_hex = if !reduce_motion {
                     SHIMMER_ACTIVE_STEP_COLOR
                 } else {
                     c2
@@ -981,7 +945,7 @@ impl OverlayInner {
     }
 
     fn on_anim_tick(&mut self, ctx_ptr: *mut Rc<RefCell<OverlayInner>>) {
-        if self.shutting_down.get() || reduce_motion_enabled() {
+        if self.shutting_down || reduce_motion_enabled() {
             self.stop_anim_timer();
             return;
         }
@@ -1003,7 +967,7 @@ impl OverlayInner {
     }
 
     fn on_clock_tick(&mut self, ctx_ptr: *mut Rc<RefCell<OverlayInner>>) {
-        if self.shutting_down.get() {
+        if self.shutting_down {
             self.stop_clock_timer();
             return;
         }
@@ -1223,13 +1187,6 @@ fn cf_run_loop_common_modes() -> Option<&'static CFRunLoopMode> {
     unsafe { kCFRunLoopCommonModes }
 }
 
-#[allow(unsafe_code)]
-fn cf_run_loop_default_mode() -> Option<&'static CFRunLoopMode> {
-    // SAFETY: `kCFRunLoopDefaultMode` is an immutable Core Foundation constant valid for the
-    // lifetime of the process.
-    unsafe { kCFRunLoopDefaultMode }
-}
-
 /// Frame of a control that is vertically centered in the status row.
 fn row_frame(x: f64, width: f64, height: f64) -> CGRect {
     CGRect::new(
@@ -1358,26 +1315,16 @@ fn build_cgcolor_array(colors: &[&CGColor]) -> Retained<NSArray> {
     if colors.is_empty() {
         return NSArray::array();
     }
-    let mut ptrs: Vec<NonNull<AnyObject>> = Vec::with_capacity(colors.len());
-    for &c in colors {
-        let raw: *const CGColor = ptr::from_ref(c);
-        if let Some(nn) = NonNull::new(raw as *mut AnyObject) {
-            ptrs.push(nn);
-        }
-    }
-    if ptrs.is_empty() {
-        return NSArray::array();
-    }
-    match NonNull::new(ptrs.as_mut_ptr()) {
-        Some(ptr) => {
-            // SAFETY: `CGColor` is toll-free bridged to an Objective-C object (`id`), and `ptr`
-            // points to `ptrs.len()` live `CGColor` pointers retained by `NSArray::arrayWithObjects_count`.
-            #[allow(unsafe_code)]
-            unsafe {
-                NSArray::arrayWithObjects_count(ptr, ptrs.len())
-            }
-        }
-        None => NSArray::array(),
+    let mut ptrs: Vec<NonNull<AnyObject>> = colors
+        .iter()
+        .map(|&c| NonNull::from(c).cast::<AnyObject>())
+        .collect();
+    let ptr = NonNull::from(ptrs.as_mut_slice()).cast::<NonNull<AnyObject>>();
+    // SAFETY: `CGColor` is toll-free bridged to an Objective-C object (`id`), and `ptr` points to
+    // `ptrs.len()` live `CGColor` pointers retained by `NSArray::arrayWithObjects_count`.
+    #[allow(unsafe_code)]
+    unsafe {
+        NSArray::arrayWithObjects_count(ptr, ptrs.len())
     }
 }
 
