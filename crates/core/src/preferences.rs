@@ -203,16 +203,6 @@ impl PreferencesStore {
         self.paths.env_file().exists() && self.get_onboarding_step() == OnboardingStep::Done
     }
 
-    pub fn get_show_welcome_on_startup(&self) -> bool {
-        coerce_bool_preference(self.load_preferences().get("show_welcome_on_startup"), true)
-    }
-
-    pub fn set_show_welcome_on_startup(&self, show: bool) -> Result<(), PreferencesError> {
-        self.mutate_preferences(|prefs| {
-            prefs.insert("show_welcome_on_startup".to_string(), Value::Bool(show));
-        })
-    }
-
     /// Read `~/.pulsescribe/.env` keeping the first assignment for duplicate keys.
     pub fn read_env_file(&self) -> BTreeMap<String, String> {
         let mut cache = lock_unpoisoned(&self.env_state);
@@ -339,7 +329,6 @@ mod tests {
 
         assert_eq!(store.get_onboarding_step(), OnboardingStep::ChooseGoal);
         assert!(!store.is_onboarding_complete());
-        assert!(store.get_show_welcome_on_startup());
 
         // Legacy compatibility: has_seen_onboarding without onboarding_step -> Done
         store
@@ -371,13 +360,8 @@ mod tests {
     #[test]
     fn preferences_preserve_unknown_keys_and_recover_from_corrupt_json() {
         let (store, dir) = unique_store("preserve");
-        fs::write(
-            store.paths().preferences_file(),
-            r#"{"future_key": 123, "show_welcome_on_startup": "false"}"#,
-        )
-        .unwrap();
+        fs::write(store.paths().preferences_file(), r#"{"future_key": 123}"#).unwrap();
 
-        assert!(!store.get_show_welcome_on_startup());
         store.set_onboarding_step(OnboardingStep::Done).unwrap();
 
         let reloaded = store.load_preferences();
@@ -424,7 +408,6 @@ mod tests {
         });
         let t2 = thread::spawn(move || {
             for _ in 0..20 {
-                s2.set_show_welcome_on_startup(false).unwrap();
                 s2.mutate_preferences(|prefs| {
                     prefs.insert("ui_language".to_string(), Value::String("de".to_string()));
                 })
@@ -437,7 +420,6 @@ mod tests {
         t2.join().unwrap();
 
         assert_eq!(store.get_onboarding_step(), OnboardingStep::Done);
-        assert!(!store.get_show_welcome_on_startup());
         let loaded = store.load_preferences();
         assert_eq!(loaded.get("ui_theme").and_then(Value::as_str), Some("dark"));
         assert_eq!(
@@ -481,7 +463,9 @@ mod tests {
         // 2. Pre-existing loose permissions (0755 dir / 0644 preferences.json) are tightened on next save.
         fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
         fs::set_permissions(&prefs_path, fs::Permissions::from_mode(0o644)).unwrap();
-        store.set_show_welcome_on_startup(false).unwrap();
+        store
+            .set_onboarding_choice(Some(OnboardingChoice::Private))
+            .unwrap();
         assert_eq!(mode_of(&dir), 0o700);
         assert_eq!(mode_of(&prefs_path), 0o600);
 

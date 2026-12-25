@@ -7,12 +7,14 @@ use std::sync::{Arc, Mutex};
 
 use pulsescribe_core::paths::AppPaths;
 use pulsescribe_core::{
-    AppState, DaemonStatusError, HistoryStore, PreferencesStore, PromptsStore, VocabularyStore,
+    lock_unpoisoned, AppState, DaemonStatusError, HistoryStore, PreferencesStore, PromptsStore,
+    VocabularyStore,
 };
 use pulsescribe_daemon::{DaemonHandle, LiveDictationBackend};
 use pulsescribe_local_asr::{LocalAsrManager, ModelDownloader};
 use pulsescribe_overlay::OverlayHandle;
 use pulsescribe_platform::PermissionsChecker;
+use pulsescribe_providers::DEFAULT_LIST_MODELS_TIMEOUT;
 use tokio::sync::watch;
 
 use crate::update_install::UpdateController;
@@ -23,7 +25,6 @@ pub struct CachedDaemonStatus {
     pub state: AppState,
     pub detail: Option<String>,
     pub error: Option<DaemonStatusError>,
-    pub last_transcript: Option<String>,
     pub last_test_transcript: Option<String>,
     pub last_test_error: Option<String>,
 }
@@ -34,7 +35,6 @@ impl Default for CachedDaemonStatus {
             state: AppState::Idle,
             detail: None,
             error: None,
-            last_transcript: None,
             last_test_transcript: None,
             last_test_error: None,
         }
@@ -61,7 +61,7 @@ impl ModelOpGuard {
 
 impl Drop for ModelOpGuard {
     fn drop(&mut self) {
-        let mut guard = self.active.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = lock_unpoisoned(&self.active);
         guard.remove(&self.model_id);
     }
 }
@@ -86,6 +86,7 @@ pub struct DesktopState {
     pub backend: LiveDictationBackend,
     pub overlay: OverlayHandle,
     pub updater: Arc<UpdateController>,
+    pub models_http_client: reqwest::Client,
     active_model_ops: Arc<Mutex<HashMap<String, ActiveModelOp>>>,
     active_file_job: Mutex<Option<ActiveFileTranscription>>,
     file_job_seq: AtomicU64,
@@ -115,6 +116,11 @@ impl DesktopState {
         let history = daemon.history_store();
         let vocabulary = Arc::new(VocabularyStore::new(&config_dir));
         let prompts = Arc::new(PromptsStore::new(&config_dir));
+        let models_http_client = reqwest::Client::builder()
+            .connect_timeout(DEFAULT_LIST_MODELS_TIMEOUT)
+            .timeout(DEFAULT_LIST_MODELS_TIMEOUT)
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new());
         Self {
             config_dir,
             paths,
@@ -129,6 +135,7 @@ impl DesktopState {
             backend,
             overlay,
             updater,
+            models_http_client,
             active_model_ops: Arc::new(Mutex::new(HashMap::new())),
             active_file_job: Mutex::new(None),
             file_job_seq: AtomicU64::new(0),
@@ -161,51 +168,36 @@ impl DesktopState {
     }
 
     pub fn set_pending_route(&self, route: impl Into<String>) {
-        let mut guard = self.pending_route.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = lock_unpoisoned(&self.pending_route);
         *guard = route.into();
     }
 
     pub fn pending_route(&self) -> String {
-        self.pending_route
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()
+        lock_unpoisoned(&self.pending_route).clone()
     }
 
     /// Keep a file opened from Finder until the transcription window picks it up.
     #[cfg(target_os = "macos")]
     pub fn set_opened_audio_file(&self, path: PathBuf) {
-        *self
-            .opened_audio_file
-            .lock()
-            .unwrap_or_else(|e| e.into_inner()) = Some(path);
+        *lock_unpoisoned(&self.opened_audio_file) = Some(path);
     }
 
     pub fn take_opened_audio_file(&self) -> Option<PathBuf> {
-        self.opened_audio_file
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .take()
+        lock_unpoisoned(&self.opened_audio_file).take()
     }
 
     pub fn cached_status(&self) -> CachedDaemonStatus {
-        self.status_cache
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()
+        lock_unpoisoned(&self.status_cache).clone()
     }
 
     pub fn update_status(&self, f: impl FnOnce(&mut CachedDaemonStatus)) {
-        let mut guard = self.status_cache.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = lock_unpoisoned(&self.status_cache);
         f(&mut guard);
     }
 
     /// Register an in-flight download guard; rejects concurrent download or deletion of the same model.
     pub fn begin_download(&self, model_id: &str) -> Result<ModelOpGuard, String> {
-        let mut guard = self
-            .active_model_ops
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let mut guard = lock_unpoisoned(&self.active_model_ops);
         match guard.get(model_id) {
             Some(ActiveModelOp::Downloading(_)) => {
                 return Err(format!("Model '{model_id}' is already downloading"));
@@ -229,10 +221,7 @@ impl DesktopState {
 
     /// Register an exclusive deletion guard; rejects while downloading or deleting the same model.
     pub fn begin_delete(&self, model_id: &str) -> Result<ModelOpGuard, String> {
-        let mut guard = self
-            .active_model_ops
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let mut guard = lock_unpoisoned(&self.active_model_ops);
         match guard.get(model_id) {
             Some(ActiveModelOp::Downloading(_)) => {
                 return Err(format!(
@@ -254,10 +243,7 @@ impl DesktopState {
 
     /// Signal cancellation for an in-flight download, returning `true` if one was active.
     pub fn cancel_download(&self, model_id: &str) -> bool {
-        let guard = self
-            .active_model_ops
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let guard = lock_unpoisoned(&self.active_model_ops);
         if let Some(ActiveModelOp::Downloading(flag)) = guard.get(model_id) {
             flag.store(true, Ordering::Release);
             true
@@ -268,10 +254,7 @@ impl DesktopState {
 
     /// Cancel all in-flight downloads (called during application shutdown).
     pub fn cancel_all_downloads(&self) {
-        let guard = self
-            .active_model_ops
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let guard = lock_unpoisoned(&self.active_model_ops);
         for op in guard.values() {
             if let ActiveModelOp::Downloading(flag) = op {
                 flag.store(true, Ordering::Release);
@@ -280,10 +263,7 @@ impl DesktopState {
     }
 
     pub fn active_download_ids(&self) -> Vec<String> {
-        let mut ids: Vec<String> = self
-            .active_model_ops
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
+        let mut ids: Vec<String> = lock_unpoisoned(&self.active_model_ops)
             .iter()
             .filter(|(_, op)| matches!(op, ActiveModelOp::Downloading(_)))
             .map(|(id, _)| id.clone())
@@ -297,10 +277,7 @@ impl DesktopState {
         let job_id = self.file_job_seq.fetch_add(1, Ordering::Relaxed) + 1;
         let (cancel_tx, cancel_rx) = watch::channel(false);
         let previous = {
-            let mut slot = self
-                .active_file_job
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
+            let mut slot = lock_unpoisoned(&self.active_file_job);
             slot.replace(ActiveFileTranscription { job_id, cancel_tx })
         };
         if let Some(prev) = previous {
@@ -311,10 +288,7 @@ impl DesktopState {
 
     /// Clear the active audio-file transcription slot if it still matches `job_id`.
     pub fn finish_file_transcription(&self, job_id: u64) {
-        let mut slot = self
-            .active_file_job
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let mut slot = lock_unpoisoned(&self.active_file_job);
         if slot.as_ref().is_some_and(|active| active.job_id == job_id) {
             slot.take();
         }
@@ -323,10 +297,7 @@ impl DesktopState {
     /// Cancel any in-flight audio-file transcription job; returns `true` if one was active.
     pub fn cancel_file_transcription(&self) -> bool {
         let active = {
-            let mut slot = self
-                .active_file_job
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
+            let mut slot = lock_unpoisoned(&self.active_file_job);
             slot.take()
         };
         if let Some(job) = active {

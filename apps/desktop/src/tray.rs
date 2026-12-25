@@ -5,8 +5,7 @@ use std::sync::Mutex;
 use pulsescribe_core::daemon_status_feedback::{
     build_daemon_status_hint, build_daemon_status_label, build_daemon_tray_title, StatusDetail,
 };
-use pulsescribe_core::{status_de, AppState, DaemonStatusError, PreferencesStore, UiLanguage};
-use serde_json::Value;
+use pulsescribe_core::{lock_unpoisoned, status_de, AppState, DaemonStatusError, UiLanguage};
 use tauri::image::Image;
 use tauri::menu::{Menu, MenuBuilder, MenuItem, PredefinedMenuItem};
 #[cfg(not(target_os = "macos"))]
@@ -41,70 +40,6 @@ const TRAY_ICON_PNG: &[u8] = include_bytes!("../../../assets/icon.iconset/icon_3
 #[cfg(test)]
 const MACOS_TRAY_TEMPLATE_PNG: &[u8] =
     include_bytes!("../../../assets/icon_tray_macos_template.png");
-
-/// Normalize a persisted or user-selected UI language preference (`"system"`, `"en"`, or `"de"`).
-pub fn normalize_ui_language_pref(raw: &str) -> &'static str {
-    let lower = raw.trim().to_ascii_lowercase();
-    if lower == "de"
-        || lower.starts_with("de-")
-        || lower.starts_with("de_")
-        || lower == "german"
-        || lower == "deutsch"
-    {
-        "de"
-    } else if lower == "en"
-        || lower.starts_with("en-")
-        || lower.starts_with("en_")
-        || lower == "english"
-    {
-        "en"
-    } else {
-        "system"
-    }
-}
-
-fn detect_env_ui_language() -> UiLanguage {
-    for key in ["LC_ALL", "LC_MESSAGES", "LANG"] {
-        if let Ok(val) = std::env::var(key) {
-            let trimmed = val.trim().to_ascii_lowercase();
-            if trimmed.is_empty() || trimmed == "c" || trimmed == "posix" {
-                continue;
-            }
-            if trimmed.starts_with("de") {
-                return UiLanguage::De;
-            }
-            return UiLanguage::En;
-        }
-    }
-    UiLanguage::En
-}
-
-/// Resolve `"system" | "en" | "de"` into a concrete [`UiLanguage`], honoring an optional
-/// WebView-detected system language hint (`"de"` or `"en"`) when set to `"system"`.
-pub fn resolve_ui_language(pref: &str, resolved_hint: Option<&str>) -> UiLanguage {
-    match normalize_ui_language_pref(pref) {
-        "de" => UiLanguage::De,
-        "en" => UiLanguage::En,
-        _ => match resolved_hint.map(normalize_ui_language_pref) {
-            Some("de") => UiLanguage::De,
-            Some("en") => UiLanguage::En,
-            _ => detect_env_ui_language(),
-        },
-    }
-}
-
-/// Read persisted `"ui_language"` (plus cached `"ui_language_resolved"` for `"system"`) from
-/// `~/.pulsescribe/preferences.json`.
-pub fn load_ui_language_pref(store: &PreferencesStore) -> (&'static str, UiLanguage) {
-    let prefs = store.load_preferences();
-    let pref = prefs
-        .get("ui_language")
-        .and_then(Value::as_str)
-        .map(normalize_ui_language_pref)
-        .unwrap_or("system");
-    let hint = prefs.get("ui_language_resolved").and_then(Value::as_str);
-    (pref, resolve_ui_language(pref, hint))
-}
 
 struct TrayCopy {
     transcribe_file: &'static str,
@@ -321,7 +256,7 @@ impl TrayController {
 
     /// Update native tray menu labels immediately when the user changes the interface language.
     pub fn set_language(&self, lang: UiLanguage) {
-        let mut cached = self.cached.lock().unwrap_or_else(|e| e.into_inner());
+        let mut cached = lock_unpoisoned(&self.cached);
         if cached.lang == lang {
             return;
         }
@@ -353,7 +288,7 @@ impl TrayController {
 
     /// Update the native tray's "Check for Updates…" menu item when updater state changes.
     pub fn update_update_state(&self, snapshot: &UpdateStateSnapshot) {
-        let mut cached = self.cached.lock().unwrap_or_else(|e| e.into_inner());
+        let mut cached = lock_unpoisoned(&self.cached);
         let label = update_menu_label_for(snapshot, cached.lang);
         cached.update_state = Some(snapshot.clone());
         if cached.updates_label != label {
@@ -369,7 +304,7 @@ impl TrayController {
         detail: Option<&str>,
         error: Option<&DaemonStatusError>,
     ) {
-        let mut cached = self.cached.lock().unwrap_or_else(|e| e.into_inner());
+        let mut cached = lock_unpoisoned(&self.cached);
         cached.state = state;
         cached.detail = detail.map(ToOwned::to_owned);
         cached.error = error.cloned();
@@ -582,19 +517,7 @@ mod tests {
     use pulsescribe_core::DaemonErrorCode;
 
     #[test]
-    fn ui_language_normalization_and_resolution_handle_locales_and_fallbacks() {
-        assert_eq!(normalize_ui_language_pref("de"), "de");
-        assert_eq!(normalize_ui_language_pref("de-DE"), "de");
-        assert_eq!(normalize_ui_language_pref("Deutsch"), "de");
-        assert_eq!(normalize_ui_language_pref("en-US"), "en");
-        assert_eq!(normalize_ui_language_pref("system"), "system");
-        assert_eq!(normalize_ui_language_pref("fr"), "system");
-
-        assert_eq!(resolve_ui_language("de", Some("en")), UiLanguage::De);
-        assert_eq!(resolve_ui_language("en", Some("de")), UiLanguage::En);
-        assert_eq!(resolve_ui_language("system", Some("de")), UiLanguage::De);
-        assert_eq!(resolve_ui_language("system", Some("en")), UiLanguage::En);
-
+    fn german_loading_status_formats_download_progress() {
         assert_eq!(
             localized_status_label(
                 AppState::Loading,

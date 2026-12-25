@@ -16,7 +16,7 @@ use std::time::{Duration, SystemTime};
 
 use pulsescribe_core::overlay_style::OverlayAction;
 use pulsescribe_core::paths::AppPaths;
-use pulsescribe_core::PreferencesStore;
+use pulsescribe_core::{load_ui_language_pref, PreferencesStore};
 use pulsescribe_daemon::{
     cleanup_orphaned_clipboard_audio_files, clipboard_audio_dir_for_config, DaemonConfig,
     DaemonEvent, DaemonHandle, DaemonPlatform, DaemonRuntime, DaemonRuntimeOptions,
@@ -30,7 +30,7 @@ use pulsescribe_platform::{
 use tauri::{AppHandle, Manager, RunEvent};
 
 use crate::state::DesktopState;
-use crate::tray::{load_ui_language_pref, TrayController};
+use crate::tray::TrayController;
 use crate::update_install::UpdateController;
 use crate::updates::UpdateStateSnapshot;
 use crate::window::{
@@ -245,10 +245,12 @@ pub fn run() -> i32 {
         "PulseScribe desktop starting"
     );
     let platform = DaemonPlatform::native(true);
+    // `platform.clipboard` holds an unsized `dyn TranscriptClipboardBackend`, so
+    // `pulsescribe_core::lock_unpoisoned<T>` (which requires `T: Sized`) cannot wrap it yet.
     let active_clipboard_file = platform
         .clipboard
         .lock()
-        .unwrap_or_else(|e| e.into_inner())
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
         .read_file();
     let clip_dir = clipboard_audio_dir_for_config(&config_dir);
     match active_clipboard_file {
@@ -338,7 +340,6 @@ pub fn run() -> i32 {
             commands::set_test_hotkey_mode,
             commands::start_hotkey_capture,
             commands::stop_hotkey_capture,
-            commands::copy_last_transcript,
             commands::set_onboarding_state,
             commands::get_theme_preference,
             commands::save_theme_preference,
@@ -646,10 +647,7 @@ async fn run_event_bridge(
                     schedule_tray_update(&app, &tray, *state, detail.clone(), error.clone());
                     emit_to_main_if_open(&app, DAEMON_EVENT, &event);
                 }
-                DaemonEvent::TranscriptDelivered { text, .. } => {
-                    if let Some(st) = app.try_state::<DesktopState>() {
-                        st.update_status(|s| s.last_transcript = Some(text.clone()));
-                    }
+                DaemonEvent::TranscriptDelivered { .. } => {
                     emit_to_main_if_open(&app, DAEMON_EVENT, &event);
                 }
                 DaemonEvent::TestTranscript { text, error, .. } => {

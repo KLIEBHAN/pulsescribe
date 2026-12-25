@@ -1,6 +1,6 @@
 //! Offline release changelog built directly from `docs/releases/v*.md`.
 
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
 include!(concat!(env!("OUT_DIR"), "/bundled_release_notes.rs"));
 
@@ -8,14 +8,14 @@ const INSTALL_NOTES_MARKER: &str = "<!-- install-notes -->";
 const GITHUB_RELEASES_TAG_BASE: &str = "https://github.com/KLIEBHAN/pulsescribe/releases/tag";
 
 /// One change item inside a release entry.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ChangelogChange {
     pub title: Option<String>,
     pub body: String,
 }
 
 /// Structured summary of one PulseScribe release parsed from `docs/releases/v*.md`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ChangelogEntry {
     pub version: String,
     pub date: Option<String>,
