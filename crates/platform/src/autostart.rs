@@ -7,6 +7,7 @@
 //!   `"PulseScribe"` (identical key/name to legacy Inno Setup so upgrading replaces stale entries
 //!   instead of duplicating them).
 
+#[cfg(any(target_os = "macos", test))]
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -14,13 +15,16 @@ use serde::{Deserialize, Serialize};
 use crate::PlatformError;
 
 /// LaunchAgent bundle label on macOS.
-pub const MACOS_LAUNCH_AGENT_LABEL: &str = "com.kliebhan.pulsescribe";
+#[cfg(any(target_os = "macos", test))]
+const MACOS_LAUNCH_AGENT_LABEL: &str = "com.kliebhan.pulsescribe";
 
 /// Per-user Windows Run registry key (matches legacy `installer_windows.iss`).
-pub const WINDOWS_RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
+#[cfg(target_os = "windows")]
+const WINDOWS_RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
 
 /// Per-user Windows Run registry value name (matches legacy `installer_windows.iss`).
-pub const WINDOWS_RUN_VALUE: &str = "PulseScribe";
+#[cfg(target_os = "windows")]
+const WINDOWS_RUN_VALUE: &str = "PulseScribe";
 
 /// Current autostart availability and toggle state exposed to the desktop UI.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -31,7 +35,8 @@ pub struct AutostartStatus {
 }
 
 /// Escape XML special characters for safe LaunchAgent plist generation.
-pub fn escape_xml(raw: &str) -> String {
+#[cfg(any(target_os = "macos", test))]
+fn escape_xml(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
     for ch in raw.chars() {
         match ch {
@@ -47,7 +52,8 @@ pub fn escape_xml(raw: &str) -> String {
 }
 
 /// Render a per-user macOS LaunchAgent `.plist` launching `exe_path` at login.
-pub fn render_macos_launch_agent_plist(label: &str, exe_path: &Path) -> String {
+#[cfg(any(target_os = "macos", test))]
+fn render_macos_launch_agent_plist(label: &str, exe_path: &Path) -> String {
     let escaped_label = escape_xml(label);
     let escaped_exe = escape_xml(&exe_path.to_string_lossy());
     format!(
@@ -77,6 +83,7 @@ pub fn render_macos_launch_agent_plist(label: &str, exe_path: &Path) -> String {
 ///
 /// Prevents symlink mismatches (such as macOS `/var/folders` -> `/private/var/folders`) when
 /// checking whether a not-yet-created executable path falls under a canonicalized `home_dir`.
+#[cfg(any(target_os = "macos", test))]
 fn normalize_path_for_prefix(path: &Path) -> PathBuf {
     let mut existing = path;
     let mut tail = Vec::new();
@@ -99,7 +106,8 @@ fn normalize_path_for_prefix(path: &Path) -> PathBuf {
 
 /// Return `true` when `exe_path` resides inside a macOS TCC-protected user directory
 /// (`~/Documents`, `~/Desktop`, or `~/Downloads`), where launchd services can stall TCC prompts.
-pub fn is_macos_tcc_protected_dir(exe_path: &Path, home_dir: &Path) -> bool {
+#[cfg(any(target_os = "macos", test))]
+fn is_macos_tcc_protected_dir(exe_path: &Path, home_dir: &Path) -> bool {
     let resolved_exe = normalize_path_for_prefix(exe_path);
     let resolved_home = normalize_path_for_prefix(home_dir);
     ["Documents", "Desktop", "Downloads"]
@@ -108,7 +116,8 @@ pub fn is_macos_tcc_protected_dir(exe_path: &Path, home_dir: &Path) -> bool {
 }
 
 /// Compute `~/Library/LaunchAgents/com.kliebhan.pulsescribe.plist` beneath `home_dir`.
-pub fn macos_launch_agent_path(home_dir: &Path) -> PathBuf {
+#[cfg(any(target_os = "macos", test))]
+fn macos_launch_agent_path(home_dir: &Path) -> PathBuf {
     home_dir
         .join("Library")
         .join("LaunchAgents")
@@ -116,7 +125,8 @@ pub fn macos_launch_agent_path(home_dir: &Path) -> PathBuf {
 }
 
 /// Pure testable macOS LaunchAgent query against an explicit `home_dir`.
-pub fn get_macos_autostart_in(home_dir: &Path) -> AutostartStatus {
+#[cfg(any(target_os = "macos", test))]
+fn get_macos_autostart_in(home_dir: &Path) -> AutostartStatus {
     let plist_path = macos_launch_agent_path(home_dir);
     let enabled = plist_path.is_file();
     AutostartStatus {
@@ -127,7 +137,8 @@ pub fn get_macos_autostart_in(home_dir: &Path) -> AutostartStatus {
 }
 
 /// Pure testable macOS LaunchAgent toggle against explicit `home_dir` and `exe_path`.
-pub fn set_macos_autostart_in(
+#[cfg(any(target_os = "macos", test))]
+fn set_macos_autostart_in(
     home_dir: &Path,
     exe_path: &Path,
     enabled: bool,

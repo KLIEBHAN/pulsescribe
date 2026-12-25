@@ -1,23 +1,26 @@
 //! Sound playback trait, OS sound registries, and synthetic Windows ready-cue WAV generator.
-//!
-//! Mirrors `whisper_platform/sound.py`.
 
+#[cfg(any(target_os = "windows", test))]
 use std::f64::consts::PI;
 
 /// Sample rate for the synthesized Windows ready-cue tick (44.1 kHz).
-pub const READY_CUE_SAMPLE_RATE: u32 = 44_100;
+#[cfg(any(target_os = "windows", test))]
+const READY_CUE_SAMPLE_RATE: u32 = 44_100;
 /// Fundamental frequency of the synthesized ready-cue tick (Hz).
-pub const READY_CUE_FREQ_HZ: f64 = 2_600.0;
+#[cfg(any(target_os = "windows", test))]
+const READY_CUE_FREQ_HZ: f64 = 2_600.0;
 /// Total duration of the synthesized ready-cue tick (12 ms).
-pub const READY_CUE_DURATION_SEC: f64 = 0.012;
+#[cfg(any(target_os = "windows", test))]
+const READY_CUE_DURATION_SEC: f64 = 0.012;
 /// Linear attack ramp duration to avoid DC click (0.5 ms).
-pub const READY_CUE_ATTACK_SEC: f64 = 0.0005;
+#[cfg(any(target_os = "windows", test))]
+const READY_CUE_ATTACK_SEC: f64 = 0.0005;
 /// Exponential decay time constant (3 ms).
-pub const READY_CUE_DECAY_TAU_SEC: f64 = 0.003;
+#[cfg(any(target_os = "windows", test))]
+const READY_CUE_DECAY_TAU_SEC: f64 = 0.003;
 /// Peak amplitude as a fraction of full-scale 16-bit signed PCM.
-pub const READY_CUE_AMPLITUDE: f64 = 0.5;
-/// Temp filename used by the Windows `PlaySound` adapter for the ready-cue WAV.
-pub const READY_CUE_FILENAME: &str = "pulsescribe_ready_cue.wav";
+#[cfg(any(target_os = "windows", test))]
+const READY_CUE_AMPLITUDE: f64 = 0.5;
 
 /// Named acoustic feedback cues used throughout the dictation lifecycle.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -26,40 +29,28 @@ pub enum SoundName {
     Stop,
     Done,
     Error,
-    Warmup,
 }
 
 impl SoundName {
-    /// Canonical lowercase cue identifier.
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Ready => "ready",
-            Self::Stop => "stop",
-            Self::Done => "done",
-            Self::Error => "error",
-            Self::Warmup => "warmup",
-        }
-    }
-
-    /// Built-in macOS system sound path matching `MACOS_SYSTEM_SOUNDS`.
-    pub const fn macos_system_path(self) -> &'static str {
+    /// Built-in macOS system sound path.
+    #[cfg(target_os = "macos")]
+    pub(crate) const fn macos_system_path(self) -> &'static str {
         match self {
             Self::Ready => "/System/Library/Sounds/Tink.aiff",
             Self::Stop => "/System/Library/Sounds/Pop.aiff",
             Self::Done => "/System/Library/Sounds/Bottle.aiff",
             Self::Error => "/System/Library/Sounds/Basso.aiff",
-            Self::Warmup => "/System/Library/Sounds/Glass.aiff",
         }
     }
 
-    /// Built-in Windows system sound alias matching `WINDOWS_SYSTEM_SOUNDS`.
-    pub const fn windows_system_alias(self) -> &'static str {
+    /// Built-in Windows system sound alias.
+    #[cfg(target_os = "windows")]
+    pub(crate) const fn windows_system_alias(self) -> &'static str {
         match self {
             Self::Ready => "DeviceConnect",
             Self::Stop => "DeviceDisconnect",
             Self::Done => "Notification.SMS",
             Self::Error => "SystemHand",
-            Self::Warmup => "SystemAsterisk",
         }
     }
 }
@@ -78,11 +69,10 @@ impl SoundPlayer for NoopSoundPlayer {
     fn play(&self, _sound: SoundName) {}
 }
 
-/// Synthesizes 16-bit mono PCM samples for the instant-onset Windows `ready` cue.
-///
-/// Mirrors `whisper_platform/sound.py::_ready_cue_samples`: a 0.5 ms linear attack
-/// ramp followed by an exponential decay on a 2.6 kHz sine wave.
-pub fn synthesize_ready_cue_samples() -> Vec<i16> {
+/// Synthesizes 16-bit mono PCM samples for the instant-onset Windows `ready` cue:
+/// a 0.5 ms linear attack ramp followed by an exponential decay on a 2.6 kHz sine wave.
+#[cfg(any(target_os = "windows", test))]
+fn synthesize_ready_cue_samples() -> Vec<i16> {
     let sample_rate = READY_CUE_SAMPLE_RATE as f64;
     let total = (sample_rate * READY_CUE_DURATION_SEC) as usize;
     let attack = ((sample_rate * READY_CUE_ATTACK_SEC) as usize).max(1);
@@ -105,7 +95,8 @@ pub fn synthesize_ready_cue_samples() -> Vec<i16> {
 }
 
 /// Encodes the synthesized Windows `ready` cue as a 44.1 kHz 16-bit mono PCM WAV buffer.
-pub fn encode_ready_cue_wav() -> Vec<u8> {
+#[cfg(any(target_os = "windows", test))]
+pub(crate) fn encode_ready_cue_wav() -> Vec<u8> {
     let samples = synthesize_ready_cue_samples();
     let data_bytes = (samples.len() * std::mem::size_of::<i16>()) as u32;
     let riff_size = 36u32 + data_bytes;

@@ -1,6 +1,4 @@
 //! Native macOS permission inspection and prompts (Microphone, Accessibility, Input Monitoring).
-//!
-//! Mirrors `utils/permissions.py`.
 
 use std::ffi::c_void;
 use std::process::{Command, Stdio};
@@ -194,15 +192,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn microphone_request_uses_block_encoding_and_passes_objc2_signature_check() {
-        let checker = MacOsPermissionsChecker;
-        // When status is already decided, AVFoundation invokes the completion block without UI.
-        if checker.microphone_status() != MicrophonePermissionStatus::NotDetermined {
-            checker
-                .request_permission(PermissionKind::Microphone)
-                .expect(
-                    "requestAccessForMediaType:completionHandler: must pass objc2 signature check",
-                );
-        }
+    fn microphone_completion_block_matches_global_objc_block_abi_and_encoding() {
+        assert_eq!(GlobalBlockPtr::ENCODING, Encoding::Block);
+        assert_eq!(MIC_COMPLETION_BLOCK.0.flags, BLOCK_IS_GLOBAL);
+        assert_eq!(MIC_COMPLETION_BLOCK.0.reserved, 0);
+        assert!(!MIC_COMPLETION_BLOCK.0.isa.is_null());
+        assert_eq!(
+            MIC_BLOCK_DESCRIPTOR.size,
+            std::mem::size_of::<GlobalBoolBlock>()
+        );
+        assert!(AVCaptureDevice::class()
+            .metaclass()
+            .instance_method(objc2::sel!(requestAccessForMediaType:completionHandler:))
+            .is_some());
     }
 }

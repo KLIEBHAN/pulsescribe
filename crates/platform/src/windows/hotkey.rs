@@ -1,6 +1,6 @@
 //! Native Windows global hotkeys via low-level keyboard hook (`WH_KEYBOARD_LL`).
 //!
-//! Matches `pulsescribe_windows.py` semantics:
+//! Behavior:
 //! - Supports toggle and hold hotkeys, including modifier-only combos like `ctrl+win`.
 //! - Dispatches callbacks on a dedicated FIFO worker thread so the Win32 hook callback
 //!   never blocks and never risks `LowLevelHooksTimeout` eviction.
@@ -40,6 +40,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use super::OWN_INPUT_TAG;
+use crate::hotkey::invoke_hotkey_callback_guarded;
 use crate::{
     HotkeyBackend, HotkeyBinding, HotkeyCallback, HotkeyEvent, HotkeyRegistration, HotkeySource,
     PlatformError,
@@ -274,38 +275,6 @@ impl HotkeyRule {
             hold_active: false,
         })
     }
-
-    const fn toggle_event(&self) -> HotkeyEvent {
-        if self.is_secondary {
-            HotkeyEvent::SecondaryToggle
-        } else {
-            HotkeyEvent::Toggle
-        }
-    }
-
-    const fn hold_down_event(&self) -> HotkeyEvent {
-        if self.is_secondary {
-            HotkeyEvent::SecondaryHoldDown {
-                source: HotkeySource::WindowsHook,
-            }
-        } else {
-            HotkeyEvent::HoldDown {
-                source: HotkeySource::WindowsHook,
-            }
-        }
-    }
-
-    const fn hold_up_event(&self) -> HotkeyEvent {
-        if self.is_secondary {
-            HotkeyEvent::SecondaryHoldUp {
-                source: HotkeySource::WindowsHook,
-            }
-        } else {
-            HotkeyEvent::HoldUp {
-                source: HotkeySource::WindowsHook,
-            }
-        }
-    }
 }
 
 /// Pure, testable state machine for Windows toggle and hold hotkeys.
@@ -318,19 +287,9 @@ struct WindowsHotkeyMatcher {
 
 impl WindowsHotkeyMatcher {
     fn from_binding(binding: &HotkeyBinding) -> Result<Self, PlatformError> {
-        let slots: Vec<(&str, bool, bool)> = binding.configured_slots().collect();
-        for i in 0..slots.len() {
-            for j in (i + 1)..slots.len() {
-                if windows_hotkeys_conflict(Some(slots[i].0), Some(slots[j].0)) {
-                    return Err(PlatformError::Hotkey(format!(
-                        "hotkeys overlap ({} and {})",
-                        slots[i].0, slots[j].0
-                    )));
-                }
-            }
-        }
-        let mut rules = Vec::with_capacity(slots.len());
-        for (raw, is_hold, is_secondary) in slots {
+        binding.ensure_no_conflicts(windows_hotkeys_conflict)?;
+        let mut rules = Vec::new();
+        for (raw, is_hold, is_secondary) in binding.configured_slots() {
             rules.push(HotkeyRule::parse(raw, is_hold, is_secondary)?);
         }
         // Catch pairs whose normalized strings differ (e.g. `ctrl+;` vs `ctrl+:`) but resolve
@@ -440,7 +399,10 @@ impl WindowsHotkeyMatcher {
                     rule.triggered_in_cycle = false;
                     if rule.is_hold && rule.hold_active {
                         rule.hold_active = false;
-                        events.push(rule.hold_up_event());
+                        events.push(HotkeyEvent::hold_up(
+                            HotkeySource::WindowsHook,
+                            rule.is_secondary,
+                        ));
                     }
                 }
             }
@@ -475,9 +437,12 @@ impl WindowsHotkeyMatcher {
             rule.triggered_in_cycle = true;
             if rule.is_hold {
                 rule.hold_active = true;
-                events.push(rule.hold_down_event());
+                events.push(HotkeyEvent::hold_down(
+                    HotkeySource::WindowsHook,
+                    rule.is_secondary,
+                ));
             } else {
-                events.push(rule.toggle_event());
+                events.push(HotkeyEvent::toggle(rule.is_secondary));
             }
         }
         events
@@ -494,7 +459,10 @@ impl WindowsHotkeyMatcher {
                 rule.triggered_in_cycle = false;
                 if rule.is_hold && rule.hold_active {
                     rule.hold_active = false;
-                    events.push(rule.hold_up_event());
+                    events.push(HotkeyEvent::hold_up(
+                        HotkeySource::WindowsHook,
+                        rule.is_secondary,
+                    ));
                 }
             }
         }
@@ -723,9 +691,7 @@ impl HotkeyBackend for WindowsHotkeyBackend {
                     if dispatch_stopped.load(Ordering::Acquire) {
                         break;
                     }
-                    if catch_unwind(AssertUnwindSafe(|| on_event(event))).is_err() {
-                        tracing::error!("Windows hotkey callback panicked");
-                    }
+                    invoke_hotkey_callback_guarded(&on_event, event);
                 }
             })
             .map_err(|err| {
@@ -1188,10 +1154,8 @@ mod tests {
             let orig_desk = unsafe { GetThreadDesktop(GetCurrentThreadId()) }
                 .expect("original thread desktop should resolve");
 
-            let name: Vec<u16> = format!("pulsescribe_alt_{}", std::process::id())
-                .encode_utf16()
-                .chain(std::iter::once(0))
-                .collect();
+            let name =
+                super::super::encode_wide_nul(format!("pulsescribe_alt_{}", std::process::id()));
             let access = DESKTOP_READOBJECTS.0
                 | DESKTOP_WRITEOBJECTS.0
                 | DESKTOP_CREATEWINDOW.0

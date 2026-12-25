@@ -5,8 +5,6 @@
 
 use std::sync::Arc;
 
-use pulsescribe_core::HotkeyKind;
-
 use crate::PlatformError;
 
 /// Identifies which OS listener emitted a hold event (plugs into `HoldHotkeyState`).
@@ -15,7 +13,6 @@ pub enum HotkeySource {
     Carbon,
     EventTap,
     WindowsHook,
-    Mock,
 }
 
 impl HotkeySource {
@@ -25,7 +22,6 @@ impl HotkeySource {
             Self::Carbon => "carbon",
             Self::EventTap => "event_tap",
             Self::WindowsHook => "windows_hook",
-            Self::Mock => "mock",
         }
     }
 
@@ -36,7 +32,6 @@ impl HotkeySource {
             Self::Carbon => "carbon:secondary",
             Self::EventTap => "event_tap:secondary",
             Self::WindowsHook => "windows_hook:secondary",
-            Self::Mock => "mock:secondary",
         }
     }
 }
@@ -59,21 +54,28 @@ pub enum HotkeyEvent {
 }
 
 impl HotkeyEvent {
-    pub const fn kind(self) -> HotkeyKind {
-        match self {
-            Self::Toggle | Self::SecondaryToggle => HotkeyKind::Toggle,
-            Self::HoldDown { .. }
-            | Self::HoldUp { .. }
-            | Self::SecondaryHoldDown { .. }
-            | Self::SecondaryHoldUp { .. } => HotkeyKind::Hold,
+    pub const fn toggle(is_secondary: bool) -> Self {
+        if is_secondary {
+            Self::SecondaryToggle
+        } else {
+            Self::Toggle
         }
     }
 
-    pub const fn is_secondary(self) -> bool {
-        matches!(
-            self,
-            Self::SecondaryToggle | Self::SecondaryHoldDown { .. } | Self::SecondaryHoldUp { .. }
-        )
+    pub const fn hold_down(source: HotkeySource, is_secondary: bool) -> Self {
+        if is_secondary {
+            Self::SecondaryHoldDown { source }
+        } else {
+            Self::HoldDown { source }
+        }
+    }
+
+    pub const fn hold_up(source: HotkeySource, is_secondary: bool) -> Self {
+        if is_secondary {
+            Self::SecondaryHoldUp { source }
+        } else {
+            Self::HoldUp { source }
+        }
     }
 }
 
@@ -127,6 +129,25 @@ impl HotkeyBinding {
         .into_iter()
         .filter_map(|(hk, is_hold, is_secondary)| hk.map(|s| (s, is_hold, is_secondary)))
     }
+
+    /// Rejects any pair of configured hotkey slots that conflict under `conflicts`.
+    pub(crate) fn ensure_no_conflicts(
+        &self,
+        mut conflicts: impl FnMut(Option<&str>, Option<&str>) -> bool,
+    ) -> Result<(), PlatformError> {
+        let slots: Vec<(&str, bool, bool)> = self.configured_slots().collect();
+        for i in 0..slots.len() {
+            for j in (i + 1)..slots.len() {
+                if conflicts(Some(slots[i].0), Some(slots[j].0)) {
+                    return Err(PlatformError::Hotkey(format!(
+                        "hotkeys overlap ({} and {})",
+                        slots[i].0, slots[j].0
+                    )));
+                }
+            }
+        }
+        Ok(())
+    }
 }
 
 fn normalize_opt(value: Option<String>) -> Option<String> {
@@ -143,6 +164,13 @@ fn normalize_opt(value: Option<String>) -> Option<String> {
 /// Thread-safe callback invoked by OS hotkey hooks whenever a configured shortcut fires.
 pub type HotkeyCallback = Arc<dyn Fn(HotkeyEvent) + Send + Sync>;
 
+/// Invokes a hotkey callback while catching panics so they never unwind across OS callback threads.
+pub(crate) fn invoke_hotkey_callback_guarded(cb: &HotkeyCallback, event: HotkeyEvent) {
+    if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| cb(event))).is_err() {
+        tracing::error!("hotkey callback panicked; suppressed across callback boundary");
+    }
+}
+
 /// Handle representing an active global hotkey registration.
 ///
 /// Implementations should also clean up OS registrations in `Drop`.
@@ -157,4 +185,56 @@ pub trait HotkeyBackend: Send + Sync {
         binding: &HotkeyBinding,
         on_event: HotkeyCallback,
     ) -> Result<Box<dyn HotkeyRegistration>, PlatformError>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hotkey_event_constructors_select_primary_and_secondary_variants() {
+        assert_eq!(HotkeyEvent::toggle(false), HotkeyEvent::Toggle);
+        assert_eq!(HotkeyEvent::toggle(true), HotkeyEvent::SecondaryToggle);
+        assert_eq!(
+            HotkeyEvent::hold_down(HotkeySource::EventTap, false),
+            HotkeyEvent::HoldDown {
+                source: HotkeySource::EventTap,
+            }
+        );
+        assert_eq!(
+            HotkeyEvent::hold_down(HotkeySource::WindowsHook, true),
+            HotkeyEvent::SecondaryHoldDown {
+                source: HotkeySource::WindowsHook,
+            }
+        );
+        assert_eq!(
+            HotkeyEvent::hold_up(HotkeySource::Carbon, false),
+            HotkeyEvent::HoldUp {
+                source: HotkeySource::Carbon,
+            }
+        );
+        assert_eq!(
+            HotkeyEvent::hold_up(HotkeySource::Carbon, true),
+            HotkeyEvent::SecondaryHoldUp {
+                source: HotkeySource::Carbon,
+            }
+        );
+    }
+
+    #[test]
+    fn ensure_no_conflicts_rejects_overlapping_slots_and_guarded_callback_catches_panics() {
+        let binding = HotkeyBinding::with_secondary(
+            Some("f19".into()),
+            Some("fn".into()),
+            Some("f19".into()),
+            None,
+        );
+        assert!(binding.ensure_no_conflicts(|a, b| a == b).is_err());
+
+        let clean = HotkeyBinding::new(Some("f19".into()), Some("fn".into()));
+        assert!(clean.ensure_no_conflicts(|a, b| a == b).is_ok());
+
+        let panicking: HotkeyCallback = Arc::new(|_| panic!("boom"));
+        invoke_hotkey_callback_guarded(&panicking, HotkeyEvent::Toggle);
+    }
 }

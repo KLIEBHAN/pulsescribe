@@ -155,7 +155,6 @@ mod imp {
         };
         let _ = stream.set_write_timeout(Some(SOCKET_IO_TIMEOUT));
         let _ = stream.write_all(OPEN_CMD);
-        let _ = stream.flush();
         true
     }
 
@@ -290,8 +289,16 @@ mod imp {
                         if shutdown.load(Ordering::Acquire) {
                             break;
                         }
-                        let Ok(mut stream) = incoming else {
-                            continue;
+                        let mut stream = match incoming {
+                            Ok(stream) => stream,
+                            Err(err) => {
+                                tracing::warn!(
+                                    error = %err,
+                                    "single-instance listener accept failed"
+                                );
+                                thread::sleep(Duration::from_millis(50));
+                                continue;
+                            }
                         };
                         let _ = stream.set_read_timeout(Some(SOCKET_IO_TIMEOUT));
                         let mut buf = [0u8; 32];
@@ -299,15 +306,22 @@ mod imp {
                         if shutdown.load(Ordering::Acquire) {
                             break;
                         }
-                        if n == 0 || buf[..n].starts_with(b"open") {
-                            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(
-                                &on_activate,
-                            ));
+                        if (n == 0 || buf[..n].starts_with(b"open"))
+                            && std::panic::catch_unwind(std::panic::AssertUnwindSafe(&on_activate))
+                                .is_err()
+                        {
+                            tracing::error!("single-instance activation callback panicked");
                         }
                     }
                 });
-            if let Ok(worker) = handle {
-                self.worker = Some(worker);
+            match handle {
+                Ok(worker) => self.worker = Some(worker),
+                Err(err) => {
+                    tracing::warn!(
+                        error = %err,
+                        "failed to spawn single-instance activation listener"
+                    );
+                }
             }
         }
 
@@ -350,38 +364,20 @@ mod imp {
 
 #[cfg(target_os = "windows")]
 mod imp {
-    #![allow(unsafe_code)]
-
-    use std::ffi::OsStr;
-    use std::os::windows::ffi::OsStrExt;
     use std::path::Path;
     use std::thread::{self, JoinHandle};
 
     use windows::core::PCWSTR;
     use windows::Win32::Foundation::{
-        CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HANDLE, WAIT_EVENT, WAIT_OBJECT_0,
+        GetLastError, ERROR_ALREADY_EXISTS, HANDLE, WAIT_EVENT, WAIT_OBJECT_0,
     };
     use windows::Win32::System::Threading::{
         CreateEventW, CreateMutexW, SetEvent, WaitForMultipleObjects, INFINITE,
     };
 
     use super::{hash_config_dir, SingleInstanceOutcome};
+    use crate::windows::{encode_wide_nul, OwnedHandle};
     use crate::PlatformError;
-
-    struct OwnedHandle(HANDLE);
-
-    // SAFETY: Win32 named mutex (`bInitialOwner = false`) and event handles are process-wide
-    // kernel handles that may be signaled, waited on, and closed from any thread.
-    unsafe impl Send for OwnedHandle {}
-
-    impl Drop for OwnedHandle {
-        fn drop(&mut self) {
-            // SAFETY: `self.0` is a valid owned handle returned by `CreateMutexW`/`CreateEventW`.
-            unsafe {
-                let _ = CloseHandle(self.0);
-            }
-        }
-    }
 
     #[derive(Clone, Copy)]
     struct SendHandle(HANDLE);
@@ -392,16 +388,10 @@ mod imp {
         }
     }
 
+    #[allow(unsafe_code)]
     // SAFETY: Non-owning copy passed exclusively to the activation listener thread, which is
     // joined in `SingleInstanceGuard::drop` before the owning `OwnedHandle`s are closed.
     unsafe impl Send for SendHandle {}
-
-    fn encode_wide_nul(value: &str) -> Vec<u16> {
-        OsStr::new(value)
-            .encode_wide()
-            .chain(std::iter::once(0))
-            .collect()
-    }
 
     pub struct SingleInstanceGuard {
         worker: Option<JoinHandle<()>>,
@@ -414,33 +404,37 @@ mod imp {
         pub fn acquire(config_dir: &Path) -> Result<SingleInstanceOutcome, PlatformError> {
             let _ = std::fs::create_dir_all(config_dir);
             let hash = hash_config_dir(config_dir);
-            let activate_name = encode_wide_nul(&format!(
+            let activate_name = encode_wide_nul(format!(
                 "Local\\PulseScribeSingleInstanceActivate_{hash:016x}"
             ));
             let mutex_name =
-                encode_wide_nul(&format!("Local\\PulseScribeSingleInstance_{hash:016x}"));
+                encode_wide_nul(format!("Local\\PulseScribeSingleInstance_{hash:016x}"));
 
             // Create/open the named auto-reset activation event BEFORE acquiring the mutex so
             // whichever process wins the mutex already holds an open handle to the event.
             // Any second launch that observes `ERROR_ALREADY_EXISTS` can immediately signal the
             // event and exit without racing against startup initialization.
+            #[allow(unsafe_code)]
             // SAFETY: `activate_name` is NUL-terminated for the duration of `CreateEventW`.
             let activate_event = OwnedHandle(
                 unsafe { CreateEventW(None, false, false, PCWSTR(activate_name.as_ptr())) }
                     .map_err(|err| PlatformError::Io(std::io::Error::other(err.to_string())))?,
             );
 
+            #[allow(unsafe_code)]
             // SAFETY: `mutex_name` is NUL-terminated for the duration of `CreateMutexW`.
             let mutex = OwnedHandle(
                 unsafe { CreateMutexW(None, false, PCWSTR(mutex_name.as_ptr())) }
                     .map_err(|err| PlatformError::Io(std::io::Error::other(err.to_string())))?,
             );
 
+            #[allow(unsafe_code)]
             // SAFETY: `GetLastError` immediately inspects the `CreateMutexW` status on this thread.
             let already_exists = unsafe { GetLastError() } == ERROR_ALREADY_EXISTS;
             if already_exists {
                 // Signal the existing instance; because `activate_event` is auto-reset and kept
                 // open by the primary instance, this signal is latched even during early startup.
+                #[allow(unsafe_code)]
                 // SAFETY: `activate_event.0` is a valid event handle.
                 unsafe {
                     let _ = SetEvent(activate_event.0);
@@ -449,6 +443,7 @@ mod imp {
             }
 
             // Unnamed manual-reset event used to wake and join the activation listener cleanly.
+            #[allow(unsafe_code)]
             // SAFETY: Passing `None` creates an unnamed manual-reset event with no pointer args.
             let shutdown_event = OwnedHandle(
                 unsafe { CreateEventW(None, true, false, None) }
@@ -480,6 +475,7 @@ mod imp {
                     let handles = [shutdown_h.raw(), activate_h.raw()];
                     let activate_wait = WAIT_EVENT(WAIT_OBJECT_0.0 + 1);
                     loop {
+                        #[allow(unsafe_code)]
                         // SAFETY: Both handles remain valid until `SingleInstanceGuard::drop`
                         // signals `shutdown_event` and joins this thread.
                         let wait = unsafe { WaitForMultipleObjects(&handles, false, INFINITE) };
@@ -487,22 +483,31 @@ mod imp {
                             break;
                         }
                         if wait == activate_wait {
-                            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(
-                                &on_activate,
-                            ));
+                            if std::panic::catch_unwind(std::panic::AssertUnwindSafe(&on_activate))
+                                .is_err()
+                            {
+                                tracing::error!("single-instance activation callback panicked");
+                            }
                             continue;
                         }
                         break;
                     }
                 });
-            if let Ok(worker) = handle {
-                self.worker = Some(worker);
+            match handle {
+                Ok(worker) => self.worker = Some(worker),
+                Err(err) => {
+                    tracing::warn!(
+                        error = %err,
+                        "failed to spawn single-instance activation listener"
+                    );
+                }
             }
         }
     }
 
     impl Drop for SingleInstanceGuard {
         fn drop(&mut self) {
+            #[allow(unsafe_code)]
             // SAFETY: `shutdown_event.0` is a valid event handle owned by `self`.
             unsafe {
                 let _ = SetEvent(self.shutdown_event.0);
@@ -516,28 +521,6 @@ mod imp {
     }
 }
 
-#[cfg(not(any(unix, target_os = "windows")))]
-mod imp {
-    use std::path::Path;
-
-    use super::SingleInstanceOutcome;
-    use crate::PlatformError;
-
-    pub struct SingleInstanceGuard;
-
-    impl SingleInstanceGuard {
-        pub fn acquire(_config_dir: &Path) -> Result<SingleInstanceOutcome, PlatformError> {
-            Ok(SingleInstanceOutcome::Acquired(Self))
-        }
-
-        pub fn start_activation_listener<F>(&mut self, _on_activate: F)
-        where
-            F: Fn() + Send + 'static,
-        {
-        }
-    }
-}
-
 pub use imp::SingleInstanceGuard;
 
 #[cfg(test)]
@@ -547,9 +530,7 @@ mod tests {
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
-    #[cfg(any(unix, target_os = "windows"))]
-    use std::time::Duration;
-    use std::time::{SystemTime, UNIX_EPOCH};
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
     fn temp_config_dir(tag: &str) -> PathBuf {
         let nanos = SystemTime::now()
@@ -589,16 +570,13 @@ mod tests {
             SingleInstanceOutcome::AlreadyRunning
         ));
 
-        #[cfg(any(unix, target_os = "windows"))]
-        {
-            for _ in 0..40 {
-                if activations.load(Ordering::SeqCst) > 0 {
-                    break;
-                }
-                std::thread::sleep(Duration::from_millis(10));
+        for _ in 0..40 {
+            if activations.load(Ordering::SeqCst) > 0 {
+                break;
             }
-            assert_eq!(activations.load(Ordering::SeqCst), 1);
+            std::thread::sleep(Duration::from_millis(10));
         }
+        assert_eq!(activations.load(Ordering::SeqCst), 1);
 
         drop(guard_a);
         drop(guard_b);
@@ -612,7 +590,6 @@ mod tests {
         let _ = fs::remove_dir_all(&dir_b);
     }
 
-    #[cfg(any(unix, target_os = "windows"))]
     #[test]
     fn early_activation_before_listener_start_is_preserved() {
         let dir = temp_config_dir("early");

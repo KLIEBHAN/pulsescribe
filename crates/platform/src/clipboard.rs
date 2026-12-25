@@ -1,13 +1,11 @@
-//! Clipboard text access, paste-shortcut boundaries, and race-free restore orchestration.
-//!
-//! Mirrors `whisper_platform/clipboard.py` and the paste/restore flow in `utils/hotkey.py`,
+//! Clipboard text access, paste-shortcut boundaries, and race-free restore orchestration,
 //! bridging directly into [`pulsescribe_core::TranscriptClipboardBackend`].
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use pulsescribe_core::{FilePasteResult, TranscriptClipboardBackend};
 
@@ -21,11 +19,9 @@ use crate::{lock_unpoisoned, PlatformError, PlatformKind};
 pub struct ClipboardChangeToken(pub u64);
 
 /// Default grace period before restoring the previous clipboard on macOS (`1.0 s`).
-pub const MACOS_CLIPBOARD_RESTORE_DELAY: Duration = Duration::from_secs(1);
+const MACOS_CLIPBOARD_RESTORE_DELAY: Duration = Duration::from_secs(1);
 /// Default grace period before restoring the previous clipboard on Windows (`0.5 s`).
-pub const WINDOWS_CLIPBOARD_RESTORE_DELAY: Duration = Duration::from_millis(500);
-/// Poll step for confirming clipboard visibility before sending Ctrl+V on Windows (`5 ms`).
-pub const WINDOWS_CLIPBOARD_SYNC_POLL: Duration = Duration::from_millis(5);
+const WINDOWS_CLIPBOARD_RESTORE_DELAY: Duration = Duration::from_millis(500);
 
 /// OS clipboard text access boundary.
 pub trait ClipboardBackend: Send + Sync {
@@ -34,14 +30,6 @@ pub trait ClipboardBackend: Send + Sync {
 
     /// Reads UTF-8 text from the system clipboard (`Ok(None)` when empty or non-text).
     fn read_text(&self) -> Result<Option<String>, PlatformError>;
-
-    /// Single-attempt read without internal open-retry sleeps for the Windows paste-sync loop.
-    ///
-    /// Adapters whose [`Self::read_text`] performs internal retries must override this with a
-    /// non-retrying read or return [`PlatformError::Unavailable`].
-    fn read_text_once(&self) -> Result<Option<String>, PlatformError> {
-        self.read_text()
-    }
 
     /// Places a real filesystem file reference (not plain path text) onto the system clipboard
     /// so applications and browsers accept it as a file upload on `Cmd+V` / `Ctrl+V`.
@@ -64,40 +52,57 @@ pub trait ClipboardBackend: Send + Sync {
     }
 }
 
-/// Decode the first file path from a Win32 `CF_HDROP` (`DROPFILES`) byte buffer.
+/// Decode the first file path from a Win32 `CF_HDROP` (`DROPFILES`) byte source without
+/// reading past the NUL terminator into any uninitialized `GlobalSize` trailing slack.
 #[cfg(any(target_os = "windows", test))]
-pub(crate) fn decode_windows_cf_hdrop_first_path(bytes: &[u8]) -> Option<String> {
-    if bytes.len() < 20 {
+pub(crate) fn decode_windows_cf_hdrop_first_path(
+    len: usize,
+    read_byte: impl Fn(usize) -> u8,
+) -> Option<String> {
+    if len < 20 {
         return None;
     }
-    let p_files = u32::from_le_bytes(bytes[0..4].try_into().ok()?) as usize;
-    let f_wide = i32::from_le_bytes(bytes[16..20].try_into().ok()?) != 0;
-    if p_files < 20 || p_files >= bytes.len() {
+    let read_u32 = |off: usize| {
+        u32::from_le_bytes([
+            read_byte(off),
+            read_byte(off + 1),
+            read_byte(off + 2),
+            read_byte(off + 3),
+        ])
+    };
+    let p_files = read_u32(0) as usize;
+    let f_wide = read_u32(16) != 0;
+    if p_files < 20 || p_files >= len {
         return None;
     }
-    let payload = &bytes[p_files..];
     if f_wide {
         let mut units = Vec::new();
-        for &chunk in payload.as_chunks::<2>().0 {
-            let unit = u16::from_le_bytes(chunk);
+        let mut off = p_files;
+        while len - off >= 2 {
+            let unit = u16::from_le_bytes([read_byte(off), read_byte(off + 1)]);
             if unit == 0 {
                 break;
             }
             units.push(unit);
+            off += 2;
         }
         if units.is_empty() {
             return None;
         }
         Some(String::from_utf16_lossy(&units))
     } else {
-        let end = payload
-            .iter()
-            .position(|&b| b == 0)
-            .unwrap_or(payload.len());
-        if end == 0 {
+        let mut raw = Vec::new();
+        for off in p_files..len {
+            let byte = read_byte(off);
+            if byte == 0 {
+                break;
+            }
+            raw.push(byte);
+        }
+        if raw.is_empty() {
             return None;
         }
-        Some(String::from_utf8_lossy(&payload[..end]).into_owned())
+        Some(String::from_utf8_lossy(&raw).into_owned())
     }
 }
 
@@ -183,15 +188,6 @@ impl ClipboardBackend for ArboardClipboard {
             Err(err) => Err(PlatformError::Clipboard(err.to_string())),
         }
     }
-
-    #[cfg(target_os = "windows")]
-    fn read_text_once(&self) -> Result<Option<String>, PlatformError> {
-        // `arboard`'s Windows backend retries OpenClipboard with internal sleeps,
-        // which would exceed the caller's sync-verify budget.
-        Err(PlatformError::Unavailable(
-            "single-attempt clipboard read requires the native Windows clipboard adapter",
-        ))
-    }
 }
 
 /// Timing and restoration policy for [`TranscriptPasteAdapter`].
@@ -199,12 +195,10 @@ impl ClipboardBackend for ArboardClipboard {
 pub struct ClipboardPastePolicy {
     pub restore_clipboard: bool,
     pub restore_delay: Duration,
-    pub paste_sync_timeout: Duration,
-    pub paste_sync_poll: Duration,
 }
 
 impl ClipboardPastePolicy {
-    /// Platform-default policy matching `utils/hotkey.py`.
+    /// Platform-default clipboard restoration policy.
     pub const fn for_platform(platform: PlatformKind, restore_clipboard: bool) -> Self {
         let restore_delay = match platform {
             PlatformKind::MacOs => MACOS_CLIPBOARD_RESTORE_DELAY,
@@ -215,15 +209,7 @@ impl ClipboardPastePolicy {
         Self {
             restore_clipboard,
             restore_delay,
-            paste_sync_timeout: Duration::ZERO,
-            paste_sync_poll: WINDOWS_CLIPBOARD_SYNC_POLL,
         }
-    }
-}
-
-impl Default for ClipboardPastePolicy {
-    fn default() -> Self {
-        Self::for_platform(PlatformKind::current(), false)
     }
 }
 
@@ -233,8 +219,8 @@ struct RestoreState {
     shutdown: bool,
 }
 
-/// Orchestrates copy, paste, optional sync verification, and generation-guarded
-/// clipboard restoration behind [`pulsescribe_core::TranscriptClipboardBackend`].
+/// Orchestrates copy, paste, and generation-guarded clipboard restoration behind
+/// [`pulsescribe_core::TranscriptClipboardBackend`].
 pub struct TranscriptPasteAdapter<C: ClipboardBackend + 'static, P: PasteKeySender> {
     clipboard: Arc<C>,
     paste_keys: P,
@@ -249,44 +235,6 @@ impl<C: ClipboardBackend + 'static, P: PasteKeySender> TranscriptPasteAdapter<C,
             paste_keys,
             policy,
             restore_state: Arc::new((Mutex::new(RestoreState::default()), Condvar::new())),
-        }
-    }
-
-    pub fn policy(&self) -> ClipboardPastePolicy {
-        self.policy
-    }
-
-    pub fn set_policy(&mut self, policy: ClipboardPastePolicy) {
-        self.policy = policy;
-    }
-
-    fn wait_for_clipboard_sync(&self, expected_text: &str) -> bool {
-        if self.policy.paste_sync_timeout.is_zero() {
-            return true;
-        }
-        let deadline = Instant::now() + self.policy.paste_sync_timeout;
-        let poll = if self.policy.paste_sync_poll.is_zero() {
-            WINDOWS_CLIPBOARD_SYNC_POLL
-        } else {
-            self.policy.paste_sync_poll
-        };
-        loop {
-            match self.clipboard.read_text_once() {
-                Ok(Some(ref current)) if current == expected_text => return true,
-                Err(PlatformError::Unavailable(_)) => return false,
-                _ => {}
-            }
-            let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
-                tracing::debug!(
-                    timeout_ms = self.policy.paste_sync_timeout.as_millis() as u64,
-                    "clipboard sync not confirmed before timeout; proceeding with paste"
-                );
-                return false;
-            };
-            if remaining.is_zero() {
-                return false;
-            }
-            thread::sleep(poll.min(remaining));
         }
     }
 
@@ -349,8 +297,6 @@ impl<C: ClipboardBackend + 'static, P: PasteKeySender> TranscriptClipboardBacken
             self.restore_state.1.notify_all();
             (previous, guard.generation)
         };
-
-        self.wait_for_clipboard_sync(text);
 
         if let Err(err) = self.paste_keys.send_paste_shortcut() {
             tracing::error!(error = %err, "auto-paste shortcut failed");
@@ -466,10 +412,6 @@ mod tests {
         text: Mutex<Option<String>>,
         file: Mutex<Option<std::path::PathBuf>>,
         change_count: AtomicUsize,
-        history: Mutex<Vec<String>>,
-        read_once_misses: Mutex<usize>,
-        read_once_unavailable: bool,
-        read_once_calls: AtomicUsize,
     }
 
     impl StubClipboard {
@@ -486,26 +428,11 @@ mod tests {
             *lock_unpoisoned(&self.text) = Some(text.to_owned());
             *lock_unpoisoned(&self.file) = None;
             self.change_count.fetch_add(1, Ordering::SeqCst);
-            lock_unpoisoned(&self.history).push(text.to_owned());
             Ok(())
         }
 
         fn read_text(&self) -> Result<Option<String>, PlatformError> {
             Ok(lock_unpoisoned(&self.text).clone())
-        }
-
-        fn read_text_once(&self) -> Result<Option<String>, PlatformError> {
-            self.read_once_calls.fetch_add(1, Ordering::SeqCst);
-            if self.read_once_unavailable {
-                return Err(PlatformError::Unavailable("not supported"));
-            }
-            let mut misses = lock_unpoisoned(&self.read_once_misses);
-            if *misses > 0 {
-                *misses -= 1;
-                return Ok(None);
-            }
-            drop(misses);
-            self.read_text()
         }
 
         fn write_file(&self, path: &Path) -> Result<Option<ClipboardChangeToken>, PlatformError> {
@@ -543,8 +470,6 @@ mod tests {
             ClipboardPastePolicy {
                 restore_clipboard: true,
                 restore_delay: Duration::ZERO,
-                paste_sync_timeout: Duration::ZERO,
-                paste_sync_poll: WINDOWS_CLIPBOARD_SYNC_POLL,
             },
         );
         assert!(adapter.paste_transcript("dictated"));
@@ -554,14 +479,16 @@ mod tests {
         );
 
         // Explicit copy of identical text must cancel a pending delayed restore.
-        adapter.set_policy(ClipboardPastePolicy {
-            restore_clipboard: true,
-            restore_delay: Duration::from_millis(50),
-            paste_sync_timeout: Duration::ZERO,
-            paste_sync_poll: WINDOWS_CLIPBOARD_SYNC_POLL,
-        });
-        assert!(adapter.paste_transcript("same"));
-        assert!(adapter.copy_transcript("same"));
+        let mut delayed_adapter = TranscriptPasteAdapter::new(
+            Arc::clone(&clipboard),
+            StubPasteKeys(Ok(())),
+            ClipboardPastePolicy {
+                restore_clipboard: true,
+                restore_delay: Duration::from_millis(50),
+            },
+        );
+        assert!(delayed_adapter.paste_transcript("same"));
+        assert!(delayed_adapter.copy_transcript("same"));
         thread::sleep(Duration::from_millis(80));
         assert_eq!(lock_unpoisoned(&clipboard.text).as_deref(), Some("same"));
     }
@@ -575,8 +502,6 @@ mod tests {
             ClipboardPastePolicy {
                 restore_clipboard: true,
                 restore_delay: Duration::ZERO,
-                paste_sync_timeout: Duration::ZERO,
-                paste_sync_poll: WINDOWS_CLIPBOARD_SYNC_POLL,
             },
         );
         let mut delivery = TranscriptDelivery::for_platform(true);
@@ -589,43 +514,6 @@ mod tests {
     }
 
     #[test]
-    fn sync_verify_waits_for_visibility_and_aborts_immediately_when_unavailable() {
-        let clipboard = Arc::new(StubClipboard {
-            read_once_misses: Mutex::new(2),
-            ..StubClipboard::default()
-        });
-        let mut adapter = TranscriptPasteAdapter::new(
-            Arc::clone(&clipboard),
-            StubPasteKeys(Ok(())),
-            ClipboardPastePolicy {
-                restore_clipboard: false,
-                restore_delay: Duration::ZERO,
-                paste_sync_timeout: Duration::from_millis(100),
-                paste_sync_poll: Duration::from_millis(1),
-            },
-        );
-        assert!(adapter.paste_transcript("synced"));
-        assert_eq!(clipboard.read_once_calls.load(Ordering::SeqCst), 3);
-
-        let unavailable = Arc::new(StubClipboard {
-            read_once_unavailable: true,
-            ..StubClipboard::default()
-        });
-        let mut adapter = TranscriptPasteAdapter::new(
-            Arc::clone(&unavailable),
-            StubPasteKeys(Ok(())),
-            ClipboardPastePolicy {
-                restore_clipboard: false,
-                restore_delay: Duration::ZERO,
-                paste_sync_timeout: Duration::from_secs(5),
-                paste_sync_poll: Duration::from_millis(1),
-            },
-        );
-        assert!(adapter.paste_transcript("fast"));
-        assert_eq!(unavailable.read_once_calls.load(Ordering::SeqCst), 1);
-    }
-
-    #[test]
     fn copy_file_cancels_pending_text_restore_and_tracks_change_token() {
         let clipboard = Arc::new(StubClipboard::with_text("original"));
         let mut adapter = TranscriptPasteAdapter::new(
@@ -634,8 +522,6 @@ mod tests {
             ClipboardPastePolicy {
                 restore_clipboard: true,
                 restore_delay: Duration::from_millis(60),
-                paste_sync_timeout: Duration::ZERO,
-                paste_sync_poll: WINDOWS_CLIPBOARD_SYNC_POLL,
             },
         );
         assert!(adapter.paste_transcript("dictated"));
@@ -667,8 +553,6 @@ mod tests {
             ClipboardPastePolicy {
                 restore_clipboard: true,
                 restore_delay: Duration::ZERO,
-                paste_sync_timeout: Duration::ZERO,
-                paste_sync_poll: WINDOWS_CLIPBOARD_SYNC_POLL,
             },
         );
         let audio_path = Path::new("/tmp/pulsescribe-auto-paste.wav");
@@ -691,7 +575,7 @@ mod tests {
         let mut fail_adapter = TranscriptPasteAdapter::new(
             Arc::clone(&clipboard),
             StubPasteKeys(Err("accessibility missing")),
-            ClipboardPastePolicy::default(),
+            ClipboardPastePolicy::for_platform(PlatformKind::current(), false),
         );
         let fallback = fail_adapter
             .paste_file(audio_path, None)
@@ -744,13 +628,19 @@ mod tests {
         assert_eq!(units.last_chunk::<2>(), Some(&[0, 0]));
         let decoded = String::from_utf16(&units[..units.len() - 2]).unwrap();
         assert_eq!(decoded, r"C:\Users\Fabi\Temp\audio ü.wav");
+        // Verify decoding never reads past the first NUL terminator into trailing slack bytes.
+        let slack_len = bytes.len() + 16;
         assert_eq!(
-            decode_windows_cf_hdrop_first_path(&bytes).as_deref(),
+            decode_windows_cf_hdrop_first_path(slack_len, |idx| {
+                assert!(idx < bytes.len(), "read into trailing slack at {idx}");
+                bytes[idx]
+            })
+            .as_deref(),
             Some(r"C:\Users\Fabi\Temp\audio ü.wav")
         );
 
         assert!(encode_windows_cf_hdrop(&[]).is_err());
         assert!(encode_windows_cf_hdrop(&[u16::from(b'a'), 0, u16::from(b'b')]).is_err());
-        assert_eq!(decode_windows_cf_hdrop_first_path(&[0; 10]), None);
+        assert_eq!(decode_windows_cf_hdrop_first_path(10, |_| 0), None);
     }
 }

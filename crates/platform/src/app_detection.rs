@@ -1,16 +1,15 @@
 //! Frontmost application detection trait and Windows executable name helpers.
-//!
-//! Mirrors `whisper_platform/app_detection.py`.
 
 /// Fallback en-US `StringFileInfo` translation codes when a Windows executable's
 /// version resource lists no explicit `\VarFileInfo\Translation` table.
-pub const VERSION_FALLBACK_CODES: [&str; 2] = ["040904b0", "040904e4"];
+#[cfg(target_os = "windows")]
+pub(crate) const VERSION_FALLBACK_CODES: [&str; 2] = ["040904b0", "040904e4"];
 
 /// Detects the currently focused application for LLM context routing and DONE labels.
 pub trait AppDetector: Send + Sync {
     /// Context-matching identifier of the active application (e.g. `"Slack"`, `"WINWORD"`).
     ///
-    /// On Windows, implementations strip the `.exe` suffix via [`strip_exe_suffix`].
+    /// On Windows, implementations strip the trailing `.exe` suffix.
     fn frontmost_app(&self) -> Option<String>;
 
     /// Human-readable display label of the active application (e.g. `"Microsoft Word"`).
@@ -32,9 +31,8 @@ impl AppDetector for NoopAppDetector {
 }
 
 /// Strips a trailing ASCII `.exe` suffix (case-insensitive) from a process name.
-///
-/// Mirrors `whisper_platform/app_detection.py::_strip_exe`.
-pub fn strip_exe_suffix(name: &str) -> &str {
+#[cfg(any(target_os = "windows", test))]
+pub(crate) fn strip_exe_suffix(name: &str) -> &str {
     let suffix_len = 4;
     if name.len() >= suffix_len {
         let split = name.len() - suffix_len;
@@ -46,7 +44,8 @@ pub fn strip_exe_suffix(name: &str) -> &str {
 }
 
 /// Formats a Windows `LANGANDCODEPAGE` pair as an 8-hex-digit `StringFileInfo` table key.
-pub fn format_translation_code(lang_id: u16, codepage: u16) -> String {
+#[cfg(any(target_os = "windows", test))]
+pub(crate) fn format_translation_code(lang_id: u16, codepage: u16) -> String {
     format!("{lang_id:04x}{codepage:04x}")
 }
 
@@ -64,5 +63,6 @@ mod tests {
         assert_eq!(strip_exe_suffix("exe"), "exe");
         assert_eq!(strip_exe_suffix("Büro.EXE"), "Büro");
         assert_eq!(strip_exe_suffix("äöü"), "äöü");
+        assert_eq!(format_translation_code(0x0409, 0x04b0), "040904b0");
     }
 }
