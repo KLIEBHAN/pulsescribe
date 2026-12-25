@@ -695,6 +695,12 @@ fn handle_ping_flush_outcome(
                 timeout_ms = flush_timeout.as_millis(),
                 "Deepgram Ping pong-flush timed out; marking socket closed"
             );
+            if state.transport_error.is_none() {
+                state.transport_error = Some(ProviderError::WebSocket {
+                    provider: DeepgramStreamClient::NAME,
+                    detail: format!("timed out flushing Pong reply after {flush_timeout:?}"),
+                });
+            }
         }
     }
 }
@@ -1065,6 +1071,13 @@ mod tests {
         .await;
         handle_ping_flush_outcome(elapsed, &mut timeout_state, Duration::from_millis(50));
         assert!(timeout_state.socket_closed);
+        match timeout_state.transport_error {
+            Some(ProviderError::WebSocket { provider, detail }) => {
+                assert_eq!(provider, DeepgramStreamClient::NAME);
+                assert!(detail.contains("timed out"), "{detail}");
+            }
+            other => panic!("expected timeout ProviderError::WebSocket, got {other:?}"),
+        }
 
         let mut error_state = SessionState::default();
         handle_ping_flush_outcome(
