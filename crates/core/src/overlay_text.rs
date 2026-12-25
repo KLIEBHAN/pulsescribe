@@ -1,57 +1,12 @@
-//! Shared overlay text formatting, bounded whitespace normalization, and reflow-free
+//! Shared overlay text formatting, whitespace normalization, and reflow-free
 //! multi-line interim wrapping.
 //!
-//! Mirrors `ui/overlay_text.py` and `utils/text_preview.py` using Unicode character
-//! indices throughout so multi-byte text (German umlauts, CJK, emoji) never slices
-//! mid-codepoint.
-
-use serde::{Deserialize, Serialize};
-
-pub const DEFAULT_RECORDING_INTERIM_MAX_CHARS: usize = 45;
-/// Tail budget for overlays that fade clipped text on the left without `"..."`.
-pub const FADED_RECORDING_INTERIM_MAX_CHARS: usize = 120;
+//! Uses Unicode character indices throughout so multi-byte text (German umlauts,
+//! CJK, emoji) never slices mid-codepoint.
 
 const SENTENCE_END: [char; 7] = ['.', '!', '?', '…', '。', '！', '？'];
 const ANCHOR_CHARS: usize = 24;
 const LONGEST_WORD_CHARS: usize = 40;
-
-/// Return the first `max_chars` characters of whitespace-normalized text without
-/// scanning or allocating the rest of a long transcript (mirrors `utils/text_preview.py`).
-pub fn normalized_text_prefix(text: &str, max_chars: usize) -> String {
-    if max_chars == 0 {
-        return String::new();
-    }
-
-    let mut out = String::new();
-    let mut char_count = 0usize;
-    let mut pending_space = false;
-
-    for ch in text.chars() {
-        if ch.is_whitespace() {
-            if char_count > 0 {
-                pending_space = true;
-            }
-            continue;
-        }
-
-        if pending_space {
-            out.push(' ');
-            char_count += 1;
-            if char_count >= max_chars {
-                break;
-            }
-            pending_space = false;
-        }
-
-        out.push(ch);
-        char_count += 1;
-        if char_count >= max_chars {
-            break;
-        }
-    }
-
-    out
-}
 
 /// Format a recording duration as `m:ss` (minutes are not capped; negative/NaN clamp to `0:00`).
 pub fn format_recording_duration(seconds: f64) -> String {
@@ -65,7 +20,8 @@ pub fn format_recording_duration(seconds: f64) -> String {
     format!("{minutes}:{secs:02}")
 }
 
-fn collapse_whitespace(text: &str) -> String {
+/// Collapse runs of Unicode whitespace into single ASCII spaces.
+pub(crate) fn collapse_whitespace(text: &str) -> String {
     let mut out = String::new();
     for (idx, word) in text.split_whitespace().enumerate() {
         if idx > 0 {
@@ -77,7 +33,7 @@ fn collapse_whitespace(text: &str) -> String {
 }
 
 /// Wrapped live-text lines plus anchor state needed by the next incremental update.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct InterimLines {
     /// `(confirmed, fresh)` per visible line, oldest first.
     pub lines: Vec<(String, String)>,
@@ -130,7 +86,7 @@ where
     }
 
     let start_byte = char_index_to_byte_offset(&source, start);
-    let mut wrapped: Vec<(usize, String, usize)> = Vec::new(); // (char_offset, text, char_len)
+    let mut wrapped: Vec<(usize, String)> = Vec::new(); // (char_offset, text)
     let mut offset = start;
     for word in source[start_byte..].split(' ') {
         let word_chars = word.chars().count();
@@ -138,7 +94,6 @@ where
             let candidate = format!("{} {word}", last.1);
             if fits(&candidate) {
                 last.1 = candidate;
-                last.2 += 1 + word_chars;
                 offset += word_chars + 1;
                 continue;
             }
@@ -151,7 +106,7 @@ where
     let visible = &wrapped[visible_start..];
     let lines = visible
         .iter()
-        .map(|(at, line, _)| {
+        .map(|(at, line)| {
             let split_chars = confirmed.saturating_sub(*at);
             let split_byte = char_index_to_byte_offset(line, split_chars);
             (
@@ -213,13 +168,13 @@ fn find_occurrences(haystack: &[char], needle: &[char]) -> Vec<usize> {
         .collect()
 }
 
-fn break_word<F>(word: &str, offset: usize, fits: &mut F) -> Vec<(usize, String, usize)>
+fn break_word<F>(word: &str, offset: usize, fits: &mut F) -> Vec<(usize, String)>
 where
     F: FnMut(&str) -> bool,
 {
     let word_chars = word.chars().count();
     if fits(word) {
-        return vec![(offset, word.to_string(), word_chars)];
+        return vec![(offset, word.to_string())];
     }
 
     let mut pieces = Vec::new();
@@ -232,7 +187,7 @@ where
             candidate.push_str(&piece);
             candidate.push(ch);
             if !fits(&candidate) {
-                pieces.push((offset + index - piece_chars, piece, piece_chars));
+                pieces.push((offset + index - piece_chars, piece));
                 piece = String::new();
                 piece_chars = 0;
             }
@@ -240,7 +195,7 @@ where
         piece.push(ch);
         piece_chars += 1;
     }
-    pieces.push((offset + word_chars - piece_chars, piece, piece_chars));
+    pieces.push((offset + word_chars - piece_chars, piece));
     pieces
 }
 
@@ -269,17 +224,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn duration_and_prefix_handle_edge_cases_and_multibyte_unicode() {
+    fn duration_handles_edge_cases() {
         assert_eq!(format_recording_duration(-5.0), "0:00");
         assert_eq!(format_recording_duration(f64::NAN), "0:00");
         assert_eq!(format_recording_duration(65.9), "1:05");
         assert_eq!(format_recording_duration(3661.0), "61:01");
-
-        assert_eq!(
-            normalized_text_prefix("  Über   Straße\n\tgehen ", 8),
-            "Über Str"
-        );
-        assert_eq!(normalized_text_prefix("hello", 0), "");
     }
 
     #[test]

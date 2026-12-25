@@ -1994,12 +1994,18 @@ mod tests {
         let dir = temp_dir("settings");
         let store = PreferencesStore::new(&dir);
         store
-            .save_api_key("DEEPGRAM_API_KEY", "dg_live_secret_12345678")
+            .update_env_settings(&[
+                (
+                    "DEEPGRAM_API_KEY".to_owned(),
+                    Some("dg_live_secret_12345678".to_owned()),
+                ),
+                (
+                    "OPENAI_API_KEY".to_owned(),
+                    Some("${UNSET_VAR_PLACEHOLDER}".to_owned()),
+                ),
+                ("PULSESCRIBE_MODE".to_owned(), Some("local".to_owned())),
+            ])
             .unwrap();
-        store
-            .save_env_setting("OPENAI_API_KEY", "${UNSET_VAR_PLACEHOLDER}")
-            .unwrap();
-        store.save_env_setting("PULSESCRIBE_MODE", "local").unwrap();
 
         let cfg = DaemonConfig::from_env_map(&BTreeMap::from([
             ("PULSESCRIBE_MODE".to_owned(), "local".to_owned()),

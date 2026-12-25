@@ -1,22 +1,15 @@
-//! Thread-safe state management for multi-source hold-to-record hotkeys.
+//! State management for multi-source hold-to-record hotkeys.
 //!
-//! Mirrors `utils/hold_state.py`: tracks active hold sources so recording only
-//! stops once the last active source has been released and only if recording was
-//! actually started by a hold event.
+//! Tracks active hold sources so recording only stops once the last active source
+//! has been released and only if recording was actually started by a hold event.
 
 use std::collections::HashSet;
-use std::sync::Mutex;
 
-#[derive(Debug, Default)]
-struct HoldStateInner {
-    active_sources: HashSet<String>,
-    started_by_hold: bool,
-}
-
-/// Manages active hold-to-record sources across concurrent keyboard handlers.
+/// Manages active hold-to-record sources across keyboard handlers.
 #[derive(Debug, Default)]
 pub struct HoldHotkeyState {
-    inner: Mutex<HoldStateInner>,
+    active_sources: HashSet<&'static str>,
+    started_by_hold: bool,
 }
 
 impl HoldHotkeyState {
@@ -27,54 +20,32 @@ impl HoldHotkeyState {
     /// Register a pressed hold source.
     ///
     /// Returns `true` when `source_id` was not already active (first press).
-    pub fn should_start(&self, source_id: &str) -> bool {
-        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        guard.active_sources.insert(source_id.to_string())
+    pub fn should_start(&mut self, source_id: &'static str) -> bool {
+        self.active_sources.insert(source_id)
     }
 
     /// Release a hold source and report whether recording should stop.
     ///
     /// Returns `true` only when no active sources remain AND `mark_started()` was called.
-    pub fn should_stop(&self, source_id: &str) -> bool {
-        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        guard.active_sources.remove(source_id);
-        guard.active_sources.is_empty() && guard.started_by_hold
-    }
-
-    /// Check whether `source_id` is currently active (guards against press/release races).
-    pub fn is_active(&self, source_id: &str) -> bool {
-        let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        guard.active_sources.contains(source_id)
+    pub fn should_stop(&mut self, source_id: &'static str) -> bool {
+        self.active_sources.remove(source_id);
+        self.active_sources.is_empty() && self.started_by_hold
     }
 
     /// Mark that recording was actually started by hold.
-    pub fn mark_started(&self) {
-        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        guard.started_by_hold = true;
-    }
-
-    /// Return whether recording is currently marked as started by hold.
-    pub fn started_by_hold(&self) -> bool {
-        let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        guard.started_by_hold
+    pub fn mark_started(&mut self) {
+        self.started_by_hold = true;
     }
 
     /// Return the number of currently active hold sources.
     pub fn active_source_count(&self) -> usize {
-        let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        guard.active_sources.len()
-    }
-
-    /// Reset all state after recording ends (alias for `clear`).
-    pub fn reset(&self) {
-        self.clear();
+        self.active_sources.len()
     }
 
     /// Clear all active sources and reset `started_by_hold`.
-    pub fn clear(&self) {
-        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        guard.active_sources.clear();
-        guard.started_by_hold = false;
+    pub fn reset(&mut self) {
+        self.active_sources.clear();
+        self.started_by_hold = false;
     }
 }
 
@@ -84,26 +55,24 @@ mod tests {
 
     #[test]
     fn requires_mark_started_and_waits_for_last_source_release() {
-        let state = HoldHotkeyState::new();
+        let mut state = HoldHotkeyState::new();
 
-        assert!(state.should_start("quartz"));
-        assert!(!state.should_start("quartz"));
-        assert!(state.is_active("quartz"));
+        assert!(state.should_start("carbon"));
+        assert!(!state.should_start("carbon"));
+        assert_eq!(state.active_source_count(), 1);
         // Released before mark_started -> does not trigger stop.
-        assert!(!state.should_stop("quartz"));
-        assert!(!state.is_active("quartz"));
+        assert!(!state.should_stop("carbon"));
+        assert_eq!(state.active_source_count(), 0);
 
-        assert!(state.should_start("quartz"));
+        assert!(state.should_start("carbon"));
         state.mark_started();
-        assert!(state.started_by_hold());
-        assert!(state.should_start("pynput"));
+        assert!(state.should_start("event_tap"));
         assert_eq!(state.active_source_count(), 2);
 
-        assert!(!state.should_stop("quartz"));
-        assert!(state.should_stop("pynput"));
+        assert!(!state.should_stop("carbon"));
+        assert!(state.should_stop("event_tap"));
         state.reset();
-        assert!(!state.started_by_hold());
         assert_eq!(state.active_source_count(), 0);
-        assert!(!state.should_stop("pynput"));
+        assert!(!state.should_stop("event_tap"));
     }
 }

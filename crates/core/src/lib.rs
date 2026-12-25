@@ -24,30 +24,17 @@ pub mod ui_language;
 pub mod vocabulary;
 pub mod vocabulary_correction;
 
-pub use animation::AnimationLogic;
-pub use daemon_status_feedback::StatusDetail;
-pub use history::{HistoryError, HistorySaveOutcome, HistoryStore, TranscriptEntry};
+pub use history::{HistoryStore, TranscriptEntry};
 pub use hold_state::HoldHotkeyState;
 pub use hotkey::{
-    CarbonHotkey, HotkeyParseError, HotkeyValidationContext, HotkeyValidationLevel,
-    HotkeyValidationResult,
+    CarbonHotkey, HotkeyValidationContext, HotkeyValidationLevel, HotkeyValidationResult,
 };
-pub use onboarding::{OnboardingChoice, OnboardingStep};
-pub use overlay_feedback::OverlayContent;
-pub use overlay_style::{
-    OverlayAction, OverlayBarMode, OverlayLayout, OverlayLayoutParams, OverlayTone, Rgb,
-    ShimmerTrack,
-};
-pub use overlay_text::InterimLines;
-pub use paths::{AppPaths, FileSignature};
-pub use preferences::{HotkeyKind, PreferencesError, PreferencesStore};
-pub use prompts::{
-    PromptEditorContext, PromptOverrides, PromptsConfig, PromptsError, PromptsStore,
-};
-pub use state::{AppState, DaemonErrorCode, DaemonMessage, DaemonStatusError, MessageType};
+pub use preferences::{HotkeyKind, PreferencesStore};
+pub use prompts::PromptsStore;
+pub use state::{AppState, DaemonErrorCode, DaemonStatusError};
 pub use transcript_delivery::{
     DeliveryOutcome, FilePasteResult, TranscriptClipboardBackend, TranscriptDelivery,
 };
 pub use ui_language::UiLanguage;
-pub use vocabulary::{VocabularyError, VocabularyInputAnalysis, VocabularyState, VocabularyStore};
+pub use vocabulary::VocabularyStore;
 pub use vocabulary_correction::apply_vocabulary_corrections;

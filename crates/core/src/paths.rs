@@ -1,6 +1,4 @@
 //! Standard `~/.pulsescribe/` directory layout and file metadata signatures.
-//!
-//! Mirrors `utils/paths.py` and `utils/file_signatures.py`.
 
 use std::env;
 use std::fs;
@@ -146,7 +144,7 @@ pub fn home_dir() -> Option<PathBuf> {
     }
 }
 
-/// Canonical paths under `~/.pulsescribe/` plus resource path resolution.
+/// Canonical paths under `~/.pulsescribe/`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AppPaths {
     config_dir: PathBuf,
@@ -211,11 +209,6 @@ impl AppPaths {
     pub fn ensure_logs_dir(&self) -> io::Result<()> {
         self.ensure_config_dir()?;
         ensure_private_dir(&self.logs_dir())
-    }
-
-    /// Resolve a relative resource path under a bundle or checkout base directory.
-    pub fn resolve_resource(base_dir: &Path, relative_path: &str) -> PathBuf {
-        base_dir.join(relative_path)
     }
 }
 

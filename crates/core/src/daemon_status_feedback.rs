@@ -1,10 +1,10 @@
 //! User-facing daemon status labels, recovery hints, and tray/menu-bar titles.
 //!
-//! Mirrors `ui/daemon_status_feedback.py` so menu bar, tray tooltip, and overlay
-//! share identical error classification and recovery copy across macOS and Windows.
+//! Shared error classification and recovery copy across menu bar, tray tooltip,
+//! and overlay on macOS and Windows.
 
 use crate::overlay_feedback::SAVING_AUDIO;
-use crate::overlay_text::normalized_text_prefix;
+use crate::overlay_text::collapse_whitespace;
 use crate::state::{AppState, DaemonErrorCode, DaemonStatusError};
 use crate::transcript_delivery::{
     delivery_hint, RefineFailure, AUDIO_COPIED, AUDIO_PASTED, COPIED, TEST_COMPLETE,
@@ -164,14 +164,7 @@ pub const fn error_code_hint(code: DaemonErrorCode) -> Option<&'static str> {
 
 /// Collapse whitespace so titles and hints stay compact and readable.
 pub fn normalize_daemon_status_text(text: Option<&str>) -> String {
-    let mut out = String::new();
-    for (idx, word) in text.unwrap_or("").split_whitespace().enumerate() {
-        if idx > 0 {
-            out.push(' ');
-        }
-        out.push_str(word);
-    }
-    out
+    collapse_whitespace(text.unwrap_or(""))
 }
 
 fn truncate_status_text(text: &str, max_chars: usize) -> String {
@@ -259,14 +252,7 @@ fn infer_daemon_error_code(detail_lower: &str) -> DaemonErrorCode {
     }
     if contains_any(
         detail_lower,
-        &[
-            "microphone",
-            "mic",
-            "input device",
-            "audio",
-            "sounddevice",
-            "wasapi",
-        ],
+        &["microphone", "mic", "input device", "audio", "wasapi"],
     ) {
         return DaemonErrorCode::MicrophoneUnavailable;
     }
@@ -289,19 +275,7 @@ fn infer_daemon_error_code(detail_lower: &str) -> DaemonErrorCode {
     ) {
         return DaemonErrorCode::Connection;
     }
-    if contains_any(
-        detail_lower,
-        &[
-            "no module named",
-            "modulenotfounderror",
-            "importerror",
-            "cannot import name",
-            "missing dependency",
-            "dependency",
-            "pip install",
-            "install package",
-        ],
-    ) {
+    if contains_any(detail_lower, &["missing dependency", "dependency"]) {
         return DaemonErrorCode::MissingDependency;
     }
     DaemonErrorCode::Unknown
@@ -315,7 +289,7 @@ pub fn infer_daemon_status_error<'a>(
         StatusDetail::None => None,
         StatusDetail::Error(err) => Some(err.clone()),
         StatusDetail::Text(text) => {
-            let detail = normalize_daemon_status_text(Some(text));
+            let detail = collapse_whitespace(text);
             if detail.is_empty() {
                 return None;
             }
@@ -394,7 +368,7 @@ fn build_error_label(input: StatusDetail<'_>) -> String {
     let Some(error_info) = infer_daemon_status_error(input) else {
         return default_daemon_status_label(AppState::Error).to_string();
     };
-    let normalized_detail = normalize_daemon_status_text(error_info.detail.as_deref());
+    let normalized_detail = collapse_whitespace(error_info.detail.as_deref().unwrap_or(""));
     if error_info.code == DaemonErrorCode::Unknown {
         return if normalized_detail.is_empty() {
             default_daemon_status_label(AppState::Error).to_string()
@@ -424,26 +398,9 @@ pub fn build_daemon_status_label<'a>(
 ) -> String {
     let detail_input = text.into();
 
-    if matches!(state, AppState::Recording | AppState::Done) && prefer_detail {
-        let raw_detail = detail_input.raw_text();
-        let detail = if max_chars > 0 {
-            normalized_text_prefix(raw_detail, max_chars.saturating_add(1))
-        } else {
-            normalize_daemon_status_text(Some(raw_detail))
-        };
-        if !detail.is_empty() {
-            let label = if state == AppState::Recording {
-                format!("Recording: {detail}")
-            } else {
-                detail
-            };
-            return truncate_status_text(&label, max_chars);
-        }
-    }
-
     match state {
         AppState::Loading => {
-            let detail = normalize_daemon_status_text(Some(detail_input.raw_text()));
+            let detail = collapse_whitespace(detail_input.raw_text());
             truncate_status_text(&build_loading_label(&detail, prefer_detail), max_chars)
         }
         AppState::Transcribing => {
@@ -473,7 +430,7 @@ pub fn build_daemon_status_label<'a>(
             truncate_status_text(label, max_chars)
         }
         AppState::NoSpeech => {
-            let detail = normalize_daemon_status_text(Some(detail_input.raw_text()));
+            let detail = collapse_whitespace(detail_input.raw_text());
             truncate_status_text(&build_no_speech_label(&detail), max_chars)
         }
         AppState::Error => {
@@ -481,7 +438,7 @@ pub fn build_daemon_status_label<'a>(
             let label = match detail_input {
                 StatusDetail::Error(err) => build_error_label(StatusDetail::Error(err)),
                 other => {
-                    let normalized = normalize_daemon_status_text(Some(other.raw_text()));
+                    let normalized = collapse_whitespace(other.raw_text());
                     build_error_label(StatusDetail::Text(&normalized))
                 }
             };
@@ -502,7 +459,7 @@ pub(crate) enum LoadingHintKind {
 }
 
 pub(crate) fn classify_loading_hint(detail: &str) -> LoadingHintKind {
-    let normalized = normalize_daemon_status_text(Some(detail));
+    let normalized = collapse_whitespace(detail);
     if normalized.is_empty() {
         return LoadingHintKind::Default;
     }
@@ -534,7 +491,7 @@ pub(crate) fn classify_loading_hint(detail: &str) -> LoadingHintKind {
 }
 
 pub(crate) fn is_quiet_or_short_no_speech(detail: &str) -> bool {
-    let lower = normalize_daemon_status_text(Some(detail)).to_lowercase();
+    let lower = collapse_whitespace(detail).to_lowercase();
     contains_any(
         &lower,
         &[
@@ -648,8 +605,8 @@ mod tests {
             "Invalid provider setting"
         );
 
-        // Unclassified attribute error stays verbatim.
-        let verbatim = "module 'x' has no attribute 'y'";
+        // Unclassified error stays verbatim.
+        let verbatim = "Unexpected backend failure";
         assert_eq!(
             build_daemon_status_label(AppState::Error, verbatim, true, 80),
             verbatim

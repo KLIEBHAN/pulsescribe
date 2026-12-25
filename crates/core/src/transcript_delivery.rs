@@ -1,14 +1,11 @@
 //! Transcript delivery outcomes, status formatting, and last-transcript recovery.
 //!
-//! Mirrors `utils/transcript_delivery.py` while keeping clipboard/paste OS actions
-//! behind the `TranscriptClipboardBackend` trait boundary.
+//! Keeps clipboard/paste OS actions behind the `TranscriptClipboardBackend` trait boundary.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde::{Deserialize, Serialize};
-
-use crate::preferences::PreferencesStore;
 
 pub const PASTED: &str = "Transcript pasted";
 pub const COPIED: &str = "Copied to clipboard";
@@ -22,10 +19,6 @@ pub const PASTE_FAILED_MACOS: &str = "Copied — press ⌘V";
 pub const PASTE_FAILED_OTHER: &str = "Copied — press Ctrl+V";
 pub const AUDIO_PASTE_FAILED_MACOS: &str = "Audio copied — press ⌘V";
 pub const AUDIO_PASTE_FAILED_OTHER: &str = "Audio copied — press Ctrl+V";
-#[cfg(target_os = "macos")]
-pub const PASTE_FAILED: &str = PASTE_FAILED_MACOS;
-#[cfg(not(target_os = "macos"))]
-pub const PASTE_FAILED: &str = PASTE_FAILED_OTHER;
 pub const COPY_FAILED: &str = "Copy failed — use Copy Last Transcript";
 pub const AUDIO_COPY_FAILED: &str = "Could not copy audio file";
 /// ERROR payload when capture ended unexpectedly but the audio so far was copied.
@@ -182,8 +175,6 @@ pub fn done_status(feedback: &str, app: Option<&str>, seconds: Option<f64>) -> S
 }
 
 /// Evaluate whether `PULSESCRIBE_SHOW_RTF` enables showing transcription duration.
-///
-/// Mirrors `utils/transcript_delivery.py:transcription_time_enabled` (`value.lower() in ("true", "1", "yes", "on")`).
 pub fn transcription_time_enabled_from_value(value: Option<&str>) -> bool {
     value.is_some_and(|raw| {
         matches!(
@@ -191,12 +182,6 @@ pub fn transcription_time_enabled_from_value(value: Option<&str>) -> bool {
             "true" | "1" | "yes" | "on"
         )
     })
-}
-
-/// Read `PULSESCRIBE_SHOW_RTF` from `PreferencesStore` and return whether DONE shows duration.
-pub fn transcription_time_enabled(store: &PreferencesStore) -> bool {
-    let raw = store.get_env_setting("PULSESCRIBE_SHOW_RTF");
-    transcription_time_enabled_from_value(raw.as_deref())
 }
 
 /// Result of copying and attempting to auto-paste a filesystem file from the OS clipboard.
@@ -275,27 +260,12 @@ pub struct TranscriptDelivery {
     is_macos: bool,
 }
 
-impl Default for TranscriptDelivery {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 impl TranscriptDelivery {
-    pub fn new() -> Self {
-        Self::for_platform(cfg!(target_os = "macos"))
-    }
-
     pub fn for_platform(is_macos: bool) -> Self {
         Self {
             text: String::new(),
             is_macos,
         }
-    }
-
-    /// Last transcript handed to `deliver`, kept independent of clipboard restoration.
-    pub fn last_text(&self) -> &str {
-        &self.text
     }
 
     /// Record a transcript produced outside live dictation (e.g., audio-file transcription)
@@ -308,7 +278,7 @@ impl TranscriptDelivery {
     }
 
     /// Store `text` and attempt auto-paste (with clipboard fallback) or copy-only delivery.
-    pub fn deliver<B: TranscriptClipboardBackend>(
+    pub fn deliver<B: TranscriptClipboardBackend + ?Sized>(
         &mut self,
         text: &str,
         auto_paste: bool,
@@ -341,7 +311,10 @@ impl TranscriptDelivery {
     }
 
     /// Explicitly copy the last stored transcript without auto-paste.
-    pub fn copy_last<B: TranscriptClipboardBackend>(&self, backend: &mut B) -> &'static str {
+    pub fn copy_last<B: TranscriptClipboardBackend + ?Sized>(
+        &self,
+        backend: &mut B,
+    ) -> &'static str {
         if self.text.is_empty() {
             return NO_TRANSCRIPT_TO_COPY;
         }
@@ -424,8 +397,8 @@ mod tests {
         assert!(!outcome.ok);
         assert_eq!(outcome.feedback, PASTE_FAILED_MACOS);
         assert_eq!(delivery_hint(&outcome.feedback), Some(PASTE_FAILED_HINT));
-        assert_eq!(delivery.last_text(), "Hello");
         assert_eq!(delivery.copy_last(&mut backend), LAST_TRANSCRIPT_COPIED);
+        assert_eq!(backend.copied, vec!["Hello", "Hello"]);
 
         backend.copy_ok = false;
         let failed = delivery.deliver("World", false, &mut backend);

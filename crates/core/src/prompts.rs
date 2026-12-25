@@ -1,8 +1,7 @@
 //! LLM refinement prompts, app-to-context mappings, and `~/.pulsescribe/prompts.toml`.
 //!
-//! Mirrors `refine/prompts.py` and `utils/custom_prompts.py` with instance-scoped
-//! file-signature caching, serialized atomic saves, and automatic fallback to
-//! hardcoded defaults on missing or invalid TOML files.
+//! Instance-scoped file-signature caching, serialized atomic saves, and automatic
+//! fallback to hardcoded defaults on missing or invalid TOML files.
 
 use std::collections::BTreeMap;
 use std::fs::{self, File};
@@ -10,7 +9,6 @@ use std::io::{self, Read};
 use std::path::PathBuf;
 use std::sync::Mutex;
 
-use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::atomic_io::write_text_atomic_restricted;
@@ -19,7 +17,7 @@ use crate::paths::{build_file_signature, file_signature_from_metadata, AppPaths,
 /// Known rewrite prompt context keys.
 pub const KNOWN_CONTEXTS: [&str; 4] = ["default", "email", "chat", "code"];
 
-/// Default fallback refinement prompt (matches `refine/prompts.py`).
+/// Default fallback refinement prompt.
 pub const DEFAULT_REFINE_PROMPT: &str = "Korrigiere dieses Transkript:
 - Entferne Füllwörter (ähm, also, quasi, sozusagen)
 - Korrigiere Grammatik und Rechtschreibung
@@ -98,8 +96,7 @@ pub const DEFAULT_APP_CONTEXTS: [(&str, &str); 22] = [
 const APP_MAPPINGS_HEADER: &str = "# App → Context Mappings (one per line: AppName = context)";
 
 /// Selectable tabs/sections inside the prompt editor UI.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum PromptEditorContext {
     Default,
     Email,
@@ -142,8 +139,8 @@ impl PromptEditorContext {
             "email" => Self::Email,
             "chat" => Self::Chat,
             "code" => Self::Code,
-            "voice_commands" | "voice commands" | "── voice commands" => Self::VoiceCommands,
-            "app_mappings" | "app mappings" | "── app mappings" => Self::AppMappings,
+            "voice_commands" | "voice commands" => Self::VoiceCommands,
+            "app_mappings" | "app mappings" => Self::AppMappings,
             _ => Self::Default,
         }
     }
@@ -178,44 +175,6 @@ impl PromptEditorContext {
                 "Map app names to prompt contexts so PulseScribe can choose the right rewrite style automatically."
             }
         }
-    }
-
-    pub const fn placeholder(self) -> &'static str {
-        match self {
-            Self::Default => "Add custom fallback instructions for general dictation…",
-            Self::Email => "Add custom instructions for email dictation…",
-            Self::Chat => "Add custom instructions for chat dictation…",
-            Self::Code => "Add custom instructions for technical or code-heavy dictation…",
-            Self::VoiceCommands => "Customize spoken editing commands…",
-            Self::AppMappings => "Add one mapping per line, for example: Slack = chat",
-        }
-    }
-}
-
-/// Normalize UI-facing prompt editor labels back to stable internal keys.
-pub fn normalize_prompt_editor_context(value: Option<&str>) -> &'static str {
-    PromptEditorContext::parse_or_default(value).as_str()
-}
-
-/// Normalized editor state suitable for dirty/no-op comparisons.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum PromptEditorSemanticState {
-    Text(String),
-    AppMappings(Vec<(String, String)>),
-}
-
-/// Compute normalized semantic state for a prompt editor section.
-pub fn prompt_editor_semantic_state(
-    context: Option<&str>,
-    text: Option<&str>,
-) -> PromptEditorSemanticState {
-    let normalized_text = text.unwrap_or("");
-    match PromptEditorContext::parse_or_default(context) {
-        PromptEditorContext::AppMappings => {
-            let mappings = parse_app_mappings(normalized_text).into_iter().collect();
-            PromptEditorSemanticState::AppMappings(mappings)
-        }
-        _ => PromptEditorSemanticState::Text(normalized_text.to_string()),
     }
 }
 
@@ -408,17 +367,14 @@ impl PromptOverrides {
             lines.push(String::new());
         }
 
-        if !self.prompts.is_empty() {
-            // Emit known contexts in canonical order first, then any custom keys sorted.
-            for context in KNOWN_CONTEXTS {
-                if let Some(prompt_text) = self.prompts.get(context) {
-                    push_prompt_section(&mut lines, context, prompt_text);
-                }
-            }
-            for (context, prompt_text) in &self.prompts {
-                if !KNOWN_CONTEXTS.contains(&context.as_str()) {
-                    push_prompt_section(&mut lines, context, prompt_text);
-                }
+        for context in KNOWN_CONTEXTS {
+            if let Some(prompt_text) = self.prompts.get(context) {
+                lines.push(format!("[prompts.{context}]"));
+                lines.push(format!(
+                    "prompt = \"\"\"\n{}\"\"\"",
+                    escape_toml_multiline(prompt_text)
+                ));
+                lines.push(String::new());
             }
         }
 
@@ -646,27 +602,6 @@ fn normalize_app_context_entry(app: &str, ctx: &str) -> Option<(String, &'static
     Some((normalized_app.to_string(), normalized_ctx))
 }
 
-fn push_prompt_section(lines: &mut Vec<String>, context: &str, prompt_text: &str) {
-    let header = if is_toml_bare_key(context) {
-        format!("[prompts.{context}]")
-    } else {
-        format!("[prompts.\"{}\"]", escape_toml_basic_string(context))
-    };
-    lines.push(header);
-    lines.push(format!(
-        "prompt = \"\"\"\n{}\"\"\"",
-        escape_toml_multiline(prompt_text)
-    ));
-    lines.push(String::new());
-}
-
-fn is_toml_bare_key(key: &str) -> bool {
-    !key.is_empty()
-        && key
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
-}
-
 fn escape_toml_basic_string(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for ch in text.chars() {
@@ -685,9 +620,8 @@ fn escape_toml_basic_string(text: &str) -> String {
     out
 }
 
-/// Escape text for TOML multiline basic strings (`"""..."""`), staying byte-identical
-/// to Python's `_escape_toml_multiline` for normal text while also safely handling
-/// runs of 4+ quotes and control characters so serialized TOML always round-trips.
+/// Escape text for TOML multiline basic strings (`"""..."""`), safely handling
+/// runs of 3+ quotes and control characters so serialized TOML always round-trips.
 fn escape_toml_multiline(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut chars = text.chars().peekable();
@@ -769,10 +703,6 @@ impl PromptsStore {
         })
     }
 
-    pub fn paths(&self) -> &AppPaths {
-        &self.paths
-    }
-
     /// Load merged custom prompts with automatic fallback to hardcoded defaults on
     /// missing, unreadable, or malformed TOML files.
     pub fn load(&self) -> PromptsConfig {
@@ -816,27 +746,6 @@ impl PromptsStore {
         let mut guard = self.cache.lock().unwrap_or_else(|e| e.into_inner());
         *guard = Some((signature, loaded.clone()));
         loaded
-    }
-
-    /// Return the prompt text for `context` (unknown context falls back to `"default"`).
-    pub fn get_prompt_for_context(&self, context: &str) -> String {
-        self.load().prompt_for_context(context).to_string()
-    }
-
-    /// Return the full refinement prompt, optionally prepending voice-command instructions.
-    pub fn get_refine_prompt_for_context(&self, context: &str, voice_commands: bool) -> String {
-        self.load()
-            .refine_prompt_for_context(context, voice_commands)
-    }
-
-    /// Return the active voice-commands instruction.
-    pub fn get_voice_commands(&self) -> String {
-        self.load().voice_commands_instruction
-    }
-
-    /// Return the merged app-to-context mapping.
-    pub fn get_app_contexts(&self) -> BTreeMap<String, String> {
-        self.load().app_contexts
     }
 
     /// Persist prompt overrides atomically with owner-only (`0600` on Unix) permissions
@@ -971,28 +880,27 @@ mod tests {
 
         let saved = store.save_overrides(&overrides).unwrap();
         assert_eq!(saved.prompt_for_context("chat"), "Short & casual");
-        assert_eq!(store.get_prompt_for_context("chat"), "Short & casual");
+        let loaded = store.load();
+        assert_eq!(loaded.prompt_for_context("chat"), "Short & casual");
+        assert_eq!(loaded.prompt_for_context("unknown"), DEFAULT_REFINE_PROMPT);
         assert_eq!(
-            store.get_prompt_for_context("unknown"),
-            DEFAULT_REFINE_PROMPT
-        );
-        assert_eq!(
-            store.get_refine_prompt_for_context("chat", true),
+            loaded.refine_prompt_for_context("chat", true),
             format!("{VOICE_COMMANDS_INSTRUCTION}\nShort & casual")
         );
         assert_eq!(
-            store.get_app_contexts().get("Linear").map(String::as_str),
+            loaded.app_contexts.get("Linear").map(String::as_str),
             Some("code")
         );
 
         // Malformed TOML falls back to defaults silently.
-        fs::write(store.paths().prompts_file(), "[prompts.email\nbroken =").unwrap();
+        let prompts_path = dir.join("prompts.toml");
+        fs::write(&prompts_path, "[prompts.email\nbroken =").unwrap();
         store.invalidate_cache();
         assert_eq!(store.load(), PromptsConfig::defaults());
 
         // Reset removes file and restores defaults.
         store.reset_to_defaults().unwrap();
-        assert!(!store.paths().prompts_file().exists());
+        assert!(!prompts_path.exists());
         // Idempotent second reset succeeds.
         store.reset_to_defaults().unwrap();
 
@@ -1002,14 +910,17 @@ mod tests {
     #[test]
     fn editor_helpers_and_override_filtering_match_semantics() {
         assert_eq!(
-            normalize_prompt_editor_context(Some("  \"── Voice Commands\"  ")),
-            "voice_commands"
+            PromptEditorContext::parse_or_default(Some("  \"Voice Commands\"  ")),
+            PromptEditorContext::VoiceCommands
         );
         assert_eq!(
-            normalize_prompt_editor_context(Some("App Mappings")),
-            "app_mappings"
+            PromptEditorContext::parse_or_default(Some("App Mappings")),
+            PromptEditorContext::AppMappings
         );
-        assert_eq!(normalize_prompt_editor_context(Some("mystery")), "default");
+        assert_eq!(
+            PromptEditorContext::parse_or_default(Some("mystery")),
+            PromptEditorContext::Default
+        );
 
         let parsed = parse_app_mappings(
             "# comment\n\n  \"VS Code\" = CODE # inline\nInvalidLine\nGhost = invalid_ctx\nMail = 'email'\n",
@@ -1053,15 +964,15 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
 
         let (store, dir) = unique_store("transient-io");
-        let path = store.paths().prompts_file();
+        let path = dir.join("prompts.toml");
         fs::write(&path, "[prompts.chat]\nprompt = \"Custom chat\"\n").unwrap();
 
         fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).unwrap();
         let can_read_000 = File::open(&path).is_ok();
         if !can_read_000 {
-            assert_eq!(store.get_prompt_for_context("chat"), CHAT_REFINE_PROMPT);
+            assert_eq!(store.load().prompt_for_context("chat"), CHAT_REFINE_PROMPT);
             fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
-            assert_eq!(store.get_prompt_for_context("chat"), "Custom chat");
+            assert_eq!(store.load().prompt_for_context("chat"), "Custom chat");
         } else {
             fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
         }
@@ -1086,7 +997,7 @@ mod tests {
             std::process::id()
         ));
         let store = PromptsStore::new(&dir);
-        let prompts_path = store.paths().prompts_file();
+        let prompts_path = dir.join("prompts.toml");
 
         let mut ov = PromptOverrides::default();
         ov.prompts
