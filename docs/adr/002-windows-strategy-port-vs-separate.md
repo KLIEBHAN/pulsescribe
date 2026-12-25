@@ -1,6 +1,6 @@
 # ADR-002: Windows-Strategie – Portieren vs. Separate App
 
-**Status:** Accepted  
+**Status:** Superseded by ADR-003  
 **Datum:** 2025-12-15  
 **Kontext:** Multi-Platform Ziel (siehe `docs/VISION.md`)
 
@@ -16,7 +16,7 @@ Die macOS-Version von PulseScribe wurde in den letzten Iterationen stark verfein
 - Der **Kern** (Provider: OpenAI/Deepgram/Groq/Local, Refine-Pipeline, Konfiguration, Audio-Handling) ist weitgehend **plattformneutral**.
 - Es existiert eine OS-Abstraktionsschicht `whisper_platform/` (u.a. Sound/Clipboard/App-Detection/Daemon/Hotkey). **Windows-Code ist teilweise vorhanden**, aber **nicht als Windows-Produkt validiert** (insb. Daemon/IPC muss noch end-to-end “verdrahtet” werden).
 - Die “Native App”-Teile sind **macOS-spezifisch** (`ui/` via PyObjC/rumps, `pulsescribe_daemon.py` mit NSApplication-Loop).
-- Die bisherige Windows-Aufwandsanalyse geht von **~80–120h** (Standard) bis **~120–150h** (voll) aus (`docs/WINDOWS_ANALYSIS.md`) und ist als **Baseline für erfahrene Umsetzung** zu verstehen.
+- Die bisherige Windows-Aufwandsanalyse (historisches Python-Dokument, nach der Rust-Migration entfernt) geht von **~80–120h** (Standard) bis **~120–150h** (voll) aus und ist als **Baseline für erfahrene Umsetzung** zu verstehen.
 
 **Einordnung (Best/Baseline/Worst Case):**
 

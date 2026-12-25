@@ -21,7 +21,6 @@ Thumbs.db
 tmp/
 
 # Local models / temporary audio
-*.pt
 *.wav
 *.mp3
 *.m4a

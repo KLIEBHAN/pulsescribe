@@ -1,6 +1,6 @@
 # ADR-003: Rust-Migration – Zielarchitektur & Phase-0-Messergebnisse
 
-**Status:** Implemented (Phasen 1–6 abgeschlossen; Koexistenz mit Legacy-Python bis zum separaten Cleanup-PR)  
+**Status:** Implemented (Phasen 1–6 abgeschlossen; Legacy-Python in PR #221 entfernt; `local-coreml` (FluidAudio) und der In-App-Updater wurden im Anschluss ergänzt)  
 **Datum:** 2026-11-21 (aktualisiert 2026-11-23)  
 **Kontext:** Komplette Portierung von PulseScribe (56.360 LOC Python + 44.576 LOC Tests) auf Rust für macOS und Windows (Linux architektonisch offenhalten).
 
