@@ -35,7 +35,7 @@ const MAX_RELEASE_NOTES_CHARS: usize = 4_000;
 const INSTALL_NOTES_MARKER: &str = "<!-- install-notes -->";
 
 /// Lifecycle phase of the in-app updater state machine.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum UpdatePhase {
     #[default]
@@ -49,7 +49,7 @@ pub enum UpdatePhase {
 }
 
 /// Which stage failed when [`UpdatePhase::Error`] is reported.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum UpdateErrorContext {
     Check,
@@ -58,7 +58,7 @@ pub enum UpdateErrorContext {
 }
 
 /// Verified metadata for a newer stable GitHub Release asset matching this platform/variant.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct UpdateOffer {
     pub version: String,
     pub tag_name: String,
@@ -71,7 +71,7 @@ pub struct UpdateOffer {
 }
 
 /// Snapshot emitted to the tray menu and Settings WebView.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct UpdateStateSnapshot {
     pub current_version: String,
     pub status: UpdatePhase,

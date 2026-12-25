@@ -12,7 +12,7 @@ use pulsescribe_core::atomic_io::write_text_atomic_restricted;
 use pulsescribe_core::daemon_status_feedback::{
     build_daemon_status_hint, build_daemon_status_label, StatusDetail,
 };
-use pulsescribe_core::env::parse_bool;
+use pulsescribe_core::env::{keys as env_keys, parse_bool};
 use pulsescribe_core::hotkey::{
     macos_hotkeys_conflict, normalize_windows_hotkey, validate_macos_hotkey_change,
     windows_hotkeys_conflict,
@@ -26,8 +26,9 @@ use pulsescribe_core::vocabulary::{
     analyze_vocabulary_text, DEEPGRAM_KEYWORD_LIMIT, LOCAL_KEYWORD_LIMIT,
 };
 use pulsescribe_core::{
-    status_de, AppState, DaemonErrorCode, DaemonStatusError, HotkeyKind, HotkeyValidationContext,
-    HotkeyValidationLevel, HotkeyValidationResult, PreferencesStore, TranscriptEntry, UiLanguage,
+    load_ui_language_pref, normalize_ui_language_pref, resolve_ui_language, status_de, AppState,
+    DaemonErrorCode, DaemonStatusError, HotkeyKind, HotkeyValidationContext, HotkeyValidationLevel,
+    HotkeyValidationResult, PreferencesStore, TranscriptEntry, UiLanguage,
 };
 use pulsescribe_daemon::{
     effective_model_name, DaemonConfig, FileTranscriptionError, FileTranscriptionProgress,
@@ -41,11 +42,7 @@ use pulsescribe_platform::{
     get_autostart_status, set_autostart_enabled, ArboardClipboard, AutostartStatus,
     ClipboardBackend, PermissionKind, PermissionSnapshot, PlatformKind,
 };
-use pulsescribe_providers::openai_compatible::API_KEY_ENV_VAR as OPENAI_COMPATIBLE_API_KEY_ENV_VAR;
-use pulsescribe_providers::{
-    list_server_models, DEFAULT_LIST_MODELS_TIMEOUT, REFINE_API_KEY_ENV_VAR,
-    REFINE_BASE_URL_ENV_VAR, REFINE_REASONING_EFFORT_ENV_VAR,
-};
+use pulsescribe_providers::{list_server_models, DEFAULT_LIST_MODELS_TIMEOUT};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tauri::{AppHandle, Manager, State};
@@ -53,9 +50,7 @@ use tauri_plugin_dialog::DialogExt;
 use url::Url;
 
 use crate::state::DesktopState;
-use crate::tray::{
-    load_ui_language_pref, normalize_ui_language_pref, resolve_ui_language, TrayController,
-};
+use crate::tray::TrayController;
 use crate::updates::UpdateStateSnapshot;
 use crate::window::{
     emit_to_main_if_open, emit_to_transcribe_if_open, FILE_TRANSCRIPTION_PROGRESS_EVENT,
@@ -64,18 +59,8 @@ use crate::window::{
 };
 use crate::{make_update_listener, publish_update_state};
 
-const API_KEY_NAMES: &[&str] = &[
-    "DEEPGRAM_API_KEY",
-    "OPENAI_API_KEY",
-    "GROQ_API_KEY",
-    "OPENROUTER_API_KEY",
-    "GEMINI_API_KEY",
-    "OPENAI_COMPATIBLE_API_KEY",
-    "PULSESCRIBE_REFINE_API_KEY",
-];
-
 /// Top-level app status payload returned on window load.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct AppStatePayload {
     pub version: String,
     pub platform: String,
@@ -84,17 +69,11 @@ pub struct AppStatePayload {
     pub daemon_state: AppState,
     pub status_label: String,
     pub status_hint: String,
-    pub status_detail: Option<String>,
-    pub status_error: Option<DaemonStatusError>,
-    pub last_transcript: Option<String>,
     pub last_test_transcript: Option<String>,
     pub last_test_error: Option<String>,
-    pub onboarding_complete: bool,
     pub onboarding_step: OnboardingStep,
     pub onboarding_choice: Option<OnboardingChoice>,
-    pub show_welcome_on_startup: bool,
     pub initial_route: String,
-    pub local_capabilities: LocalRuntimeCapabilities,
     pub toggle_hotkey: Option<String>,
     pub hold_hotkey: Option<String>,
     pub secondary_toggle_hotkey: Option<String>,
@@ -106,7 +85,7 @@ pub struct AppStatePayload {
 }
 
 /// Settings view payload. Never exposes raw API key secrets to the WebView.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct SettingsPayload {
     pub recording_mode: String,
     pub mode: String,
@@ -119,7 +98,6 @@ pub struct SettingsPayload {
     pub refine_base_url: String,
     pub refine_reasoning_effort: String,
     pub audio_refine: bool,
-    pub context: String,
     pub voice_commands: bool,
     pub streaming: bool,
     pub local_preview: String,
@@ -134,11 +112,8 @@ pub struct SettingsPayload {
     pub hold_hotkey: String,
     pub secondary_toggle_hotkey: String,
     pub secondary_hold_hotkey: String,
-    pub transcribing_timeout_secs: f64,
     pub openai_compatible_base_url: String,
     pub openai_compatible_model: String,
-    pub openrouter_provider_order: String,
-    pub openrouter_allow_fallbacks: bool,
     pub api_keys_configured: BTreeMap<String, bool>,
     pub api_keys_masked: BTreeMap<String, String>,
 }
@@ -157,7 +132,6 @@ pub struct SaveSettingsInput {
     pub refine_base_url: Option<String>,
     pub refine_reasoning_effort: Option<String>,
     pub audio_refine: Option<bool>,
-    pub context: Option<String>,
     pub voice_commands: Option<bool>,
     pub streaming: Option<bool>,
     pub local_preview: Option<String>,
@@ -172,17 +146,14 @@ pub struct SaveSettingsInput {
     pub hold_hotkey: Option<String>,
     pub secondary_toggle_hotkey: Option<String>,
     pub secondary_hold_hotkey: Option<String>,
-    pub transcribing_timeout_secs: Option<f64>,
     pub openai_compatible_base_url: Option<String>,
     pub openai_compatible_model: Option<String>,
-    pub openrouter_provider_order: Option<String>,
-    pub openrouter_allow_fallbacks: Option<bool>,
     /// Map of API key env name -> `Some("new-key")` to save, `Some("")` or `None` to remove.
     #[serde(default)]
     pub api_keys: BTreeMap<String, Option<String>>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct AudioDevicePayload {
     pub id: Option<String>,
     pub name: String,
@@ -203,7 +174,7 @@ impl From<InputDeviceInfo> for AudioDevicePayload {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct HistoryEntryPayload {
     pub timestamp: String,
     pub text: String,
@@ -226,51 +197,48 @@ impl From<TranscriptEntry> for HistoryEntryPayload {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct VocabularyPayload {
     pub keywords: Vec<String>,
-    pub issues: Vec<String>,
     pub local_limit: usize,
     pub deepgram_limit: usize,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct PromptsPayload {
     pub contexts: Vec<PromptContextInfo>,
     pub drafts: BTreeMap<String, String>,
     pub defaults: BTreeMap<String, String>,
-    pub has_custom_overrides: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct PromptContextInfo {
     pub key: String,
     pub label: String,
     pub description: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct LocalModelsPayload {
     pub models: Vec<ModelStatus>,
     pub active_downloads: Vec<String>,
     pub loaded_model_id: Option<String>,
     pub capabilities: LocalRuntimeCapabilities,
-    pub default_model_id: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct ThemePreferencePayload {
     pub theme: String,
     pub accent: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct UiLanguagePayload {
     pub language: String,
     pub resolved: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct DiagnosticsExportPayload {
     pub path: String,
     pub preview: String,
@@ -349,7 +317,7 @@ pub fn build_settings_payload(store: &PreferencesStore, cfg: &DaemonConfig) -> S
     let env = store.read_env_file();
     let mut api_keys_configured = BTreeMap::new();
     let mut api_keys_masked = BTreeMap::new();
-    for &key in API_KEY_NAMES {
+    for &key in env_keys::API_KEY_NAMES {
         let val = cfg
             .provider_env
             .get(key)
@@ -362,15 +330,13 @@ pub fn build_settings_payload(store: &PreferencesStore, cfg: &DaemonConfig) -> S
     }
 
     let voice_commands =
-        parse_bool(cfg.provider_env.get("PULSESCRIBE_VOICE_COMMANDS")).unwrap_or(true);
-    let openrouter_allow_fallbacks =
-        parse_bool(cfg.provider_env.get("OPENROUTER_ALLOW_FALLBACKS")).unwrap_or(true);
+        parse_bool(cfg.provider_env.get(env_keys::PULSESCRIBE_VOICE_COMMANDS)).unwrap_or(true);
 
     SettingsPayload {
         recording_mode: cfg.recording_mode.as_str().to_owned(),
         mode: cfg.mode.as_str().to_owned(),
         model: env
-            .get("PULSESCRIBE_MODEL")
+            .get(env_keys::PULSESCRIBE_MODEL)
             .cloned()
             .or_else(|| {
                 (!matches!(
@@ -383,7 +349,7 @@ pub fn build_settings_payload(store: &PreferencesStore, cfg: &DaemonConfig) -> S
             })
             .unwrap_or_default(),
         local_model: env
-            .get("PULSESCRIBE_LOCAL_MODEL")
+            .get(env_keys::PULSESCRIBE_LOCAL_MODEL)
             .cloned()
             .or_else(|| {
                 (cfg.mode == pulsescribe_daemon::DaemonMode::Local)
@@ -397,16 +363,15 @@ pub fn build_settings_payload(store: &PreferencesStore, cfg: &DaemonConfig) -> S
         refine_model: cfg.refine_model.clone().unwrap_or_default(),
         refine_base_url: cfg
             .provider_env
-            .get(REFINE_BASE_URL_ENV_VAR)
+            .get(env_keys::PULSESCRIBE_REFINE_BASE_URL)
             .unwrap_or_default()
             .to_owned(),
         refine_reasoning_effort: cfg
             .provider_env
-            .get(REFINE_REASONING_EFFORT_ENV_VAR)
+            .get(env_keys::PULSESCRIBE_REFINE_REASONING_EFFORT)
             .unwrap_or_default()
             .to_owned(),
         audio_refine: cfg.audio_refine,
-        context: cfg.context.clone().unwrap_or_default(),
         voice_commands,
         streaming: cfg.streaming,
         local_preview: cfg.local_preview.as_env_str().to_owned(),
@@ -421,23 +386,16 @@ pub fn build_settings_payload(store: &PreferencesStore, cfg: &DaemonConfig) -> S
         hold_hotkey: cfg.hotkeys.hold.clone().unwrap_or_default(),
         secondary_toggle_hotkey: cfg.hotkeys.secondary_toggle.clone().unwrap_or_default(),
         secondary_hold_hotkey: cfg.hotkeys.secondary_hold.clone().unwrap_or_default(),
-        transcribing_timeout_secs: cfg.timings.transcribing_timeout.as_secs_f64(),
         openai_compatible_base_url: cfg
             .provider_env
-            .get("OPENAI_COMPATIBLE_BASE_URL")
+            .get(env_keys::OPENAI_COMPATIBLE_BASE_URL)
             .unwrap_or_default()
             .to_owned(),
         openai_compatible_model: cfg
             .provider_env
-            .get("OPENAI_COMPATIBLE_MODEL")
+            .get(env_keys::OPENAI_COMPATIBLE_MODEL)
             .unwrap_or_default()
             .to_owned(),
-        openrouter_provider_order: cfg
-            .provider_env
-            .get("OPENROUTER_PROVIDER_ORDER")
-            .unwrap_or_default()
-            .to_owned(),
-        openrouter_allow_fallbacks,
         api_keys_configured,
         api_keys_masked,
     }
@@ -467,139 +425,132 @@ pub fn build_env_updates(
         let normalized = RecordingMode::parse(recording_mode)
             .ok_or_else(|| format!("Unsupported recording_mode setting: {recording_mode}"))?;
         updates.push((
-            "PULSESCRIBE_RECORDING_MODE".to_owned(),
+            env_keys::PULSESCRIBE_RECORDING_MODE.to_owned(),
             Some(normalized.as_str().to_owned()),
         ));
     }
     if let Some(ref mode) = patch.mode {
-        push_opt(&mut updates, "PULSESCRIBE_MODE", mode);
+        push_opt(&mut updates, env_keys::PULSESCRIBE_MODE, mode);
     }
     if let Some(ref model) = patch.model {
-        push_opt(&mut updates, "PULSESCRIBE_MODEL", model);
+        push_opt(&mut updates, env_keys::PULSESCRIBE_MODEL, model);
     }
     if let Some(ref local_model) = patch.local_model {
-        push_opt(&mut updates, "PULSESCRIBE_LOCAL_MODEL", local_model);
+        push_opt(&mut updates, env_keys::PULSESCRIBE_LOCAL_MODEL, local_model);
     }
     if let Some(ref language) = patch.language {
         let trimmed = language.trim();
         if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("auto") {
-            updates.push(("PULSESCRIBE_LANGUAGE".to_owned(), None));
+            updates.push((env_keys::PULSESCRIBE_LANGUAGE.to_owned(), None));
         } else {
-            updates.push(("PULSESCRIBE_LANGUAGE".to_owned(), Some(trimmed.to_owned())));
+            updates.push((
+                env_keys::PULSESCRIBE_LANGUAGE.to_owned(),
+                Some(trimmed.to_owned()),
+            ));
         }
     }
     if let Some(val) = patch.refine {
-        push_bool(&mut updates, "PULSESCRIBE_REFINE", val);
+        push_bool(&mut updates, env_keys::PULSESCRIBE_REFINE, val);
     }
     if let Some(ref val) = patch.refine_provider {
-        push_opt(&mut updates, "PULSESCRIBE_REFINE_PROVIDER", val);
+        push_opt(&mut updates, env_keys::PULSESCRIBE_REFINE_PROVIDER, val);
     }
     if let Some(ref val) = patch.refine_model {
-        push_opt(&mut updates, "PULSESCRIBE_REFINE_MODEL", val);
+        push_opt(&mut updates, env_keys::PULSESCRIBE_REFINE_MODEL, val);
     }
     if let Some(ref val) = patch.refine_base_url {
-        push_opt(&mut updates, REFINE_BASE_URL_ENV_VAR, val);
+        push_opt(&mut updates, env_keys::PULSESCRIBE_REFINE_BASE_URL, val);
     }
     if let Some(ref val) = patch.refine_reasoning_effort {
-        push_opt(&mut updates, REFINE_REASONING_EFFORT_ENV_VAR, val);
+        push_opt(
+            &mut updates,
+            env_keys::PULSESCRIBE_REFINE_REASONING_EFFORT,
+            val,
+        );
     }
     if let Some(val) = patch.audio_refine {
-        push_bool(&mut updates, "PULSESCRIBE_AUDIO_REFINE", val);
-    }
-    if let Some(ref val) = patch.context {
-        push_opt(&mut updates, "PULSESCRIBE_CONTEXT", val);
+        push_bool(&mut updates, env_keys::PULSESCRIBE_AUDIO_REFINE, val);
     }
     if let Some(val) = patch.voice_commands {
-        push_bool(&mut updates, "PULSESCRIBE_VOICE_COMMANDS", val);
+        push_bool(&mut updates, env_keys::PULSESCRIBE_VOICE_COMMANDS, val);
     }
     if let Some(val) = patch.streaming {
-        push_bool(&mut updates, "PULSESCRIBE_STREAMING", val);
+        push_bool(&mut updates, env_keys::PULSESCRIBE_STREAMING, val);
     }
     if let Some(ref val) = patch.local_preview {
         let normalized = LocalPreviewMode::parse(val)
             .ok_or_else(|| format!("Unsupported local_preview setting: {val}"))?;
         updates.push((
-            "PULSESCRIBE_LOCAL_PREVIEW".to_owned(),
+            env_keys::PULSESCRIBE_LOCAL_PREVIEW.to_owned(),
             Some(normalized.as_env_str().to_owned()),
         ));
     }
     if let Some(val) = patch.deepgram_warm_websocket {
-        push_bool(&mut updates, "PULSESCRIBE_DEEPGRAM_WARM_WEBSOCKET", val);
+        push_bool(
+            &mut updates,
+            env_keys::PULSESCRIBE_DEEPGRAM_WARM_WEBSOCKET,
+            val,
+        );
     }
     if let Some(val) = patch.overlay_enabled {
-        push_bool(&mut updates, "PULSESCRIBE_OVERLAY", val);
+        push_bool(&mut updates, env_keys::PULSESCRIBE_OVERLAY, val);
     }
     if let Some(val) = patch.sound_enabled {
-        push_bool(&mut updates, "PULSESCRIBE_SOUND", val);
+        push_bool(&mut updates, env_keys::PULSESCRIBE_SOUND, val);
     }
     if let Some(val) = patch.auto_paste {
-        push_bool(&mut updates, "PULSESCRIBE_AUTO_PASTE", val);
+        push_bool(&mut updates, env_keys::PULSESCRIBE_AUTO_PASTE, val);
     }
     if let Some(val) = patch.audio_auto_paste {
-        push_bool(&mut updates, "PULSESCRIBE_AUDIO_AUTO_PASTE", val);
+        push_bool(&mut updates, env_keys::PULSESCRIBE_AUDIO_AUTO_PASTE, val);
     }
     if let Some(val) = patch.show_rtf {
-        push_bool(&mut updates, "PULSESCRIBE_SHOW_RTF", val);
+        push_bool(&mut updates, env_keys::PULSESCRIBE_SHOW_RTF, val);
     }
     if let Some(ref val) = patch.input_device {
-        push_opt(&mut updates, "PULSESCRIBE_INPUT_DEVICE", val);
+        push_opt(&mut updates, env_keys::PULSESCRIBE_INPUT_DEVICE, val);
     }
     if let Some(ref val) = patch.toggle_hotkey {
         let trimmed = val.trim().to_ascii_lowercase();
         updates.push((
-            "PULSESCRIBE_TOGGLE_HOTKEY".to_owned(),
+            env_keys::PULSESCRIBE_TOGGLE_HOTKEY.to_owned(),
             (!trimmed.is_empty()).then_some(trimmed),
         ));
-        updates.push(("PULSESCRIBE_HOTKEY".to_owned(), None));
-        updates.push(("PULSESCRIBE_HOTKEY_MODE".to_owned(), None));
+        updates.push((env_keys::PULSESCRIBE_HOTKEY.to_owned(), None));
+        updates.push((env_keys::PULSESCRIBE_HOTKEY_MODE.to_owned(), None));
     }
     if let Some(ref val) = patch.hold_hotkey {
         let trimmed = val.trim().to_ascii_lowercase();
         updates.push((
-            "PULSESCRIBE_HOLD_HOTKEY".to_owned(),
+            env_keys::PULSESCRIBE_HOLD_HOTKEY.to_owned(),
             (!trimmed.is_empty()).then_some(trimmed),
         ));
-        updates.push(("PULSESCRIBE_HOTKEY".to_owned(), None));
-        updates.push(("PULSESCRIBE_HOTKEY_MODE".to_owned(), None));
+        updates.push((env_keys::PULSESCRIBE_HOTKEY.to_owned(), None));
+        updates.push((env_keys::PULSESCRIBE_HOTKEY_MODE.to_owned(), None));
     }
     if let Some(ref val) = patch.secondary_toggle_hotkey {
         let trimmed = val.trim().to_ascii_lowercase();
         updates.push((
-            "PULSESCRIBE_SECONDARY_TOGGLE_HOTKEY".to_owned(),
+            env_keys::PULSESCRIBE_SECONDARY_TOGGLE_HOTKEY.to_owned(),
             (!trimmed.is_empty()).then_some(trimmed),
         ));
     }
     if let Some(ref val) = patch.secondary_hold_hotkey {
         let trimmed = val.trim().to_ascii_lowercase();
         updates.push((
-            "PULSESCRIBE_SECONDARY_HOLD_HOTKEY".to_owned(),
+            env_keys::PULSESCRIBE_SECONDARY_HOLD_HOTKEY.to_owned(),
             (!trimmed.is_empty()).then_some(trimmed),
         ));
     }
-    if let Some(secs) = patch.transcribing_timeout_secs {
-        if secs.is_finite() {
-            let clamped = secs.clamp(5.0, 300.0);
-            updates.push((
-                "PULSESCRIBE_TRANSCRIBING_TIMEOUT".to_owned(),
-                Some(format!("{clamped:.0}")),
-            ));
-        }
-    }
     if let Some(ref val) = patch.openai_compatible_base_url {
-        push_opt(&mut updates, "OPENAI_COMPATIBLE_BASE_URL", val);
+        push_opt(&mut updates, env_keys::OPENAI_COMPATIBLE_BASE_URL, val);
     }
     if let Some(ref val) = patch.openai_compatible_model {
-        push_opt(&mut updates, "OPENAI_COMPATIBLE_MODEL", val);
-    }
-    if let Some(ref val) = patch.openrouter_provider_order {
-        push_opt(&mut updates, "OPENROUTER_PROVIDER_ORDER", val);
-    }
-    if let Some(val) = patch.openrouter_allow_fallbacks {
-        push_bool(&mut updates, "OPENROUTER_ALLOW_FALLBACKS", val);
+        push_opt(&mut updates, env_keys::OPENAI_COMPATIBLE_MODEL, val);
     }
 
     for (key, maybe_val) in &patch.api_keys {
-        if !API_KEY_NAMES.contains(&key.as_str()) {
+        if !env_keys::API_KEY_NAMES.contains(&key.as_str()) {
             return Err(format!("Unsupported API key setting: {key}"));
         }
         let cleaned = maybe_val
@@ -796,12 +747,10 @@ fn build_prompts_payload(config: &PromptsConfig) -> PromptsPayload {
             description: ctx.description().to_owned(),
         });
     }
-    let has_custom_overrides = !config.filter_overrides(&defaults_cfg).is_empty();
     PromptsPayload {
         contexts,
         drafts,
         defaults,
-        has_custom_overrides,
     }
 }
 
@@ -858,17 +807,11 @@ pub fn get_app_state(state: State<'_, DesktopState>) -> AppStatePayload {
         daemon_state: cached.state,
         status_label,
         status_hint,
-        status_detail: cached.detail,
-        status_error: cached.error,
-        last_transcript: cached.last_transcript,
         last_test_transcript: cached.last_test_transcript,
         last_test_error: cached.last_test_error,
-        onboarding_complete: state.preferences.is_onboarding_complete(),
         onboarding_step: state.preferences.get_onboarding_step(),
         onboarding_choice: state.preferences.get_onboarding_choice(),
-        show_welcome_on_startup: state.preferences.get_show_welcome_on_startup(),
         initial_route: state.pending_route(),
-        local_capabilities: LocalRuntimeCapabilities::current(),
         toggle_hotkey: cfg.hotkeys.toggle,
         hold_hotkey: cfg.hotkeys.hold,
         secondary_toggle_hotkey: cfg.hotkeys.secondary_toggle,
@@ -943,9 +886,9 @@ pub async fn list_openai_compatible_models(
     }
     let cfg = state.daemon.config();
     let saved_key_env_var = if for_refinement.unwrap_or(false) {
-        REFINE_API_KEY_ENV_VAR
+        env_keys::PULSESCRIBE_REFINE_API_KEY
     } else {
-        OPENAI_COMPATIBLE_API_KEY_ENV_VAR
+        env_keys::OPENAI_COMPATIBLE_API_KEY
     };
     let api_key = resolve_openai_compatible_api_key(
         &cfg,
@@ -953,13 +896,8 @@ pub async fn list_openai_compatible_models(
         api_key_override.as_deref(),
         clear_saved_api_key.unwrap_or(false),
     );
-    let client = reqwest::Client::builder()
-        .connect_timeout(DEFAULT_LIST_MODELS_TIMEOUT)
-        .timeout(DEFAULT_LIST_MODELS_TIMEOUT)
-        .build()
-        .map_err(|err| format!("Failed to initialize HTTP client: {err}"))?;
     list_server_models(
-        &client,
+        &state.models_http_client,
         trimmed_url,
         api_key.as_deref(),
         DEFAULT_LIST_MODELS_TIMEOUT,
@@ -1089,7 +1027,6 @@ pub fn get_vocabulary(state: State<'_, DesktopState>) -> VocabularyPayload {
     let loaded = state.vocabulary.load_state();
     VocabularyPayload {
         keywords: loaded.keywords(),
-        issues: loaded.issues,
         local_limit: LOCAL_KEYWORD_LIMIT,
         deepgram_limit: DEEPGRAM_KEYWORD_LIMIT,
     }
@@ -1108,7 +1045,6 @@ pub async fn save_vocabulary(
             .map_err(|err| err.to_string())?;
         Ok(VocabularyPayload {
             keywords: saved.keywords(),
-            issues: saved.issues,
             local_limit: LOCAL_KEYWORD_LIMIT,
             deepgram_limit: DEEPGRAM_KEYWORD_LIMIT,
         })
@@ -1171,7 +1107,6 @@ pub async fn list_local_models(
         active_downloads,
         loaded_model_id: state.local_asr.loaded_model_id(),
         capabilities: LocalRuntimeCapabilities::current(),
-        default_model_id: DEFAULT_LOCAL_MODEL_ID.to_owned(),
     })
 }
 
@@ -1243,7 +1178,8 @@ pub async fn delete_local_model(
         if state.local_asr.loaded_model_id().as_deref() == Some(spec.id) {
             // Unload cached weights directly so an unrelated active auto-download/preload for a
             // newly configured model is not cancelled.
-            state.local_asr.unload();
+            let local_asr = state.local_asr.clone();
+            let _ = tokio::task::spawn_blocking(move || local_asr.unload()).await;
         }
     }
     let cache = state.local_asr.cache().clone();
@@ -1256,8 +1192,11 @@ pub async fn delete_local_model(
 }
 
 #[tauri::command]
-pub fn unload_local_model(state: State<'_, DesktopState>) {
-    state.backend.unload_local_model();
+pub async fn unload_local_model(state: State<'_, DesktopState>) -> Result<(), String> {
+    let backend = state.backend.clone();
+    tokio::task::spawn_blocking(move || backend.unload_local_model())
+        .await
+        .map_err(|err| format!("Failed to unload local model: {err}"))
 }
 
 #[tauri::command]
@@ -1304,22 +1243,10 @@ pub fn stop_hotkey_capture(state: State<'_, DesktopState>) {
 }
 
 #[tauri::command]
-pub async fn copy_last_transcript(
-    state: State<'_, DesktopState>,
-) -> Result<Option<String>, String> {
-    Ok(state
-        .daemon
-        .copy_last_transcript()
-        .await
-        .map(ToOwned::to_owned))
-}
-
-#[tauri::command]
 pub async fn set_onboarding_state(
     state: State<'_, DesktopState>,
     step: Option<String>,
     choice: Option<String>,
-    show_welcome_on_startup: Option<bool>,
 ) -> Result<(), String> {
     let parsed_step = match step {
         Some(raw) => Some(
@@ -1338,7 +1265,7 @@ pub async fn set_onboarding_state(
     };
     let prefs = Arc::clone(&state.preferences);
     tokio::task::spawn_blocking(move || {
-        if parsed_step.is_none() && parsed_choice.is_none() && show_welcome_on_startup.is_none() {
+        if parsed_step.is_none() && parsed_choice.is_none() {
             return Ok(());
         }
         prefs
@@ -1364,9 +1291,6 @@ pub async fn set_onboarding_state(
                             map.remove("onboarding_choice");
                         }
                     }
-                }
-                if let Some(show) = show_welcome_on_startup {
-                    map.insert("show_welcome_on_startup".to_owned(), Value::Bool(show));
                 }
             })
             .map_err(|err| err.to_string())
@@ -1738,7 +1662,6 @@ pub struct FileTranscriptionContextPayload {
 /// Progress event emitted to the audio-file transcription popup while a job runs.
 #[derive(Debug, Clone, Serialize)]
 pub struct FileTranscriptionProgressPayload {
-    pub job_id: u64,
     #[serde(flatten)]
     pub progress: FileTranscriptionProgress,
 }
@@ -1910,7 +1833,7 @@ pub async fn transcribe_audio_file(
             emit_to_transcribe_if_open(
                 &progress_app,
                 FILE_TRANSCRIPTION_PROGRESS_EVENT,
-                &FileTranscriptionProgressPayload { job_id, progress },
+                &FileTranscriptionProgressPayload { progress },
             );
         })
         .await;
@@ -1920,7 +1843,6 @@ pub async fn transcribe_audio_file(
             let trimmed_text = result.text.trim();
             if !trimmed_text.is_empty() {
                 state.daemon.record_last_transcript(result.text.clone());
-                state.update_status(|s| s.last_transcript = Some(result.text.clone()));
                 let history = Arc::clone(&state.history);
                 let text = result.text.clone();
                 let mode = result.provider.clone();
@@ -1996,38 +1918,41 @@ mod tests {
         store
             .update_env_settings(&[
                 (
-                    "DEEPGRAM_API_KEY".to_owned(),
+                    env_keys::DEEPGRAM_API_KEY.to_owned(),
                     Some("dg_live_secret_12345678".to_owned()),
                 ),
                 (
-                    "OPENAI_API_KEY".to_owned(),
+                    env_keys::OPENAI_API_KEY.to_owned(),
                     Some("${UNSET_VAR_PLACEHOLDER}".to_owned()),
                 ),
-                ("PULSESCRIBE_MODE".to_owned(), Some("local".to_owned())),
+                (
+                    env_keys::PULSESCRIBE_MODE.to_owned(),
+                    Some("local".to_owned()),
+                ),
             ])
             .unwrap();
 
         let cfg = DaemonConfig::from_env_map(&BTreeMap::from([
-            ("PULSESCRIBE_MODE".to_owned(), "local".to_owned()),
+            (env_keys::PULSESCRIBE_MODE.to_owned(), "local".to_owned()),
             (
-                "DEEPGRAM_API_KEY".to_owned(),
+                env_keys::DEEPGRAM_API_KEY.to_owned(),
                 "dg_live_secret_12345678".to_owned(),
             ),
         ]));
         let payload = build_settings_payload(&store, &cfg);
         assert_eq!(payload.mode, "local");
         assert_eq!(
-            payload.api_keys_configured.get("DEEPGRAM_API_KEY"),
+            payload.api_keys_configured.get(env_keys::DEEPGRAM_API_KEY),
             Some(&true)
         );
         assert_eq!(
-            payload.api_keys_configured.get("OPENAI_API_KEY"),
+            payload.api_keys_configured.get(env_keys::OPENAI_API_KEY),
             Some(&false)
         );
         assert_eq!(
             payload
                 .api_keys_masked
-                .get("DEEPGRAM_API_KEY")
+                .get(env_keys::DEEPGRAM_API_KEY)
                 .map(String::as_str),
             Some("dg_…5678")
         );
@@ -2164,14 +2089,20 @@ mod tests {
     #[test]
     fn resolve_openai_compatible_api_key_honors_override_clear_and_saved_env() {
         let cfg = DaemonConfig::default()
-            .with_provider_env("OPENAI_COMPATIBLE_API_KEY", "saved-secret")
-            .with_provider_env("PULSESCRIBE_REFINE_API_KEY", "refine-secret");
+            .with_provider_env(env_keys::OPENAI_COMPATIBLE_API_KEY, "saved-secret")
+            .with_provider_env(env_keys::PULSESCRIBE_REFINE_API_KEY, "refine-secret");
         assert_eq!(
-            resolve_openai_compatible_api_key(&cfg, REFINE_API_KEY_ENV_VAR, None, false).as_deref(),
+            resolve_openai_compatible_api_key(
+                &cfg,
+                env_keys::PULSESCRIBE_REFINE_API_KEY,
+                None,
+                false
+            )
+            .as_deref(),
             Some("refine-secret")
         );
         let resolve_openai_compatible_api_key = |cfg: &DaemonConfig, key, clear| {
-            resolve_openai_compatible_api_key(cfg, OPENAI_COMPATIBLE_API_KEY_ENV_VAR, key, clear)
+            resolve_openai_compatible_api_key(cfg, env_keys::OPENAI_COMPATIBLE_API_KEY, key, clear)
         };
 
         assert_eq!(
@@ -2203,7 +2134,7 @@ mod tests {
         assert_eq!(
             updates,
             vec![(
-                "PULSESCRIBE_LOCAL_PREVIEW".to_owned(),
+                env_keys::PULSESCRIBE_LOCAL_PREVIEW.to_owned(),
                 Some("streaming".to_owned())
             )]
         );
@@ -2215,7 +2146,7 @@ mod tests {
         assert_eq!(
             build_env_updates(&active_patch).unwrap(),
             vec![(
-                "PULSESCRIBE_LOCAL_PREVIEW".to_owned(),
+                env_keys::PULSESCRIBE_LOCAL_PREVIEW.to_owned(),
                 Some("true".to_owned())
             )]
         );
@@ -2240,30 +2171,30 @@ mod tests {
             build_env_updates(&audio_clip_patch).unwrap(),
             vec![
                 (
-                    "PULSESCRIBE_RECORDING_MODE".to_owned(),
+                    env_keys::PULSESCRIBE_RECORDING_MODE.to_owned(),
                     Some("audio_clipboard".to_owned())
                 ),
                 (
-                    "PULSESCRIBE_REFINE_BASE_URL".to_owned(),
+                    env_keys::PULSESCRIBE_REFINE_BASE_URL.to_owned(),
                     Some("http://localhost:8317/v1".to_owned())
                 ),
                 (
-                    "PULSESCRIBE_REFINE_REASONING_EFFORT".to_owned(),
+                    env_keys::PULSESCRIBE_REFINE_REASONING_EFFORT.to_owned(),
                     Some("low".to_owned())
                 ),
                 (
-                    "PULSESCRIBE_AUDIO_REFINE".to_owned(),
+                    env_keys::PULSESCRIBE_AUDIO_REFINE.to_owned(),
                     Some("true".to_owned())
                 ),
                 (
-                    "PULSESCRIBE_AUDIO_AUTO_PASTE".to_owned(),
+                    env_keys::PULSESCRIBE_AUDIO_AUTO_PASTE.to_owned(),
                     Some("true".to_owned())
                 ),
                 (
-                    "PULSESCRIBE_SECONDARY_TOGGLE_HOTKEY".to_owned(),
+                    env_keys::PULSESCRIBE_SECONDARY_TOGGLE_HOTKEY.to_owned(),
                     Some("f18".to_owned())
                 ),
-                ("PULSESCRIBE_SECONDARY_HOLD_HOTKEY".to_owned(), None),
+                (env_keys::PULSESCRIBE_SECONDARY_HOLD_HOTKEY.to_owned(), None),
             ]
         );
 

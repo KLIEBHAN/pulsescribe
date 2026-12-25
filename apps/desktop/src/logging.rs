@@ -7,7 +7,9 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
+use pulsescribe_core::lock_unpoisoned;
 use pulsescribe_core::paths::{ensure_private_dir, AppPaths};
 use tracing_subscriber::fmt::writer::MakeWriterExt;
 use tracing_subscriber::fmt::MakeWriter;
@@ -15,6 +17,8 @@ use tracing_subscriber::EnvFilter;
 
 /// Rotate `pulsescribe.log` → `pulsescribe.log.1` once the active log exceeds 5 MiB.
 pub const MAX_LOG_FILE_BYTES: u64 = 5 * 1024 * 1024;
+/// Wait before retrying a failed rotation (e.g. a locked `.1` backup file on Windows).
+const ROTATE_RETRY_COOLDOWN: Duration = Duration::from_secs(60);
 
 struct RotatingFileInner {
     path: PathBuf,
@@ -22,6 +26,9 @@ struct RotatingFileInner {
     file: Option<File>,
     bytes_written: u64,
     max_bytes: u64,
+    next_rotate_retry_at: Option<Instant>,
+    #[cfg(test)]
+    rotate_attempts: usize,
 }
 
 impl RotatingFileInner {
@@ -40,10 +47,17 @@ impl RotatingFileInner {
             file: Some(file),
             bytes_written,
             max_bytes: max_bytes.max(1024),
+            next_rotate_retry_at: None,
+            #[cfg(test)]
+            rotate_attempts: 0,
         })
     }
 
     fn rotate(&mut self) -> io::Result<()> {
+        #[cfg(test)]
+        {
+            self.rotate_attempts += 1;
+        }
         if let Some(mut file) = self.file.take() {
             let _ = file.flush();
         }
@@ -54,9 +68,11 @@ impl RotatingFileInner {
                 let fresh = open_log_file(&self.path, true)?;
                 self.file = Some(fresh);
                 self.bytes_written = 0;
+                self.next_rotate_retry_at = None;
                 Ok(())
             }
             Err(err) => {
+                self.next_rotate_retry_at = Some(Instant::now() + ROTATE_RETRY_COOLDOWN);
                 // Preserve active log contents when rotation fails (e.g., obstructed/locked
                 // backup path) by reopening in append mode instead of truncating.
                 if let Ok(reopened) = open_log_file(&self.path, false) {
@@ -69,9 +85,12 @@ impl RotatingFileInner {
     }
 
     fn write_bytes(&mut self, buf: &[u8]) -> io::Result<usize> {
-        if self.bytes_written.saturating_add(buf.len() as u64) > self.max_bytes
+        let should_rotate = self.bytes_written.saturating_add(buf.len() as u64) > self.max_bytes
             && self.bytes_written > 0
-        {
+            && !self
+                .next_rotate_retry_at
+                .is_some_and(|until| Instant::now() < until);
+        if should_rotate {
             let _ = self.rotate();
         }
         let file = match self.file.as_mut() {
@@ -140,12 +159,12 @@ pub struct RotatingLogGuard<'a>(&'a RotatingLogWriter);
 
 impl Write for RotatingLogGuard<'_> {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        let mut inner = self.0.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let mut inner = lock_unpoisoned(&self.0.inner);
         inner.write_bytes(buf)
     }
 
     fn flush(&mut self) -> io::Result<()> {
-        let mut inner = self.0.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let mut inner = lock_unpoisoned(&self.0.inner);
         inner.flush()
     }
 }
@@ -257,6 +276,64 @@ mod tests {
         assert_eq!(contents.len(), 1200);
         assert!(contents.starts_with(&[b'a'; 16]));
         assert!(contents.ends_with(&[b'b'; 16]));
+
+        let _ = fs::remove_dir_all(log_path.parent().unwrap().parent().unwrap());
+    }
+
+    #[test]
+    fn rotating_log_writer_skips_rotate_during_cooldown_and_recovers_after_expiry() {
+        let log_path = temp_log_path("cooldown");
+        let backup_path = PathBuf::from(format!("{}.1", log_path.display()));
+        let writer = RotatingLogWriter::open(log_path.clone(), 1024).unwrap();
+
+        {
+            let mut w = writer.make_writer();
+            w.write_all(&[b'a'; 700]).unwrap();
+            w.flush().unwrap();
+        }
+        // Obstruct `.1` with a directory so rotation fails and activates the cooldown.
+        fs::create_dir_all(&backup_path).unwrap();
+
+        {
+            let mut w = writer.make_writer();
+            w.write_all(&[b'b'; 500]).unwrap();
+            w.flush().unwrap();
+        }
+        {
+            let inner = lock_unpoisoned(&writer.inner);
+            assert_eq!(inner.rotate_attempts, 1);
+            assert!(inner.next_rotate_retry_at.is_some());
+        }
+
+        // Subsequent writes above the cap must append cleanly without re-attempting `rotate()`.
+        for _ in 0..4 {
+            let mut w = writer.make_writer();
+            w.write_all(&[b'c'; 200]).unwrap();
+            w.flush().unwrap();
+        }
+        assert_eq!(lock_unpoisoned(&writer.inner).rotate_attempts, 1);
+        assert_eq!(fs::read(&log_path).unwrap().len(), 2000);
+
+        // Once the obstruction is gone and the cooldown expires, the next write rotates cleanly.
+        fs::remove_dir(&backup_path).unwrap();
+        lock_unpoisoned(&writer.inner).next_rotate_retry_at = Some(
+            Instant::now()
+                .checked_sub(Duration::from_millis(1))
+                .unwrap_or_else(Instant::now),
+        );
+
+        {
+            let mut w = writer.make_writer();
+            w.write_all(&[b'd'; 300]).unwrap();
+            w.flush().unwrap();
+        }
+        {
+            let inner = lock_unpoisoned(&writer.inner);
+            assert_eq!(inner.rotate_attempts, 2);
+            assert!(inner.next_rotate_retry_at.is_none());
+        }
+        assert_eq!(fs::read(&backup_path).unwrap().len(), 2000);
+        assert_eq!(fs::read(&log_path).unwrap().len(), 300);
 
         let _ = fs::remove_dir_all(log_path.parent().unwrap().parent().unwrap());
     }

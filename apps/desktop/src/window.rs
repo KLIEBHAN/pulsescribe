@@ -3,12 +3,11 @@
 #[cfg(target_os = "macos")]
 use std::path::PathBuf;
 
-use pulsescribe_core::UiLanguage;
+use pulsescribe_core::{load_ui_language_pref, UiLanguage};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
 
 use crate::state::DesktopState;
-use crate::tray::load_ui_language_pref;
 
 /// Singleton window label for PulseScribe's on-demand Settings / Onboarding WebView.
 pub const MAIN_WINDOW_LABEL: &str = "main";

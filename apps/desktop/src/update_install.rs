@@ -14,6 +14,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use pulsescribe_core::lock_unpoisoned;
+
 use crate::updates::{
     download_verified_asset, fetch_latest_offer, is_newer_version, UpdateErrorContext, UpdateOffer,
     UpdatePhase, UpdateStateSnapshot, UpdaterHttpClient, IS_FULL_VARIANT,
@@ -686,11 +688,7 @@ impl UpdateController {
     }
 
     pub fn snapshot(&self) -> UpdateStateSnapshot {
-        self.inner
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .snapshot
-            .clone()
+        lock_unpoisoned(&self.inner).snapshot.clone()
     }
 
     fn emit_change(
@@ -702,7 +700,7 @@ impl UpdateController {
             return;
         }
         let snapshot = {
-            let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            let mut guard = lock_unpoisoned(&self.inner);
             mutate(&mut guard.snapshot);
             guard.snapshot.clone()
         };
@@ -737,7 +735,7 @@ impl UpdateController {
     /// An update that is ready stays installable. A newer one takes its place once it is staged too.
     pub async fn run_check(&self, manual: bool, on_change: StateListener) -> UpdateStateSnapshot {
         let ready_version = {
-            let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            let mut guard = lock_unpoisoned(&self.inner);
             if self.stopped.load(Ordering::Acquire)
                 || guard.in_flight
                 || matches!(
@@ -785,7 +783,7 @@ impl UpdateController {
             }),
             (None, Ok(Some(offer))) => {
                 let auto_download = self.can_download_automatically(&offer);
-                self.inner.lock().unwrap_or_else(|e| e.into_inner()).offer = Some(offer.clone());
+                lock_unpoisoned(&self.inner).offer = Some(offer.clone());
                 self.emit_change(&on_change, |s| {
                     s.status = UpdatePhase::Available;
                     show_offer(s, &offer);
@@ -858,7 +856,7 @@ impl UpdateController {
     /// location or retry after a download failure).
     pub async fn run_download(&self, on_change: StateListener) -> UpdateStateSnapshot {
         let offer = {
-            let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            let mut guard = lock_unpoisoned(&self.inner);
             if self.stopped.load(Ordering::Acquire) || guard.in_flight {
                 return guard.snapshot.clone();
             }
@@ -879,7 +877,7 @@ impl UpdateController {
     }
 
     fn finish_in_flight(&self) {
-        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = lock_unpoisoned(&self.inner);
         guard.in_flight = false;
         if self.stopped.load(Ordering::Acquire) && !guard.installing {
             Self::discard_prepared_locked(&mut guard);
@@ -948,7 +946,7 @@ impl UpdateController {
         let automatic = prepared.automatic;
         let hint = prepared.hint_key().to_owned();
         {
-            let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            let mut guard = lock_unpoisoned(&self.inner);
             // While the helper installs the older one, it still needs its files.
             if guard.installing || self.stopped.load(Ordering::Acquire) {
                 let _ = fs::remove_dir_all(prepared.work);
@@ -977,7 +975,7 @@ impl UpdateController {
             );
         }
         let prepared = {
-            let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            let mut guard = lock_unpoisoned(&self.inner);
             if guard.installing {
                 return Err("Update installation is already starting.".to_owned());
             }
@@ -992,7 +990,7 @@ impl UpdateController {
         };
 
         if let Err(err) = launch_prepared_update(&prepared) {
-            let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            let mut guard = lock_unpoisoned(&self.inner);
             guard.installing = false;
             guard.snapshot.status = UpdatePhase::Error;
             guard.snapshot.error = Some(err.clone());
@@ -1003,7 +1001,7 @@ impl UpdateController {
         if !prepared.automatic {
             // Manual DMG was moved into Downloads and opened; clean up empty staging dir
             // and reset state back to Available so UI/tray do not stay stuck in Ready.
-            let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            let mut guard = lock_unpoisoned(&self.inner);
             guard.installing = false;
             Self::discard_prepared_locked(&mut guard);
             guard.snapshot.status = UpdatePhase::Available;
@@ -1018,7 +1016,7 @@ impl UpdateController {
     /// Cancel any in-flight update download/preparation and clean up unlaunched staging files.
     pub fn shutdown(&self) {
         self.stopped.store(true, Ordering::Release);
-        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = lock_unpoisoned(&self.inner);
         if !guard.installing && !guard.in_flight {
             Self::discard_prepared_locked(&mut guard);
         }
