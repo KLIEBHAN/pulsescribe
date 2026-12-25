@@ -19,6 +19,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use pulsescribe_audio::rms_f32;
+use pulsescribe_core::lock_unpoisoned;
 use pulsescribe_local_asr::trim_leading_trailing_silence;
 use tokio::sync::mpsc::UnboundedSender;
 
@@ -100,7 +101,7 @@ impl SettledPreviewStore {
         {
             return;
         }
-        let mut guard = self.slot.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = lock_unpoisoned(&self.slot);
         *guard = Some(SettledPreview {
             sample_count,
             transcript,
@@ -108,7 +109,7 @@ impl SettledPreviewStore {
     }
 
     pub fn clear(&self) {
-        let mut guard = self.slot.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = lock_unpoisoned(&self.slot);
         *guard = None;
     }
 
@@ -124,7 +125,7 @@ impl SettledPreviewStore {
         if self.dropped_chunks.load(Ordering::Acquire) {
             return None;
         }
-        let settled = self.slot.lock().unwrap_or_else(|e| e.into_inner()).take()?;
+        let settled = lock_unpoisoned(&self.slot).take()?;
         if settled.transcript.is_empty()
             || settled.sample_count == 0
             || settled.sample_count > final_samples_16k.len()

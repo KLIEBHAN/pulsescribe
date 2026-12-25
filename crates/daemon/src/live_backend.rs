@@ -20,10 +20,11 @@ use pulsescribe_audio::{
     MAX_DECODED_AUDIO_SAMPLES_16K, TARGET_CHANNELS, TARGET_SAMPLE_RATE,
 };
 use pulsescribe_core::daemon_status_feedback::{PRO_LICENSE_INVALID, PRO_QUOTA_EXHAUSTED};
-use pulsescribe_core::env::parse_bool;
+use pulsescribe_core::env::{keys as env_keys, parse_bool};
 use pulsescribe_core::transcript_delivery::RefineFailure;
 use pulsescribe_core::{
-    apply_vocabulary_corrections, DaemonErrorCode, DaemonStatusError, PromptsStore, VocabularyStore,
+    apply_vocabulary_corrections, lock_unpoisoned, DaemonErrorCode, DaemonStatusError,
+    PromptsStore, VocabularyStore,
 };
 use pulsescribe_local_asr::{
     model_prefers_fast_preview_cadence, model_supports_active_preview,
@@ -42,8 +43,7 @@ use pulsescribe_providers::{
     OpenAiProvider, OpenRouterRouting, ProviderError, RefineProviderKind, TranscriptionRequest,
     DEEPGRAM_API_BASE_URL, DEEPGRAM_WS_URL, DEFAULT_DEEPGRAM_MODEL, DEFAULT_GROQ_MODEL,
     DEFAULT_OPENAI_COMPATIBLE_MODEL, DEFAULT_OPENAI_MODEL, DEFAULT_REFINE_PROVIDER,
-    DEFAULT_REFINE_TIMEOUT, GROQ_API_BASE_URL, OPENAI_API_BASE_URL, REFINE_BASE_URL_ENV_VAR,
-    REFINE_REASONING_EFFORT_ENV_VAR,
+    DEFAULT_REFINE_TIMEOUT, GROQ_API_BASE_URL, OPENAI_API_BASE_URL,
 };
 use reqwest::Client;
 use serde::Serialize;
@@ -149,7 +149,7 @@ pub fn effective_model_name(config: &DaemonConfig) -> String {
             .or_else(|| {
                 config
                     .provider_env
-                    .get("OPENAI_COMPATIBLE_MODEL")
+                    .get(env_keys::OPENAI_COMPATIBLE_MODEL)
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
             })
@@ -750,11 +750,7 @@ impl LiveDictationBackend {
 
     /// Override the directory where temporary Audio-to-Clipboard WAV files are written.
     pub fn set_clipboard_audio_dir(&self, dir: impl Into<PathBuf>) {
-        let mut guard = self
-            .inner
-            .clipboard_audio_dir
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let mut guard = lock_unpoisoned(&self.inner.clipboard_audio_dir);
         *guard = dir.into();
     }
 
@@ -768,7 +764,7 @@ impl LiveDictationBackend {
             invalidate_warm_slot(&self.inner).await;
             return Ok(());
         }
-        let Some(api_key) = config.provider_env.get("DEEPGRAM_API_KEY") else {
+        let Some(api_key) = config.provider_env.get(env_keys::DEEPGRAM_API_KEY) else {
             invalidate_warm_slot(&self.inner).await;
             return Ok(());
         };
@@ -806,7 +802,10 @@ impl LiveDictationBackend {
     pub async fn sync_deepgram_warm_state(&self, config: &DaemonConfig) {
         let should_warm = config.uses_live_streaming()
             && config.deepgram_warm_websocket
-            && config.provider_env.get("DEEPGRAM_API_KEY").is_some();
+            && config
+                .provider_env
+                .get(env_keys::DEEPGRAM_API_KEY)
+                .is_some();
 
         let mut rewarm = self.inner.rewarm_state.lock().await;
         if rewarm.shutting_down {
@@ -834,22 +833,14 @@ impl LiveDictationBackend {
     /// Register an observer receiving overlay loading status and model download progress updates
     /// from background local ASR auto-download/preloading.
     pub fn set_local_preload_observer(&self, observer: Arc<dyn LocalPreloadObserver>) {
-        let mut preload = self
-            .inner
-            .local_preload
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let mut preload = lock_unpoisoned(&self.inner.local_preload);
         preload.observer = Some(observer);
     }
 
     /// Return the catalog model ID currently being downloaded automatically (by background preload
     /// or an active on-demand dictation download).
     pub fn active_local_download_model_id(&self) -> Option<String> {
-        let preload = self
-            .inner
-            .local_preload
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let preload = lock_unpoisoned(&self.inner.local_preload);
         preload.downloading_model_id.clone().or_else(|| {
             preload
                 .dictation_download
@@ -861,17 +852,9 @@ impl LiveDictationBackend {
     /// Cancel an active automatic local model download/preload targeting `model_id` (e.g., when
     /// the user clicks Cancel in Settings → Local Models). Returns `true` if a matching task was active.
     pub fn cancel_local_preload_if_matching(&self, model_id: &str) -> bool {
-        let _emit_guard = self
-            .inner
-            .loading_emit_lock
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let _emit_guard = lock_unpoisoned(&self.inner.loading_emit_lock);
         let (cancelled, clear_observer) = {
-            let mut preload = self
-                .inner
-                .local_preload
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
+            let mut preload = lock_unpoisoned(&self.inner.local_preload);
             let cancelled_dictation =
                 if let Some((_, ref dl_id, ref dl_cancel)) = preload.dictation_download {
                     if dl_id == model_id {
@@ -938,11 +921,7 @@ impl LiveDictationBackend {
         }
 
         let key = LocalPreloadKey::from_config(config);
-        let mut preload = self
-            .inner
-            .local_preload
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let mut preload = lock_unpoisoned(&self.inner.local_preload);
         if preload.shutting_down {
             return;
         }
@@ -1114,10 +1093,7 @@ impl LiveDictationBackend {
 
             match res {
                 Ok(Ok(true)) => {
-                    let mut preload = state_for_task
-                        .local_preload
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner());
+                    let mut preload = lock_unpoisoned(&state_for_task.local_preload);
                     if !preload.shutting_down
                         && preload.generation == my_gen
                         && !cancel_for_task.load(Ordering::Acquire)
@@ -1154,17 +1130,9 @@ impl LiveDictationBackend {
     /// (offline + streaming) from RAM (e.g., after switching away from local mode or clicking Unload).
     pub fn unload_local_model(&self) {
         {
-            let _emit_guard = self
-                .inner
-                .loading_emit_lock
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
+            let _emit_guard = lock_unpoisoned(&self.inner.loading_emit_lock);
             let clear_observer = {
-                let mut preload = self
-                    .inner
-                    .local_preload
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner());
+                let mut preload = lock_unpoisoned(&self.inner.local_preload);
                 preload.generation = preload.generation.wrapping_add(1);
                 let prev_key = preload.desired.take();
                 preload.ready = false;
@@ -1201,17 +1169,9 @@ impl LiveDictationBackend {
     /// sharing violations when deleting model files without evicting an unrelated newer model).
     pub async fn unload_local_model_if_matching(&self, model_id: &str) -> bool {
         let (active_matched, superseded_matched, tasks_to_await) = {
-            let _emit_guard = self
-                .inner
-                .loading_emit_lock
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
+            let _emit_guard = lock_unpoisoned(&self.inner.loading_emit_lock);
             let (active_matched, superseded_matched, tasks_to_await, clear_observer) = {
-                let mut preload = self
-                    .inner
-                    .local_preload
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner());
+                let mut preload = lock_unpoisoned(&self.inner.local_preload);
                 preload
                     .superseded
                     .retain(|entry| !entry.handle.is_finished());
@@ -1272,7 +1232,8 @@ impl LiveDictationBackend {
         }
         if active_matched {
             if let Some(local) = &self.inner.local_transcriber {
-                local.unload();
+                let local = Arc::clone(local);
+                let _ = tokio::task::spawn_blocking(move || local.unload()).await;
             }
         }
         active_matched || superseded_matched
@@ -1624,17 +1585,9 @@ impl LiveDictationBackend {
     pub async fn shutdown(&self) {
         self.inner.shutdown_tx.send_replace(true);
         let preload_tasks = {
-            let _emit_guard = self
-                .inner
-                .loading_emit_lock
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
+            let _emit_guard = lock_unpoisoned(&self.inner.loading_emit_lock);
             let (preload_tasks, clear_observer) = {
-                let mut preload = self
-                    .inner
-                    .local_preload
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner());
+                let mut preload = lock_unpoisoned(&self.inner.local_preload);
                 preload.shutting_down = true;
                 preload.generation = preload.generation.wrapping_add(1);
                 preload.desired = None;
@@ -1665,11 +1618,7 @@ impl LiveDictationBackend {
             preload_tasks
         };
         let (session_handles, detached_handles) = {
-            let mut reg = self
-                .inner
-                .registry
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
+            let mut reg = lock_unpoisoned(&self.inner.registry);
             reg.shutting_down = true;
             (
                 std::mem::take(&mut reg.sessions),
@@ -1684,11 +1633,7 @@ impl LiveDictationBackend {
         }
         // Drain any detached local-inference/preview/preload tasks pushed while sessions unwound.
         let extra_detached = {
-            let mut reg = self
-                .inner
-                .registry
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
+            let mut reg = lock_unpoisoned(&self.inner.registry);
             std::mem::take(&mut reg.detached_blocking)
         };
         for handle in detached_handles.into_iter().chain(extra_detached) {
@@ -1704,7 +1649,8 @@ impl LiveDictationBackend {
         }
         invalidate_warm_slot(&self.inner).await;
         if let Some(local) = &self.inner.local_transcriber {
-            local.unload();
+            let local = Arc::clone(local);
+            let _ = tokio::task::spawn_blocking(move || local.unload()).await;
         }
     }
 }
@@ -1718,11 +1664,7 @@ impl DictationBackend for LiveDictationBackend {
         app_detector: Arc<dyn AppDetector>,
         event_tx: mpsc::UnboundedSender<(u64, PipelineEvent)>,
     ) -> ActiveSession {
-        let mut reg = self
-            .inner
-            .registry
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let mut reg = lock_unpoisoned(&self.inner.registry);
         if reg.shutting_down {
             return ActiveSession::default();
         }
@@ -1773,32 +1715,32 @@ impl CaptureControl {
     }
 
     fn signal_stop(&self) {
-        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = lock_unpoisoned(&self.state);
         guard.stop = true;
         self.condvar.notify_all();
     }
 
     fn signal_cancel(&self) {
-        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = lock_unpoisoned(&self.state);
         guard.cancel = true;
         self.condvar.notify_all();
     }
 
     fn is_cancelled(&self) -> bool {
-        self.state.lock().unwrap_or_else(|e| e.into_inner()).cancel
+        lock_unpoisoned(&self.state).cancel
     }
 
     fn is_stopped(&self) -> bool {
-        self.state.lock().unwrap_or_else(|e| e.into_inner()).stop
+        lock_unpoisoned(&self.state).stop
     }
 
     fn poll_signal(&self) -> (bool, bool) {
-        let guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let guard = lock_unpoisoned(&self.state);
         (guard.cancel, guard.stop)
     }
 
     fn wait_timeout(&self, timeout: Duration) -> (bool, bool) {
-        let guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let guard = lock_unpoisoned(&self.state);
         if guard.cancel || guard.stop {
             return (guard.cancel, guard.stop);
         }
@@ -1812,7 +1754,7 @@ impl CaptureControl {
     /// Wait up to `timeout` for cancellation only (does not short-circuit on `stop`, avoiding
     /// busy-spins while flushing tail PCM chunks after `stop` into a full channel).
     fn wait_cancel_timeout(&self, timeout: Duration) -> bool {
-        let guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let guard = lock_unpoisoned(&self.state);
         if guard.cancel {
             return true;
         }
@@ -2136,12 +2078,15 @@ async fn prepare_transcription_backend(
     config: &DaemonConfig,
 ) -> Result<PreparedBackend, DaemonStatusError> {
     if config.uses_live_streaming() {
-        let api_key = config.provider_env.get("DEEPGRAM_API_KEY").ok_or_else(|| {
-            DaemonStatusError::new(
-                DaemonErrorCode::MissingApiKey,
-                Some("DEEPGRAM_API_KEY nicht gesetzt".to_owned()),
-            )
-        })?;
+        let api_key = config
+            .provider_env
+            .get(env_keys::DEEPGRAM_API_KEY)
+            .ok_or_else(|| {
+                DaemonStatusError::new(
+                    DaemonErrorCode::MissingApiKey,
+                    Some("DEEPGRAM_API_KEY nicht gesetzt".to_owned()),
+                )
+            })?;
         let maintenance =
             DeepgramMaintenanceKey::from_timeouts(&DeepgramStreamTimeouts::from_lookup(|k| {
                 config.provider_env.get(k)
@@ -2175,12 +2120,15 @@ fn prepare_batch_backend(
             Ok(BatchBackend::Local(local))
         }
         DaemonMode::OpenAi => {
-            let api_key = config.provider_env.get("OPENAI_API_KEY").ok_or_else(|| {
-                DaemonStatusError::new(
-                    DaemonErrorCode::MissingApiKey,
-                    Some("OPENAI_API_KEY nicht gesetzt".to_owned()),
-                )
-            })?;
+            let api_key = config
+                .provider_env
+                .get(env_keys::OPENAI_API_KEY)
+                .ok_or_else(|| {
+                    DaemonStatusError::new(
+                        DaemonErrorCode::MissingApiKey,
+                        Some("OPENAI_API_KEY nicht gesetzt".to_owned()),
+                    )
+                })?;
             let provider = OpenAiProvider::with_base_url(
                 state.http_client.clone(),
                 state.endpoints.openai_url(),
@@ -2190,12 +2138,15 @@ fn prepare_batch_backend(
             Ok(BatchBackend::Cloud(CloudProvider::OpenAi(provider)))
         }
         DaemonMode::Groq => {
-            let api_key = config.provider_env.get("GROQ_API_KEY").ok_or_else(|| {
-                DaemonStatusError::new(
-                    DaemonErrorCode::MissingApiKey,
-                    Some("GROQ_API_KEY nicht gesetzt".to_owned()),
-                )
-            })?;
+            let api_key = config
+                .provider_env
+                .get(env_keys::GROQ_API_KEY)
+                .ok_or_else(|| {
+                    DaemonStatusError::new(
+                        DaemonErrorCode::MissingApiKey,
+                        Some("GROQ_API_KEY nicht gesetzt".to_owned()),
+                    )
+                })?;
             let provider = GroqProvider::with_base_url(
                 state.http_client.clone(),
                 state.endpoints.groq_url(),
@@ -2205,12 +2156,15 @@ fn prepare_batch_backend(
             Ok(BatchBackend::Cloud(CloudProvider::Groq(provider)))
         }
         DaemonMode::Deepgram => {
-            let api_key = config.provider_env.get("DEEPGRAM_API_KEY").ok_or_else(|| {
-                DaemonStatusError::new(
-                    DaemonErrorCode::MissingApiKey,
-                    Some("DEEPGRAM_API_KEY nicht gesetzt".to_owned()),
-                )
-            })?;
+            let api_key = config
+                .provider_env
+                .get(env_keys::DEEPGRAM_API_KEY)
+                .ok_or_else(|| {
+                    DaemonStatusError::new(
+                        DaemonErrorCode::MissingApiKey,
+                        Some("DEEPGRAM_API_KEY nicht gesetzt".to_owned()),
+                    )
+                })?;
             let provider = DeepgramRestProvider::with_base_url(
                 state.http_client.clone(),
                 state.endpoints.deepgram_rest_url(),
@@ -2222,7 +2176,7 @@ fn prepare_batch_backend(
         DaemonMode::OpenAiCompatible => {
             let base_url = config
                 .provider_env
-                .get("OPENAI_COMPATIBLE_BASE_URL")
+                .get(env_keys::OPENAI_COMPATIBLE_BASE_URL)
                 .ok_or_else(|| {
                     DaemonStatusError::new(
                         DaemonErrorCode::MissingApiKey,
@@ -2231,11 +2185,11 @@ fn prepare_batch_backend(
                 })?;
             let api_key = config
                 .provider_env
-                .get("OPENAI_COMPATIBLE_API_KEY")
+                .get(env_keys::OPENAI_COMPATIBLE_API_KEY)
                 .map(ToOwned::to_owned);
             let default_model = config
                 .provider_env
-                .get("OPENAI_COMPATIBLE_MODEL")
+                .get(env_keys::OPENAI_COMPATIBLE_MODEL)
                 .map(ToOwned::to_owned);
             let provider = OpenAiCompatibleProvider::new(
                 state.http_client.clone(),
@@ -2533,14 +2487,8 @@ fn format_model_download_status(model_id: &str, progress: &DownloadProgress) -> 
 }
 
 fn set_downloading_model_for_gen(state: &LiveBackendState, my_gen: u64, model_id: Option<&str>) {
-    let _emit_guard = state
-        .loading_emit_lock
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
-    let mut preload = state
-        .local_preload
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
+    let _emit_guard = lock_unpoisoned(&state.loading_emit_lock);
+    let mut preload = lock_unpoisoned(&state.local_preload);
     if preload.generation == my_gen {
         preload.downloading_model_id = model_id.map(ToOwned::to_owned);
     }
@@ -2552,15 +2500,9 @@ fn publish_loading_for_gen(
     cancel_flag: &AtomicBool,
     detail: String,
 ) {
-    let _emit_guard = state
-        .loading_emit_lock
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
+    let _emit_guard = lock_unpoisoned(&state.loading_emit_lock);
     let observer = {
-        let mut preload = state
-            .local_preload
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let mut preload = lock_unpoisoned(&state.local_preload);
         if preload.shutting_down
             || preload.generation != my_gen
             || cancel_flag.load(Ordering::Acquire)
@@ -2577,15 +2519,9 @@ fn publish_loading_for_gen(
 }
 
 fn clear_loading_for_gen(state: &LiveBackendState, my_gen: u64) {
-    let _emit_guard = state
-        .loading_emit_lock
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
+    let _emit_guard = lock_unpoisoned(&state.loading_emit_lock);
     let observer = {
-        let mut preload = state
-            .local_preload
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let mut preload = lock_unpoisoned(&state.local_preload);
         if preload.loading_generation == Some(my_gen) {
             preload.loading_generation = None;
             preload.observer.clone()
@@ -2599,15 +2535,9 @@ fn clear_loading_for_gen(state: &LiveBackendState, my_gen: u64) {
 }
 
 fn notify_download_progress(state: &LiveBackendState, my_gen: u64, progress: DownloadProgress) {
-    let _emit_guard = state
-        .loading_emit_lock
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
+    let _emit_guard = lock_unpoisoned(&state.loading_emit_lock);
     let observer = {
-        let preload = state
-            .local_preload
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let preload = lock_unpoisoned(&state.local_preload);
         if preload.shutting_down || preload.generation != my_gen {
             None
         } else {
@@ -2625,15 +2555,9 @@ fn finish_preload_download(
     model_id: &str,
     result: Result<(), &str>,
 ) {
-    let _emit_guard = state
-        .loading_emit_lock
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
+    let _emit_guard = lock_unpoisoned(&state.loading_emit_lock);
     let observer = {
-        let mut preload = state
-            .local_preload
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let mut preload = lock_unpoisoned(&state.local_preload);
         if preload.generation == my_gen {
             preload.downloading_model_id = None;
         }
@@ -2662,14 +2586,8 @@ fn start_dictation_download(
     model_id: &str,
     cancel_flag: Arc<AtomicBool>,
 ) {
-    let _emit_guard = state
-        .loading_emit_lock
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
-    let mut preload = state
-        .local_preload
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
+    let _emit_guard = lock_unpoisoned(&state.loading_emit_lock);
+    let mut preload = lock_unpoisoned(&state.local_preload);
     if !preload.shutting_down {
         preload.dictation_download = Some((run_id, model_id.to_owned(), cancel_flag));
     }
@@ -2680,15 +2598,9 @@ fn notify_dictation_download_progress(
     run_id: u64,
     progress: DownloadProgress,
 ) {
-    let _emit_guard = state
-        .loading_emit_lock
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
+    let _emit_guard = lock_unpoisoned(&state.loading_emit_lock);
     let observer = {
-        let preload = state
-            .local_preload
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let preload = lock_unpoisoned(&state.local_preload);
         let matches = preload
             .dictation_download
             .as_ref()
@@ -2710,15 +2622,9 @@ fn finish_dictation_download(
     model_id: &str,
     result: Result<(), &str>,
 ) {
-    let _emit_guard = state
-        .loading_emit_lock
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
+    let _emit_guard = lock_unpoisoned(&state.loading_emit_lock);
     let observer = {
-        let mut preload = state
-            .local_preload
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let mut preload = lock_unpoisoned(&state.local_preload);
         if preload
             .dictation_download
             .as_ref()
@@ -2749,7 +2655,7 @@ fn track_detached_task(state: &LiveBackendState, handle: Option<JoinHandle<()>>)
     if handle.is_finished() {
         return;
     }
-    let mut reg = state.registry.lock().unwrap_or_else(|e| e.into_inner());
+    let mut reg = lock_unpoisoned(&state.registry);
     reg.detached_blocking.retain(|h| !h.is_finished());
     reg.detached_blocking.push(handle);
 }
@@ -2857,11 +2763,7 @@ async fn run_audio_clipboard_session(
     let device_name = config.input_device.clone();
     let capture_control = Arc::clone(control);
     let capture_events = event_tx.clone();
-    let output_dir = state
-        .clipboard_audio_dir
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .clone();
+    let output_dir = lock_unpoisoned(&state.clipboard_audio_dir).clone();
 
     let mut capture_handle = tokio::task::spawn_blocking(move || {
         capture_audio_clipboard_loop(
@@ -3280,7 +3182,7 @@ async fn run_batch_session(
                     let tracker = tokio::spawn(async move {
                         let _ = local_handle.await;
                     });
-                    let mut reg = state.registry.lock().unwrap_or_else(|e| e.into_inner());
+                    let mut reg = lock_unpoisoned(&state.registry);
                     reg.detached_blocking.retain(|h| !h.is_finished());
                     reg.detached_blocking.push(tracker);
                     return Ok((String::new(), post_stop_started));
@@ -3667,12 +3569,12 @@ async fn load_refine_instruction(
 
     let env_app_contexts = config
         .provider_env
-        .get("PULSESCRIBE_APP_CONTEXTS")
+        .get(env_keys::PULSESCRIBE_APP_CONTEXTS)
         .map(parse_app_contexts_json)
         .unwrap_or_default();
     let voice_commands = config
         .provider_env
-        .get("PULSESCRIBE_VOICE_COMMANDS")
+        .get(env_keys::PULSESCRIBE_VOICE_COMMANDS)
         .and_then(|v| parse_bool(Some(v)))
         .unwrap_or(true);
 
@@ -3914,7 +3816,9 @@ fn build_refine_provider(
         .get(kind.api_key_env_var())
         .unwrap_or_default();
     let (client, base_url) = if kind == RefineProviderKind::OpenAiCompatible {
-        let base_url = config.provider_env.get(REFINE_BASE_URL_ENV_VAR);
+        let base_url = config
+            .provider_env
+            .get(env_keys::PULSESCRIBE_REFINE_BASE_URL);
         (&state.refine_server_client, base_url.unwrap_or_default())
     } else {
         (&state.http_client, state.endpoints.refine_url(kind))
@@ -3927,14 +3831,16 @@ fn build_refine_provider(
     }
 
     if kind == RefineProviderKind::OpenAiCompatible {
-        let effort = config.provider_env.get(REFINE_REASONING_EFFORT_ENV_VAR);
+        let effort = config
+            .provider_env
+            .get(env_keys::PULSESCRIBE_REFINE_REASONING_EFFORT);
         provider = provider.with_reasoning_effort(effort);
     }
     if kind == RefineProviderKind::OpenRouter {
-        if let Some(raw_order) = config.provider_env.get("OPENROUTER_PROVIDER_ORDER") {
+        if let Some(raw_order) = config.provider_env.get(env_keys::OPENROUTER_PROVIDER_ORDER) {
             let allow_fallbacks = config
                 .provider_env
-                .get("OPENROUTER_ALLOW_FALLBACKS")
+                .get(env_keys::OPENROUTER_ALLOW_FALLBACKS)
                 .and_then(|v| parse_bool(Some(v)))
                 .unwrap_or(true);
             provider = provider
@@ -4205,7 +4111,7 @@ where
     T: Send + 'static,
     F: FnOnce() -> T + Send + 'static,
 {
-    let mut reg = state.registry.lock().unwrap_or_else(|e| e.into_inner());
+    let mut reg = lock_unpoisoned(&state.registry);
     if reg.shutting_down {
         return Err(FileTranscriptionError::Cancelled);
     }
