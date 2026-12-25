@@ -94,8 +94,10 @@ pub(crate) fn casefold_key(keyword: &str) -> String {
     let mut out = String::with_capacity(keyword.len());
     for ch in keyword.chars() {
         match ch {
+            'µ' => out.push('μ'),
             'ß' | 'ẞ' => out.push_str("ss"),
             'ſ' => out.push('s'),
+            'ς' => out.push('σ'),
             'ﬀ' => out.push_str("ff"),
             'ﬁ' => out.push_str("fi"),
             'ﬂ' => out.push_str("fl"),
@@ -508,6 +510,23 @@ mod tests {
             over_deepgram.issues,
             vec!["101 keywords: Deepgram uses at most 100, Local at most 50."]
         );
+    }
+
+    #[test]
+    fn casefold_key_folds_micro_sign_and_greek_final_sigma() {
+        assert_eq!(
+            casefold_key("\u{00B5}Service"),
+            casefold_key("\u{03BC}Service")
+        );
+        assert_eq!(casefold_key("\u{00B5}s"), "\u{03BC}s");
+        assert_eq!(casefold_key("λόγο\u{03C2}"), casefold_key("ΛΌΓΟ\u{03A3}"));
+        assert_eq!(casefold_key("\u{03C2}"), "\u{03C3}");
+
+        let analysis = analyze_vocabulary_text(Some(
+            "\u{00B5}Service, \u{03BC}Service, λόγο\u{03C2}, ΛΌΓΟ\u{03A3}",
+        ));
+        assert_eq!(analysis.keywords, vec!["\u{00B5}Service", "λόγο\u{03C2}"]);
+        assert_eq!(analysis.duplicate_count, 2);
     }
 
     #[test]
