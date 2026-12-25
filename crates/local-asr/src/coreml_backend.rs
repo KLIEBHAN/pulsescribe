@@ -5,12 +5,15 @@
 //! PulseScribe's own [`crate::ModelDownloader`] and [`crate::ModelCache`]; Swift only loads
 //! verified `.mlmodelc` components from disk (`AsrModels.loadLocal`) with zero network access.
 
-#[allow(unsafe_code)]
 mod ffi {
     use std::ffi::{c_char, c_void};
 
     pub(super) type FluidCancelCallback = unsafe extern "C" fn(*mut c_void) -> bool;
 
+    // SAFETY: Declares the C ABI exported by the statically linked `PulseScribeFluidBridge` Swift
+    // wrapper (`swift/FluidBridge.swift`); every signature matches its `@_cdecl` definition
+    // verbatim.
+    #[allow(unsafe_code)]
     extern "C" {
         pub(super) fn ps_fluid_init_parakeet(
             model_dir: *const c_char,
@@ -53,6 +56,8 @@ const VERSION_CODE_ULTRA: i32 = 1;
 /// Return code matching `psFluidCancelled` in `FluidBridge.swift`.
 const PS_FLUID_CANCELLED: i32 = -3;
 
+// SAFETY: Invoked synchronously by Swift (`FluidBridge.swift`) during `ps_fluid_transcribe` with
+// `user_data` pointing to the caller's live `AtomicBool` cancel flag (or null).
 #[allow(unsafe_code)]
 unsafe extern "C" fn fluid_cancel_cb(user_data: *mut c_void) -> bool {
     if user_data.is_null() {
@@ -72,22 +77,33 @@ struct FluidHandle(NonNull<c_void>);
 #[allow(unsafe_code)]
 unsafe impl Send for FluidHandle {}
 
-#[allow(unsafe_code)]
 impl Drop for FluidHandle {
     fn drop(&mut self) {
-        unsafe { ffi::ps_fluid_destroy(self.0.as_ptr()) };
+        // SAFETY: `self.0` is an owned non-null `FluidParakeetBox` pointer returned by
+        // `ps_fluid_init_parakeet` and is never accessed again after `Drop`.
+        #[allow(unsafe_code)]
+        unsafe {
+            ffi::ps_fluid_destroy(self.0.as_ptr());
+        }
     }
 }
 
-#[allow(unsafe_code)]
 fn take_bridge_string(ptr: *mut c_char) -> Option<String> {
     if ptr.is_null() {
         return None;
     }
+    // SAFETY: `ptr` is a non-null heap-allocated NUL-terminated C string returned by
+    // `PulseScribeFluidBridge` (`strdup`), readable until freed with `ps_fluid_free_string`.
+    #[allow(unsafe_code)]
     let text = unsafe { CStr::from_ptr(ptr) }
         .to_string_lossy()
         .into_owned();
-    unsafe { ffi::ps_fluid_free_string(ptr) };
+    // SAFETY: `ptr` was allocated by `PulseScribeFluidBridge`, has not been freed yet, and is
+    // not dereferenced after this call.
+    #[allow(unsafe_code)]
+    unsafe {
+        ffi::ps_fluid_free_string(ptr);
+    }
     Some(text)
 }
 
@@ -99,7 +115,6 @@ pub struct CoreMlParakeetEngine {
 
 impl CoreMlParakeetEngine {
     /// Load compiled CoreML `.mlmodelc` weights for `spec` from `installed.dir` onto the ANE.
-    #[allow(unsafe_code)]
     pub fn load(spec: &ModelSpec, installed: &InstalledModel) -> Result<Self, LocalAsrError> {
         if spec.engine != LocalEngineKind::CoreMlParakeet {
             return Err(LocalAsrError::InvalidModel(format!(
@@ -130,6 +145,9 @@ impl CoreMlParakeetEngine {
         })?;
 
         let mut err_ptr: *mut c_char = ptr::null_mut();
+        // SAFETY: `dir_c` is a valid NUL-terminated UTF-8 path alive for this call, and `err_ptr`
+        // is a valid out-pointer optionally populated by `ps_fluid_init_parakeet`.
+        #[allow(unsafe_code)]
         let raw_handle =
             unsafe { ffi::ps_fluid_init_parakeet(dir_c.as_ptr(), version_code, &mut err_ptr) };
         let err_msg = take_bridge_string(err_ptr);
@@ -163,7 +181,6 @@ impl LocalAsrEngine for CoreMlParakeetEngine {
         "fluidaudio-coreml"
     }
 
-    #[allow(unsafe_code)]
     fn transcribe(&self, request: &LocalAsrRequest) -> Result<String, LocalAsrError> {
         if request.cancel_flag.load(Ordering::Acquire) {
             return Err(LocalAsrError::Cancelled);
@@ -189,6 +206,10 @@ impl LocalAsrEngine for CoreMlParakeetEngine {
         let mut text_ptr: *mut c_char = ptr::null_mut();
         let mut err_ptr: *mut c_char = ptr::null_mut();
         let cancel_ctx = std::ptr::from_ref(request.cancel_flag.as_ref()) as *mut c_void;
+        // SAFETY: `guard.0` is a valid live handle serialized by `self.handle`, `trimmed` points
+        // to `sample_count` readable `f32` samples, `cancel_ctx` points to `request.cancel_flag`
+        // which outlives this synchronous call, and `text_ptr`/`err_ptr` are valid out-pointers.
+        #[allow(unsafe_code)]
         let rc = unsafe {
             ffi::ps_fluid_transcribe(
                 guard.0.as_ptr(),

@@ -1,16 +1,14 @@
 //! Isolated dynamic FFI bindings to `sherpa-onnx` C-API (`2.0.x`) via `libloading`.
 //!
-//! Every `unsafe` call in `crates/local-asr` is confined strictly to this module.
+//! Confines all `sherpa-onnx` C-API and macOS `sysctlbyname` `unsafe` FFI calls to this module.
 //! All C structs mirror `k2-fsa/sherpa-onnx` `2.0.x` `sherpa-onnx/c-api/c-api.h` verbatim, and
 //! [`SherpaApi::load`] verifies `SherpaOnnxGetVersionStr()` before invoking any recognizer entry
 //! point so an incompatible shared library never receives a misaligned struct layout.
 
-#![allow(unsafe_code)]
-
 use std::ffi::{c_char, c_float, c_void, CStr, CString};
 use std::path::Path;
 use std::ptr;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use libloading::{Library, Symbol};
 
@@ -63,26 +61,10 @@ pub(crate) struct SherpaOnnxOfflineTransducerModelConfig {
     pub joiner: *const c_char,
 }
 
-impl Default for SherpaOnnxOfflineTransducerModelConfig {
-    fn default() -> Self {
-        Self {
-            encoder: ptr::null(),
-            decoder: ptr::null(),
-            joiner: ptr::null(),
-        }
-    }
-}
-
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub(crate) struct SherpaOnnxOfflineSingleModelConfig {
     pub model: *const c_char,
-}
-
-impl Default for SherpaOnnxOfflineSingleModelConfig {
-    fn default() -> Self {
-        Self { model: ptr::null() }
-    }
 }
 
 #[repr(C)]
@@ -97,36 +79,12 @@ pub(crate) struct SherpaOnnxOfflineWhisperModelConfig {
     pub enable_segment_timestamps: i32,
 }
 
-impl Default for SherpaOnnxOfflineWhisperModelConfig {
-    fn default() -> Self {
-        Self {
-            encoder: ptr::null(),
-            decoder: ptr::null(),
-            language: ptr::null(),
-            task: ptr::null(),
-            tail_paddings: 0,
-            enable_token_timestamps: 0,
-            enable_segment_timestamps: 0,
-        }
-    }
-}
-
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub(crate) struct SherpaOnnxOfflineSenseVoiceModelConfig {
     pub model: *const c_char,
     pub language: *const c_char,
     pub use_itn: i32,
-}
-
-impl Default for SherpaOnnxOfflineSenseVoiceModelConfig {
-    fn default() -> Self {
-        Self {
-            model: ptr::null(),
-            language: ptr::null(),
-            use_itn: 0,
-        }
-    }
 }
 
 #[repr(C)]
@@ -139,32 +97,11 @@ pub(crate) struct SherpaOnnxOfflineMoonshineModelConfig {
     pub merged_decoder: *const c_char,
 }
 
-impl Default for SherpaOnnxOfflineMoonshineModelConfig {
-    fn default() -> Self {
-        Self {
-            preprocessor: ptr::null(),
-            encoder: ptr::null(),
-            uncached_decoder: ptr::null(),
-            cached_decoder: ptr::null(),
-            merged_decoder: ptr::null(),
-        }
-    }
-}
-
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub(crate) struct SherpaOnnxOfflineFireRedAsrModelConfig {
     pub encoder: *const c_char,
     pub decoder: *const c_char,
-}
-
-impl Default for SherpaOnnxOfflineFireRedAsrModelConfig {
-    fn default() -> Self {
-        Self {
-            encoder: ptr::null(),
-            decoder: ptr::null(),
-        }
-    }
 }
 
 #[repr(C)]
@@ -175,18 +112,6 @@ pub(crate) struct SherpaOnnxOfflineCanaryModelConfig {
     pub src_lang: *const c_char,
     pub tgt_lang: *const c_char,
     pub use_pnc: i32,
-}
-
-impl Default for SherpaOnnxOfflineCanaryModelConfig {
-    fn default() -> Self {
-        Self {
-            encoder: ptr::null(),
-            decoder: ptr::null(),
-            src_lang: ptr::null(),
-            tgt_lang: ptr::null(),
-            use_pnc: 0,
-        }
-    }
 }
 
 #[repr(C)]
@@ -207,26 +132,6 @@ pub(crate) struct SherpaOnnxOfflineFunASRNanoModelConfig {
     pub hotwords: *const c_char,
 }
 
-impl Default for SherpaOnnxOfflineFunASRNanoModelConfig {
-    fn default() -> Self {
-        Self {
-            encoder_adaptor: ptr::null(),
-            llm: ptr::null(),
-            embedding: ptr::null(),
-            tokenizer: ptr::null(),
-            system_prompt: ptr::null(),
-            user_prompt: ptr::null(),
-            max_new_tokens: 0,
-            temperature: 0.0,
-            top_p: 0.0,
-            seed: 0,
-            language: ptr::null(),
-            itn: 0,
-            hotwords: ptr::null(),
-        }
-    }
-}
-
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub(crate) struct SherpaOnnxOfflineQwen3ASRModelConfig {
@@ -242,23 +147,6 @@ pub(crate) struct SherpaOnnxOfflineQwen3ASRModelConfig {
     pub hotwords: *const c_char,
 }
 
-impl Default for SherpaOnnxOfflineQwen3ASRModelConfig {
-    fn default() -> Self {
-        Self {
-            conv_frontend: ptr::null(),
-            encoder: ptr::null(),
-            decoder: ptr::null(),
-            tokenizer: ptr::null(),
-            max_total_len: 0,
-            max_new_tokens: 0,
-            temperature: 0.0,
-            top_p: 0.0,
-            seed: 0,
-            hotwords: ptr::null(),
-        }
-    }
-}
-
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub(crate) struct SherpaOnnxOfflineCohereTranscribeModelConfig {
@@ -267,18 +155,6 @@ pub(crate) struct SherpaOnnxOfflineCohereTranscribeModelConfig {
     pub language: *const c_char,
     pub use_punct: i32,
     pub use_itn: i32,
-}
-
-impl Default for SherpaOnnxOfflineCohereTranscribeModelConfig {
-    fn default() -> Self {
-        Self {
-            encoder: ptr::null(),
-            decoder: ptr::null(),
-            language: ptr::null(),
-            use_punct: 0,
-            use_itn: 0,
-        }
-    }
 }
 
 #[repr(C)]
@@ -314,34 +190,13 @@ pub(crate) struct SherpaOnnxOfflineModelConfig {
 
 impl Default for SherpaOnnxOfflineModelConfig {
     fn default() -> Self {
-        Self {
-            transducer: Default::default(),
-            paraformer: Default::default(),
-            nemo_ctc: Default::default(),
-            whisper: Default::default(),
-            tdnn: Default::default(),
-            tokens: ptr::null(),
-            num_threads: 4,
-            debug: 0,
-            provider: ptr::null(),
-            model_type: ptr::null(),
-            modeling_unit: ptr::null(),
-            bpe_vocab: ptr::null(),
-            telespeech_ctc: ptr::null(),
-            sense_voice: Default::default(),
-            moonshine: Default::default(),
-            fire_red_asr: Default::default(),
-            dolphin: Default::default(),
-            zipformer_ctc: Default::default(),
-            canary: Default::default(),
-            wenet_ctc: Default::default(),
-            omnilingual: Default::default(),
-            medasr: Default::default(),
-            funasr_nano: Default::default(),
-            fire_red_asr_ctc: Default::default(),
-            qwen3_asr: Default::default(),
-            cohere_transcribe: Default::default(),
-        }
+        // SAFETY: `SherpaOnnxOfflineModelConfig` is a `#[repr(C)]` POD struct containing only
+        // raw pointers, `i32`, `c_float`, and nested `#[repr(C)]` POD structs where all-zero
+        // bytes are valid (`null` pointers and `0`/`0.0` scalars).
+        #[allow(unsafe_code)]
+        let mut cfg: Self = unsafe { std::mem::zeroed() };
+        cfg.num_threads = 4;
+        cfg
     }
 }
 
@@ -352,15 +207,6 @@ pub(crate) struct SherpaOnnxOfflineLMConfig {
     pub scale: c_float,
 }
 
-impl Default for SherpaOnnxOfflineLMConfig {
-    fn default() -> Self {
-        Self {
-            model: ptr::null(),
-            scale: 0.0,
-        }
-    }
-}
-
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub(crate) struct SherpaOnnxHomophoneReplacerConfig {
@@ -369,30 +215,11 @@ pub(crate) struct SherpaOnnxHomophoneReplacerConfig {
     pub rule_fsts: *const c_char,
 }
 
-impl Default for SherpaOnnxHomophoneReplacerConfig {
-    fn default() -> Self {
-        Self {
-            dict_dir: ptr::null(),
-            lexicon: ptr::null(),
-            rule_fsts: ptr::null(),
-        }
-    }
-}
-
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub(crate) struct SherpaOnnxCtcFstDecoderConfig {
     pub graph: *const c_char,
     pub max_active: i32,
-}
-
-impl Default for SherpaOnnxCtcFstDecoderConfig {
-    fn default() -> Self {
-        Self {
-            graph: ptr::null(),
-            max_active: 0,
-        }
-    }
 }
 
 #[repr(C)]
@@ -414,20 +241,16 @@ pub(crate) struct SherpaOnnxOfflineRecognizerConfig {
 
 impl Default for SherpaOnnxOfflineRecognizerConfig {
     fn default() -> Self {
-        Self {
-            feat_config: Default::default(),
-            model_config: Default::default(),
-            lm_config: Default::default(),
-            decoding_method: ptr::null(),
-            max_active_paths: 4,
-            hotwords_file: ptr::null(),
-            hotwords_score: 1.5,
-            rule_fsts: ptr::null(),
-            rule_fars: ptr::null(),
-            blank_penalty: 0.0,
-            hr: Default::default(),
-            ctc_fst_decoder_config: Default::default(),
-        }
+        // SAFETY: `SherpaOnnxOfflineRecognizerConfig` is a `#[repr(C)]` POD struct containing only
+        // raw pointers, `i32`, `c_float`, and nested `#[repr(C)]` POD structs where all-zero
+        // bytes are valid (`null` pointers and `0`/`0.0` scalars).
+        #[allow(unsafe_code)]
+        let mut cfg: Self = unsafe { std::mem::zeroed() };
+        cfg.feat_config = SherpaOnnxFeatureConfig::default();
+        cfg.model_config = SherpaOnnxOfflineModelConfig::default();
+        cfg.max_active_paths = 4;
+        cfg.hotwords_score = 1.5;
+        cfg
     }
 }
 
@@ -454,30 +277,11 @@ pub(crate) struct SherpaOnnxOnlineTransducerModelConfig {
     pub joiner: *const c_char,
 }
 
-impl Default for SherpaOnnxOnlineTransducerModelConfig {
-    fn default() -> Self {
-        Self {
-            encoder: ptr::null(),
-            decoder: ptr::null(),
-            joiner: ptr::null(),
-        }
-    }
-}
-
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub(crate) struct SherpaOnnxOnlineParaformerModelConfig {
     pub encoder: *const c_char,
     pub decoder: *const c_char,
-}
-
-impl Default for SherpaOnnxOnlineParaformerModelConfig {
-    fn default() -> Self {
-        Self {
-            encoder: ptr::null(),
-            decoder: ptr::null(),
-        }
-    }
 }
 
 #[repr(C)]
@@ -501,22 +305,13 @@ pub(crate) struct SherpaOnnxOnlineModelConfig {
 
 impl Default for SherpaOnnxOnlineModelConfig {
     fn default() -> Self {
-        Self {
-            transducer: Default::default(),
-            paraformer: Default::default(),
-            zipformer2_ctc: Default::default(),
-            tokens: ptr::null(),
-            num_threads: 2,
-            provider: ptr::null(),
-            debug: 0,
-            model_type: ptr::null(),
-            modeling_unit: ptr::null(),
-            bpe_vocab: ptr::null(),
-            tokens_buf: ptr::null(),
-            tokens_buf_size: 0,
-            nemo_ctc: Default::default(),
-            t_one_ctc: Default::default(),
-        }
+        // SAFETY: `SherpaOnnxOnlineModelConfig` is a `#[repr(C)]` POD struct containing only
+        // raw pointers, `i32`, and nested `#[repr(C)]` POD structs where all-zero bytes are
+        // valid (`null` pointers and `0` scalars).
+        #[allow(unsafe_code)]
+        let mut cfg: Self = unsafe { std::mem::zeroed() };
+        cfg.num_threads = 2;
+        cfg
     }
 }
 
@@ -544,25 +339,19 @@ pub(crate) struct SherpaOnnxOnlineRecognizerConfig {
 
 impl Default for SherpaOnnxOnlineRecognizerConfig {
     fn default() -> Self {
-        Self {
-            feat_config: Default::default(),
-            model_config: Default::default(),
-            decoding_method: ptr::null(),
-            max_active_paths: 4,
-            enable_endpoint: 0,
-            rule1_min_trailing_silence: 2.4,
-            rule2_min_trailing_silence: 1.2,
-            rule3_min_utterance_length: 20.0,
-            hotwords_file: ptr::null(),
-            hotwords_score: 1.5,
-            ctc_fst_decoder_config: Default::default(),
-            rule_fsts: ptr::null(),
-            rule_fars: ptr::null(),
-            blank_penalty: 0.0,
-            hotwords_buf: ptr::null(),
-            hotwords_buf_size: 0,
-            hr: Default::default(),
-        }
+        // SAFETY: `SherpaOnnxOnlineRecognizerConfig` is a `#[repr(C)]` POD struct containing only
+        // raw pointers, `i32`, `c_float`, and nested `#[repr(C)]` POD structs where all-zero
+        // bytes are valid (`null` pointers and `0`/`0.0` scalars).
+        #[allow(unsafe_code)]
+        let mut cfg: Self = unsafe { std::mem::zeroed() };
+        cfg.feat_config = SherpaOnnxFeatureConfig::default();
+        cfg.model_config = SherpaOnnxOnlineModelConfig::default();
+        cfg.max_active_paths = 4;
+        cfg.rule1_min_trailing_silence = 2.4;
+        cfg.rule2_min_trailing_silence = 1.2;
+        cfg.rule3_min_utterance_length = 20.0;
+        cfg.hotwords_score = 1.5;
+        cfg
     }
 }
 
@@ -643,8 +432,12 @@ pub(crate) struct SherpaApi {
     destroy_online_recognizer_result: FnDestroyOnlineRecognizerResult,
 }
 
+// SAFETY: Caller must ensure `T` matches the exact C ABI of `name` in `lib` and that the returned
+// function pointer is never invoked after `lib` is dropped.
+#[allow(unsafe_code)]
 unsafe fn load_sym<T: Copy>(lib: &Library, name: &[u8]) -> Result<T, LocalAsrError> {
-    let sym: Symbol<'_, T> = lib.get(name).map_err(|err| {
+    // SAFETY: Delegated to the caller's contract on `load_sym`.
+    let sym: Symbol<'_, T> = unsafe { lib.get(name) }.map_err(|err| {
         LocalAsrError::MissingRuntime(format!(
             "missing sherpa-onnx C-API symbol '{}': {err}",
             String::from_utf8_lossy(name).trim_end_matches('\0')
@@ -657,7 +450,10 @@ pub(crate) fn is_supported_abi_version(version: &str) -> bool {
     version.trim().starts_with(SHERPA_SUPPORTED_ABI_PREFIX)
 }
 
+// SAFETY: Loading a dynamic library executes OS library initializers (`DllMain`); caller must
+// ensure `lib_path` points to a trusted `sherpa-onnx` shared library.
 #[cfg(windows)]
+#[allow(unsafe_code)]
 unsafe fn open_library(lib_path: &Path) -> Result<Library, libloading::Error> {
     use libloading::os::windows::{
         Library as WinLibrary, LOAD_LIBRARY_SEARCH_DEFAULT_DIRS, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR,
@@ -674,24 +470,35 @@ unsafe fn open_library(lib_path: &Path) -> Result<Library, libloading::Error> {
             }
         };
         if resolved.is_absolute() {
-            return WinLibrary::load_with_flags(
-                resolved.as_ref(),
-                LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS,
-            )
+            // SAFETY: Delegated to the caller's contract on `open_library`.
+            return unsafe {
+                WinLibrary::load_with_flags(
+                    resolved.as_ref(),
+                    LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS,
+                )
+            }
             .map(Library::from);
         }
     }
-    Library::new(lib_path)
+    // SAFETY: Delegated to the caller's contract on `open_library`.
+    unsafe { Library::new(lib_path) }
 }
 
+// SAFETY: Loading a dynamic library executes OS library initializers; caller must ensure
+// `lib_path` points to a trusted `sherpa-onnx` shared library.
 #[cfg(not(windows))]
+#[allow(unsafe_code)]
 unsafe fn open_library(lib_path: &Path) -> Result<Library, libloading::Error> {
-    Library::new(lib_path)
+    // SAFETY: Delegated to the caller's contract on `open_library`.
+    unsafe { Library::new(lib_path) }
 }
 
 impl SherpaApi {
     /// Load `libsherpa-onnx-c-api` from `lib_path` and verify its C-API ABI version (`2.0.x`).
     pub(crate) fn load(lib_path: &Path) -> Result<Arc<Self>, LocalAsrError> {
+        // SAFETY: `lib_path` comes from PulseScribe's configured/bundled library search paths;
+        // `SherpaOnnxGetVersionStr()` is checked below before calling any struct-taking symbol.
+        #[allow(unsafe_code)]
         let lib = unsafe { open_library(lib_path) }.map_err(|err| {
             LocalAsrError::MissingRuntime(format!(
                 "failed to load sherpa-onnx library '{}': {err}",
@@ -699,6 +506,9 @@ impl SherpaApi {
             ))
         })?;
 
+        // SAFETY: `SherpaOnnxGetVersionStr` has signature `extern "C" fn() -> *const c_char` and
+        // returns a static NUL-terminated string (or null) while `lib` remains loaded.
+        #[allow(unsafe_code)]
         let version = unsafe {
             let get_ver: FnGetVersionStr = load_sym(&lib, b"SherpaOnnxGetVersionStr\0")?;
             let raw = get_ver();
@@ -715,6 +525,10 @@ impl SherpaApi {
             )));
         }
 
+        // SAFETY: `version` matched `2.0.x`, whose `c-api.h` defines each symbol below with the
+        // exact `Fn*` signature; `lib` is moved into `Self._lib` so every function pointer stays
+        // valid for the entire lifetime of `Self`.
+        #[allow(unsafe_code)]
         let api = unsafe {
             Self {
                 create_offline_recognizer: load_sym(&lib, b"SherpaOnnxCreateOfflineRecognizer\0")?,
@@ -769,6 +583,9 @@ impl SherpaApi {
         self: &Arc<Self>,
         cfg: &SherpaOnnxOfflineRecognizerConfig,
     ) -> Result<OfflineRecognizerHandle, LocalAsrError> {
+        // SAFETY: `cfg` mirrors `sherpa-onnx` 2.0.x `SherpaOnnxOfflineRecognizerConfig` and every
+        // non-null string pointer inside `cfg` remains alive for the duration of this call.
+        #[allow(unsafe_code)]
         let ptr = unsafe { (self.create_offline_recognizer)(cfg) };
         if ptr.is_null() {
             return Err(LocalAsrError::Inference(
@@ -785,6 +602,9 @@ impl SherpaApi {
         self: &Arc<Self>,
         cfg: &SherpaOnnxOnlineRecognizerConfig,
     ) -> Result<OnlineRecognizerHandle, LocalAsrError> {
+        // SAFETY: `cfg` mirrors `sherpa-onnx` 2.0.x `SherpaOnnxOnlineRecognizerConfig` and every
+        // non-null string pointer inside `cfg` remains alive for the duration of this call.
+        #[allow(unsafe_code)]
         let ptr = unsafe { (self.create_online_recognizer)(cfg) };
         if ptr.is_null() {
             return Err(LocalAsrError::Inference(
@@ -804,8 +624,10 @@ pub(crate) struct OfflineRecognizerHandle {
     api: Arc<SherpaApi>,
 }
 
-// `SherpaOnnxOfflineRecognizer` is immutable after creation; `SherpaOfflineEngine` serializes
-// decode calls behind a `Mutex` for conservative thread-safety across ONNX Runtime sessions.
+// SAFETY: `OfflineRecognizerHandle` exclusively owns its `SherpaOnnxOfflineRecognizer` pointer and
+// `Arc<SherpaApi>`, so ownership can be moved across threads; `SherpaOfflineEngine` serializes all
+// decode calls behind a `Mutex` (this handle is intentionally `!Sync`).
+#[allow(unsafe_code)]
 unsafe impl Send for OfflineRecognizerHandle {}
 
 impl OfflineRecognizerHandle {
@@ -819,6 +641,8 @@ impl OfflineRecognizerHandle {
             LocalAsrError::Inference("audio buffer exceeds i32 sample limit".to_owned())
         })?;
         let recognizer = self.raw as *const SherpaOnnxOfflineRecognizer;
+        // SAFETY: `recognizer` is a live non-null `SherpaOnnxOfflineRecognizer` owned by `self`.
+        #[allow(unsafe_code)]
         let stream = unsafe { (self.api.create_offline_stream)(recognizer) };
         if stream.is_null() {
             return Err(LocalAsrError::Inference(
@@ -838,16 +662,27 @@ impl OfflineRecognizerHandle {
             })?;
             for &(key, value) in options {
                 if let (Ok(k), Ok(v)) = (CString::new(key), CString::new(value)) {
-                    unsafe { set_opt(stream, k.as_ptr(), v.as_ptr()) };
+                    // SAFETY: `stream` is live and owned by `_stream_guard`; `k` and `v` are valid
+                    // NUL-terminated C strings alive for the duration of this call.
+                    #[allow(unsafe_code)]
+                    unsafe {
+                        set_opt(stream, k.as_ptr(), v.as_ptr());
+                    }
                 }
             }
         }
 
+        // SAFETY: `stream` and `recognizer` are live valid handles, and `samples` points to `n`
+        // readable `f32` values.
+        #[allow(unsafe_code)]
         unsafe {
             (self.api.accept_waveform_offline)(stream, sample_rate, samples.as_ptr(), n);
             (self.api.decode_offline_stream)(recognizer, stream);
         }
 
+        // SAFETY: `stream` is live and decoded; the returned result pointer (if non-null) is owned
+        // by `_result_guard` and freed via `destroy_offline_recognizer_result`.
+        #[allow(unsafe_code)]
         let result_ptr = unsafe { (self.api.get_offline_stream_result)(stream) };
         if result_ptr.is_null() {
             return Ok(String::new());
@@ -857,6 +692,9 @@ impl OfflineRecognizerHandle {
             api: &self.api,
         };
 
+        // SAFETY: `result_ptr` is non-null and kept alive by `_result_guard`; when `text` is
+        // non-null, sherpa-onnx guarantees a valid NUL-terminated C string.
+        #[allow(unsafe_code)]
         let text = unsafe {
             let text_ptr = (*result_ptr).text;
             if text_ptr.is_null() {
@@ -871,6 +709,9 @@ impl OfflineRecognizerHandle {
 
 impl Drop for OfflineRecognizerHandle {
     fn drop(&mut self) {
+        // SAFETY: `self.raw` is a non-null recognizer pointer owned exclusively by `self` and
+        // never used again after `Drop`; `self.api` stays alive until after this call returns.
+        #[allow(unsafe_code)]
         unsafe {
             (self.api.destroy_offline_recognizer)(self.raw as *const SherpaOnnxOfflineRecognizer);
         }
@@ -884,7 +725,12 @@ struct OfflineStreamGuard<'a> {
 
 impl Drop for OfflineStreamGuard<'_> {
     fn drop(&mut self) {
-        unsafe { (self.api.destroy_offline_stream)(self.raw) };
+        // SAFETY: `self.raw` is a non-null stream pointer owned exclusively by `self` and never
+        // used again after `Drop`.
+        #[allow(unsafe_code)]
+        unsafe {
+            (self.api.destroy_offline_stream)(self.raw);
+        }
     }
 }
 
@@ -895,7 +741,12 @@ struct OfflineResultGuard<'a> {
 
 impl Drop for OfflineResultGuard<'_> {
     fn drop(&mut self) {
-        unsafe { (self.api.destroy_offline_recognizer_result)(self.raw) };
+        // SAFETY: `self.raw` is a non-null result pointer owned exclusively by `self` and never
+        // used again after `Drop`.
+        #[allow(unsafe_code)]
+        unsafe {
+            (self.api.destroy_offline_recognizer_result)(self.raw);
+        }
     }
 }
 
@@ -905,37 +756,53 @@ pub(crate) struct OnlineRecognizerHandle {
     api: Arc<SherpaApi>,
 }
 
+// SAFETY: `OnlineRecognizerHandle` exclusively owns its `SherpaOnnxOnlineRecognizer` pointer and
+// `Arc<SherpaApi>`, so ownership can be moved across threads; concurrent access is serialized by
+// wrapping the handle in a `Mutex` (this handle is intentionally `!Sync`).
+#[allow(unsafe_code)]
 unsafe impl Send for OnlineRecognizerHandle {}
-unsafe impl Sync for OnlineRecognizerHandle {}
 
 impl OnlineRecognizerHandle {
     pub(crate) fn create_stream(
-        self: &Arc<Self>,
+        recognizer: &Arc<Mutex<Self>>,
         language: Option<&str>,
     ) -> Result<OnlineStreamHandle, LocalAsrError> {
-        let recognizer = self.raw as *const SherpaOnnxOnlineRecognizer;
-        let stream = unsafe { (self.api.create_online_stream)(recognizer) };
+        let guard = recognizer.lock().unwrap_or_else(|e| e.into_inner());
+        let raw_recognizer = guard.raw as *const SherpaOnnxOnlineRecognizer;
+        // SAFETY: `raw_recognizer` is a live non-null `SherpaOnnxOnlineRecognizer` serialized by
+        // `guard`.
+        #[allow(unsafe_code)]
+        let stream = unsafe { (guard.api.create_online_stream)(raw_recognizer) };
         if stream.is_null() {
             return Err(LocalAsrError::Inference(
                 "SherpaOnnxCreateOnlineStream returned null".to_owned(),
             ));
         }
 
-        if let (Some(lang), Some(set_opt)) = (language, self.api.online_stream_set_option) {
+        if let (Some(lang), Some(set_opt)) = (language, guard.api.online_stream_set_option) {
             if let (Ok(k), Ok(v)) = (CString::new("language"), CString::new(lang)) {
-                unsafe { set_opt(stream, k.as_ptr(), v.as_ptr()) };
+                // SAFETY: `stream` is a freshly created non-null online stream, and `k`/`v` are
+                // valid NUL-terminated C strings alive for the duration of this call.
+                #[allow(unsafe_code)]
+                unsafe {
+                    set_opt(stream, k.as_ptr(), v.as_ptr());
+                }
             }
         }
+        drop(guard);
 
         Ok(OnlineStreamHandle {
             raw: stream as *mut c_void,
-            recognizer: Arc::clone(self),
+            recognizer: Arc::clone(recognizer),
         })
     }
 }
 
 impl Drop for OnlineRecognizerHandle {
     fn drop(&mut self) {
+        // SAFETY: `self.raw` is a non-null recognizer pointer owned exclusively by `self` and
+        // never used again after `Drop`; `self.api` stays alive until after this call returns.
+        #[allow(unsafe_code)]
         unsafe {
             (self.api.destroy_online_recognizer)(self.raw as *const SherpaOnnxOnlineRecognizer);
         }
@@ -945,9 +812,13 @@ impl Drop for OnlineRecognizerHandle {
 /// Safe RAII wrapper over `SherpaOnnxOnlineStream` keeping `OnlineRecognizerHandle` alive.
 pub(crate) struct OnlineStreamHandle {
     raw: *mut c_void,
-    recognizer: Arc<OnlineRecognizerHandle>,
+    recognizer: Arc<Mutex<OnlineRecognizerHandle>>,
 }
 
+// SAFETY: `OnlineStreamHandle` exclusively owns its `SherpaOnnxOnlineStream` pointer and
+// serializes all calls touching the shared `OnlineRecognizerHandle` through `self.recognizer`'s
+// `Mutex`.
+#[allow(unsafe_code)]
 unsafe impl Send for OnlineStreamHandle {}
 
 impl OnlineStreamHandle {
@@ -958,34 +829,39 @@ impl OnlineStreamHandle {
         let n = i32::try_from(samples.len()).map_err(|_| {
             LocalAsrError::Inference("audio chunk exceeds i32 sample limit".to_owned())
         })?;
-        let recognizer = self.recognizer.raw as *const SherpaOnnxOnlineRecognizer;
+        let guard = self.recognizer.lock().unwrap_or_else(|e| e.into_inner());
+        let recognizer = guard.raw as *const SherpaOnnxOnlineRecognizer;
         let stream = self.raw as *const SherpaOnnxOnlineStream;
+        // SAFETY: `stream` and `recognizer` are live valid handles serialized by `guard`, and
+        // `samples` points to `n` readable `f32` values.
+        #[allow(unsafe_code)]
         unsafe {
-            (self.recognizer.api.online_stream_accept_waveform)(
-                stream,
-                sample_rate,
-                samples.as_ptr(),
-                n,
-            );
-            while (self.recognizer.api.is_online_stream_ready)(recognizer, stream) != 0 {
-                (self.recognizer.api.decode_online_stream)(recognizer, stream);
+            (guard.api.online_stream_accept_waveform)(stream, sample_rate, samples.as_ptr(), n);
+            while (guard.api.is_online_stream_ready)(recognizer, stream) != 0 {
+                (guard.api.decode_online_stream)(recognizer, stream);
             }
         }
         Ok(())
     }
 
     pub(crate) fn text(&self) -> Result<String, LocalAsrError> {
-        let recognizer = self.recognizer.raw as *const SherpaOnnxOnlineRecognizer;
+        let guard = self.recognizer.lock().unwrap_or_else(|e| e.into_inner());
+        let recognizer = guard.raw as *const SherpaOnnxOnlineRecognizer;
         let stream = self.raw as *const SherpaOnnxOnlineStream;
-        let result_ptr =
-            unsafe { (self.recognizer.api.get_online_stream_result)(recognizer, stream) };
+        // SAFETY: `recognizer` and `stream` are live valid handles serialized by `guard`; the
+        // returned pointer (if non-null) is owned by `_result_guard`.
+        #[allow(unsafe_code)]
+        let result_ptr = unsafe { (guard.api.get_online_stream_result)(recognizer, stream) };
         if result_ptr.is_null() {
             return Ok(String::new());
         }
-        let _guard = OnlineResultGuard {
+        let _result_guard = OnlineResultGuard {
             raw: result_ptr,
-            api: &self.recognizer.api,
+            api: &guard.api,
         };
+        // SAFETY: `result_ptr` is non-null and kept alive by `_result_guard`; when `text` is
+        // non-null, sherpa-onnx guarantees a valid NUL-terminated C string.
+        #[allow(unsafe_code)]
         let text = unsafe {
             let text_ptr = (*result_ptr).text;
             if text_ptr.is_null() {
@@ -1000,8 +876,12 @@ impl OnlineStreamHandle {
 
 impl Drop for OnlineStreamHandle {
     fn drop(&mut self) {
+        let guard = self.recognizer.lock().unwrap_or_else(|e| e.into_inner());
+        // SAFETY: `self.raw` is a non-null stream pointer owned exclusively by `self` and never
+        // used again after `Drop`; `guard` keeps both `SherpaApi` and the parent recognizer alive.
+        #[allow(unsafe_code)]
         unsafe {
-            (self.recognizer.api.destroy_online_stream)(self.raw as *const SherpaOnnxOnlineStream);
+            (guard.api.destroy_online_stream)(self.raw as *const SherpaOnnxOnlineStream);
         }
     }
 }
@@ -1013,7 +893,12 @@ struct OnlineResultGuard<'a> {
 
 impl Drop for OnlineResultGuard<'_> {
     fn drop(&mut self) {
-        unsafe { (self.api.destroy_online_recognizer_result)(self.raw) };
+        // SAFETY: `self.raw` is a non-null result pointer owned exclusively by `self` and never
+        // used again after `Drop`.
+        #[allow(unsafe_code)]
+        unsafe {
+            (self.api.destroy_online_recognizer_result)(self.raw);
+        }
     }
 }
 
@@ -1029,20 +914,26 @@ pub(crate) fn path_to_cstring(path: &Path) -> Result<CString, LocalAsrError> {
     })
 }
 
+// SAFETY: `sysctlbyname` is a standard macOS libc (`libSystem`) symbol matching `<sys/sysctl.h>`.
+#[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
+extern "C" {
+    fn sysctlbyname(
+        name: *const c_char,
+        oldp: *mut c_void,
+        oldlenp: *mut usize,
+        newp: *const c_void,
+        newlen: usize,
+    ) -> i32;
+}
+
 #[cfg(target_os = "macos")]
 fn macos_sysctl_u32(name: &CStr) -> Option<u32> {
-    extern "C" {
-        fn sysctlbyname(
-            name: *const c_char,
-            oldp: *mut c_void,
-            oldlenp: *mut usize,
-            newp: *const c_void,
-            newlen: usize,
-        ) -> i32;
-    }
-
     let mut value: u32 = 0;
     let mut size = std::mem::size_of::<u32>();
+    // SAFETY: `name` is a valid NUL-terminated C string, `value` is a valid writable `u32` buffer
+    // of `size` bytes, and `newp` is null (read-only query).
+    #[allow(unsafe_code)]
     let rc = unsafe {
         sysctlbyname(
             name.as_ptr(),
@@ -1057,22 +948,18 @@ fn macos_sysctl_u32(name: &CStr) -> Option<u32> {
 
 #[cfg(target_os = "macos")]
 fn macos_sysctl_string(name: &CStr) -> Option<String> {
-    extern "C" {
-        fn sysctlbyname(
-            name: *const c_char,
-            oldp: *mut c_void,
-            oldlenp: *mut usize,
-            newp: *const c_void,
-            newlen: usize,
-        ) -> i32;
-    }
-
     let mut size: usize = 0;
+    // SAFETY: `name` is a valid NUL-terminated C string, `oldp` is null to probe the required
+    // buffer length into `size`, and `newp` is null (read-only query).
+    #[allow(unsafe_code)]
     let probe = unsafe { sysctlbyname(name.as_ptr(), ptr::null_mut(), &mut size, ptr::null(), 0) };
     if probe != 0 || size == 0 || size > 256 {
         return None;
     }
     let mut buf = vec![0u8; size];
+    // SAFETY: `name` is a valid NUL-terminated C string, `buf` has `size` writable bytes, and
+    // `newp` is null (read-only query).
+    #[allow(unsafe_code)]
     let rc = unsafe {
         sysctlbyname(
             name.as_ptr(),
@@ -1140,7 +1027,10 @@ pub(crate) fn macos_fast_physical_cores() -> Option<usize> {
 
 #[cfg(test)]
 mod tests {
-    use super::count_non_efficiency_cores;
+    use super::{
+        count_non_efficiency_cores, SherpaOnnxOfflineRecognizerConfig,
+        SherpaOnnxOnlineRecognizerConfig,
+    };
 
     #[test]
     fn excludes_efficiency_cluster_by_name_across_apple_silicon_topologies() {
@@ -1166,5 +1056,152 @@ mod tests {
         // Single unnamed / Intel topology -> counts all physical cores.
         assert_eq!(count_non_efficiency_cores(&[(None, 8)]), Some(8));
         assert_eq!(count_non_efficiency_cores(&[]), None);
+    }
+
+    #[test]
+    fn offline_recognizer_config_default_matches_sherpa_c_abi_defaults() {
+        let cfg = SherpaOnnxOfflineRecognizerConfig::default();
+
+        // Exact non-zero C-API defaults.
+        assert_eq!(cfg.feat_config.sample_rate, 16_000);
+        assert_eq!(cfg.feat_config.feature_dim, 80);
+        assert_eq!(cfg.model_config.num_threads, 4);
+        assert_eq!(cfg.max_active_paths, 4);
+        assert_eq!(cfg.hotwords_score, 1.5);
+
+        // Top-level zero/null fields.
+        assert!(cfg.lm_config.model.is_null());
+        assert_eq!(cfg.lm_config.scale, 0.0);
+        assert!(cfg.decoding_method.is_null());
+        assert!(cfg.hotwords_file.is_null());
+        assert!(cfg.rule_fsts.is_null());
+        assert!(cfg.rule_fars.is_null());
+        assert_eq!(cfg.blank_penalty, 0.0);
+        assert!(cfg.hr.dict_dir.is_null());
+        assert!(cfg.hr.lexicon.is_null());
+        assert!(cfg.hr.rule_fsts.is_null());
+        assert!(cfg.ctc_fst_decoder_config.graph.is_null());
+        assert_eq!(cfg.ctc_fst_decoder_config.max_active, 0);
+
+        // Nested model config zero/null fields.
+        let m = cfg.model_config;
+        assert!(m.transducer.encoder.is_null());
+        assert!(m.transducer.decoder.is_null());
+        assert!(m.transducer.joiner.is_null());
+        assert!(m.paraformer.model.is_null());
+        assert!(m.nemo_ctc.model.is_null());
+        assert!(m.whisper.encoder.is_null());
+        assert!(m.whisper.decoder.is_null());
+        assert!(m.whisper.language.is_null());
+        assert!(m.whisper.task.is_null());
+        assert_eq!(m.whisper.tail_paddings, 0);
+        assert_eq!(m.whisper.enable_token_timestamps, 0);
+        assert_eq!(m.whisper.enable_segment_timestamps, 0);
+        assert!(m.tdnn.model.is_null());
+        assert!(m.tokens.is_null());
+        assert_eq!(m.debug, 0);
+        assert!(m.provider.is_null());
+        assert!(m.model_type.is_null());
+        assert!(m.modeling_unit.is_null());
+        assert!(m.bpe_vocab.is_null());
+        assert!(m.telespeech_ctc.is_null());
+        assert!(m.sense_voice.model.is_null());
+        assert!(m.sense_voice.language.is_null());
+        assert_eq!(m.sense_voice.use_itn, 0);
+        assert!(m.moonshine.preprocessor.is_null());
+        assert!(m.moonshine.encoder.is_null());
+        assert!(m.moonshine.uncached_decoder.is_null());
+        assert!(m.moonshine.cached_decoder.is_null());
+        assert!(m.moonshine.merged_decoder.is_null());
+        assert!(m.fire_red_asr.encoder.is_null());
+        assert!(m.fire_red_asr.decoder.is_null());
+        assert!(m.dolphin.model.is_null());
+        assert!(m.zipformer_ctc.model.is_null());
+        assert!(m.canary.encoder.is_null());
+        assert!(m.canary.decoder.is_null());
+        assert!(m.canary.src_lang.is_null());
+        assert!(m.canary.tgt_lang.is_null());
+        assert_eq!(m.canary.use_pnc, 0);
+        assert!(m.wenet_ctc.model.is_null());
+        assert!(m.omnilingual.model.is_null());
+        assert!(m.medasr.model.is_null());
+        assert!(m.funasr_nano.encoder_adaptor.is_null());
+        assert!(m.funasr_nano.llm.is_null());
+        assert!(m.funasr_nano.embedding.is_null());
+        assert!(m.funasr_nano.tokenizer.is_null());
+        assert!(m.funasr_nano.system_prompt.is_null());
+        assert!(m.funasr_nano.user_prompt.is_null());
+        assert_eq!(m.funasr_nano.max_new_tokens, 0);
+        assert_eq!(m.funasr_nano.temperature, 0.0);
+        assert_eq!(m.funasr_nano.top_p, 0.0);
+        assert_eq!(m.funasr_nano.seed, 0);
+        assert!(m.funasr_nano.language.is_null());
+        assert_eq!(m.funasr_nano.itn, 0);
+        assert!(m.funasr_nano.hotwords.is_null());
+        assert!(m.fire_red_asr_ctc.model.is_null());
+        assert!(m.qwen3_asr.conv_frontend.is_null());
+        assert!(m.qwen3_asr.encoder.is_null());
+        assert!(m.qwen3_asr.decoder.is_null());
+        assert!(m.qwen3_asr.tokenizer.is_null());
+        assert_eq!(m.qwen3_asr.max_total_len, 0);
+        assert_eq!(m.qwen3_asr.max_new_tokens, 0);
+        assert_eq!(m.qwen3_asr.temperature, 0.0);
+        assert_eq!(m.qwen3_asr.top_p, 0.0);
+        assert_eq!(m.qwen3_asr.seed, 0);
+        assert!(m.qwen3_asr.hotwords.is_null());
+        assert!(m.cohere_transcribe.encoder.is_null());
+        assert!(m.cohere_transcribe.decoder.is_null());
+        assert!(m.cohere_transcribe.language.is_null());
+        assert_eq!(m.cohere_transcribe.use_punct, 0);
+        assert_eq!(m.cohere_transcribe.use_itn, 0);
+    }
+
+    #[test]
+    fn online_recognizer_config_default_matches_sherpa_c_abi_defaults() {
+        let cfg = SherpaOnnxOnlineRecognizerConfig::default();
+
+        // Exact non-zero C-API defaults.
+        assert_eq!(cfg.feat_config.sample_rate, 16_000);
+        assert_eq!(cfg.feat_config.feature_dim, 80);
+        assert_eq!(cfg.model_config.num_threads, 2);
+        assert_eq!(cfg.max_active_paths, 4);
+        assert_eq!(cfg.rule1_min_trailing_silence, 2.4);
+        assert_eq!(cfg.rule2_min_trailing_silence, 1.2);
+        assert_eq!(cfg.rule3_min_utterance_length, 20.0);
+        assert_eq!(cfg.hotwords_score, 1.5);
+
+        // Top-level zero/null fields.
+        assert!(cfg.decoding_method.is_null());
+        assert_eq!(cfg.enable_endpoint, 0);
+        assert!(cfg.hotwords_file.is_null());
+        assert!(cfg.ctc_fst_decoder_config.graph.is_null());
+        assert_eq!(cfg.ctc_fst_decoder_config.max_active, 0);
+        assert!(cfg.rule_fsts.is_null());
+        assert!(cfg.rule_fars.is_null());
+        assert_eq!(cfg.blank_penalty, 0.0);
+        assert!(cfg.hotwords_buf.is_null());
+        assert_eq!(cfg.hotwords_buf_size, 0);
+        assert!(cfg.hr.dict_dir.is_null());
+        assert!(cfg.hr.lexicon.is_null());
+        assert!(cfg.hr.rule_fsts.is_null());
+
+        // Nested model config zero/null fields.
+        let m = cfg.model_config;
+        assert!(m.transducer.encoder.is_null());
+        assert!(m.transducer.decoder.is_null());
+        assert!(m.transducer.joiner.is_null());
+        assert!(m.paraformer.encoder.is_null());
+        assert!(m.paraformer.decoder.is_null());
+        assert!(m.zipformer2_ctc.model.is_null());
+        assert!(m.tokens.is_null());
+        assert!(m.provider.is_null());
+        assert_eq!(m.debug, 0);
+        assert!(m.model_type.is_null());
+        assert!(m.modeling_unit.is_null());
+        assert!(m.bpe_vocab.is_null());
+        assert!(m.tokens_buf.is_null());
+        assert_eq!(m.tokens_buf_size, 0);
+        assert!(m.nemo_ctc.model.is_null());
+        assert!(m.t_one_ctc.model.is_null());
     }
 }

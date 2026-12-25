@@ -382,16 +382,6 @@ impl LocalAsrManager {
         engine.transcribe(request)
     }
 
-    /// Resolve and load (or return the cached) [`LocalAsrEngine`] for `model_name`.
-    pub fn get_or_load(
-        &self,
-        model_name: Option<&str>,
-        language_hint: Option<&str>,
-    ) -> Result<Arc<dyn LocalAsrEngine>, LocalAsrError> {
-        let (engine, _guard) = self.acquire_engine(model_name, language_hint, None)?;
-        Ok(engine)
-    }
-
     fn resolve_load_plan(
         &self,
         model_name: Option<&str>,
@@ -549,9 +539,16 @@ impl LocalAsrManager {
             if cancel_flag.is_some_and(|f| f.load(Ordering::Acquire)) {
                 return Err(LocalAsrError::Cancelled);
             }
-            if self.cached_engine_or_gen(key).is_ok() {
-                drop(load_guard);
-                continue;
+            match self.cached_engine_or_gen(key) {
+                Ok(_) => {
+                    drop(load_guard);
+                    continue;
+                }
+                Err(current_gen) if current_gen != expected_gen => {
+                    drop(load_guard);
+                    return Err(LocalAsrError::Cancelled);
+                }
+                Err(_) => {}
             }
 
             // Wait for any in-flight `transcribe()` calls to drop their `Arc` before evicting
@@ -563,6 +560,12 @@ impl LocalAsrManager {
 
             let evicted = {
                 let mut guard = self.active.lock().unwrap_or_else(|e| e.into_inner());
+                if guard.generation != expected_gen {
+                    drop(guard);
+                    drop(write_guard);
+                    drop(load_guard);
+                    return Err(LocalAsrError::Cancelled);
+                }
                 guard.slot.take()
             };
             // Drop native model weights outside `self.active` lock before allocating new ones.
@@ -718,15 +721,15 @@ mod tests {
         let mgr = LocalAsrManager::with_cache(&dir, ModelCache::new(dir.join("models"), None));
 
         assert!(matches!(
-            mgr.get_or_load(Some("no-such-model"), None),
+            mgr.acquire_engine(Some("no-such-model"), None, None),
             Err(LocalAsrError::UnknownModel(_))
         ));
         assert!(matches!(
-            mgr.get_or_load(Some("nemotron-streaming"), None),
+            mgr.acquire_engine(Some("nemotron-streaming"), None, None),
             Err(LocalAsrError::InvalidModel(_))
         ));
         assert!(matches!(
-            mgr.get_or_load(Some("turbo"), None),
+            mgr.acquire_engine(Some("turbo"), None, None),
             Err(LocalAsrError::ModelNotDownloaded(_))
         ));
 
