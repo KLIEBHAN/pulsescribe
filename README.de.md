@@ -17,7 +17,7 @@ Hotkey drücken, sprechen, loslassen – Text erscheint. Das war's.
 - **Echtzeit-Streaming** – ~300 ms Latenz mit Deepgram-Live-WebSockets
 - **Live-Text offline** – native Rust-Offline-ASR auf macOS und Windows (Apple Neural Engine CoreML für Parakeet, Metal/CPU `whisper-rs` und `sherpa-onnx`) zeigt Live-Text im Overlay mit dem aktiven Modell ohne Zusatz-RAM oder über ein optionales Nemotron-Streaming-Modell mit jedem lokalen Modell
 - **Mehrere Provider** – Deepgram, OpenAI, Groq, eigene OpenAI-kompatible Server (`openai_compatible`) oder vollständig lokale Offline-Modelle
-- **LLM-Nachbearbeitung** – Transkriptionen bereinigen mit Groq, OpenAI, OpenRouter oder Gemini
+- **LLM-Nachbearbeitung** – Transkriptionen bereinigen mit Groq, OpenAI, OpenRouter, Gemini oder eigenen OpenAI-kompatiblen Servern (`openai_compatible`)
 - **Kontext-Awareness** – Passt den Schreibstil an die aktive App an (E-Mail, Chat, Code)
 - **Visuelles Feedback** – Natives GPU-gerendertes Overlay zeigt Status, Pegel, Live-Text sowie Fehler beim Einfügen oder Kopieren
 - **Audiodateien & Verlauf** – Bestehende Audiodateien direkt im Tray-Menü (**Audiodatei transkribieren…**), im Finder (**Öffnen mit → PulseScribe**) oder per CLI transkribieren, das letzte Diktat über **Letztes Transkript kopieren** sichern und frühere Diktate unter **Einstellungen → Verlauf** durchsuchen

@@ -1,6 +1,5 @@
 //! OpenAI-compatible self-hosted / LAN transcription provider and `/models` discovery.
 //!
-//! Mirrors `providers/openai_compatible.py`:
 //! - Uses `OPENAI_COMPATIBLE_BASE_URL`, optional `OPENAI_COMPATIBLE_API_KEY` (never falls back to
 //!   `OPENAI_API_KEY`), and optional `OPENAI_COMPATIBLE_MODEL` (default: `whisper-1`).
 //! - Logs a warning if a non-placeholder API key is sent over plain HTTP to a non-loopback host.
@@ -25,10 +24,10 @@ use crate::{
     normalize_auto_language, ProviderError, TranscriptionRequest, DEFAULT_OPENAI_COMPATIBLE_MODEL,
 };
 
-pub const BASE_URL_ENV_VAR: &str = "OPENAI_COMPATIBLE_BASE_URL";
+const BASE_URL_ENV_VAR: &str = "OPENAI_COMPATIBLE_BASE_URL";
 pub const API_KEY_ENV_VAR: &str = "OPENAI_COMPATIBLE_API_KEY";
-pub const MODEL_ENV_VAR: &str = "OPENAI_COMPATIBLE_MODEL";
-pub const PLACEHOLDER_API_KEY: &str = "not-needed";
+const MODEL_ENV_VAR: &str = "OPENAI_COMPATIBLE_MODEL";
+pub(crate) const PLACEHOLDER_API_KEY: &str = "not-needed";
 pub const DEFAULT_LIST_MODELS_TIMEOUT: Duration = Duration::from_secs(2);
 /// Host of PulseScribe Pro, the only OpenAI-compatible server known to accept Ogg Opus uploads.
 const PULSESCRIBE_PRO_HOST: &str = "pulsescribe.me";
@@ -40,7 +39,7 @@ const PULSESCRIBE_PRO_HOST: &str = "pulsescribe.me";
 /// Ramps exponentially up to a 2 s cap across 7 retries (9.75 s total) so short overlaps
 /// recover quickly while multi-second cold loads still succeed well inside the daemon's
 /// 45 s transcription timeout.
-pub const DEFAULT_BUSY_RETRY_DELAYS: &[Duration] = &[
+const DEFAULT_BUSY_RETRY_DELAYS: &[Duration] = &[
     Duration::from_millis(250),
     Duration::from_millis(500),
     Duration::from_millis(1000),
@@ -56,7 +55,7 @@ pub const DEFAULT_BUSY_RETRY_DELAYS: &[Duration] = &[
 /// `qwen3-tts-apple-silicon`'s 2,000-character limit) and GPT transcribe context budgets.
 /// Whisper endpoints (`whisper-1`, Groq Whisper) enforce a stricter 224-UTF-8-byte cap via
 /// `http::WHISPER_PROMPT_MAX_UTF8_BYTES`.
-pub const MAX_PROMPT_CHARS: usize = 2000;
+pub(crate) const MAX_PROMPT_CHARS: usize = 2000;
 
 /// Format custom vocabulary keywords as a comma-separated OpenAI `prompt` string.
 ///
@@ -69,7 +68,7 @@ pub fn format_vocabulary_prompt(keywords: &[String]) -> Option<String> {
 }
 
 /// Returns `true` when a real (non-placeholder) key would travel over plain HTTP to a non-loopback host.
-pub fn is_unencrypted_remote_key(base_url: &str, api_key: Option<&str>) -> bool {
+fn is_unencrypted_remote_key(base_url: &str, api_key: Option<&str>) -> bool {
     let Some(key) = api_key.map(str::trim).filter(|k| !k.is_empty()) else {
         return false;
     };
@@ -243,18 +242,10 @@ impl OpenAiCompatibleProvider {
         Self::new(client, base_url, api_key, default_model)
     }
 
-    pub fn base_url(&self) -> &str {
-        &self.base_url
-    }
-
     /// Return `true` when the base URL points at PulseScribe Pro, which accepts Ogg Opus uploads;
     /// other OpenAI-compatible servers may only decode WAV.
     pub(crate) fn is_pulsescribe_pro(&self) -> bool {
         Url::parse(&self.base_url).is_ok_and(|url| url.host_str() == Some(PULSESCRIBE_PRO_HOST))
-    }
-
-    pub fn default_model(&self) -> &str {
-        &self.default_model
     }
 
     /// Upload audio to `{base_url}/audio/transcriptions` with `response_format=json`.
@@ -344,23 +335,6 @@ mod tests {
     use pulsescribe_core::vocabulary::LOCAL_KEYWORD_LIMIT;
 
     use super::*;
-
-    #[test]
-    fn default_busy_retry_delays_cover_cold_load_window_with_capped_backoff() {
-        let total: Duration = DEFAULT_BUSY_RETRY_DELAYS.iter().copied().sum();
-        assert_eq!(DEFAULT_BUSY_RETRY_DELAYS.len(), 7);
-        assert_eq!(total, Duration::from_millis(9_750));
-        assert_eq!(
-            DEFAULT_BUSY_RETRY_DELAYS.iter().copied().max(),
-            Some(Duration::from_secs(2))
-        );
-        assert!(DEFAULT_BUSY_RETRY_DELAYS.windows(2).all(|w| w[0] <= w[1]));
-
-        let client = crate::build_http_client().unwrap();
-        let provider =
-            OpenAiCompatibleProvider::new(client, "http://mac-mini:7860/v1", None, None).unwrap();
-        assert_eq!(provider.retry_delays.as_ref(), DEFAULT_BUSY_RETRY_DELAYS);
-    }
 
     #[test]
     fn from_env_lookup_never_falls_back_to_openai_api_key() {

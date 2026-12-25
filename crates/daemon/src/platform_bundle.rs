@@ -14,7 +14,7 @@ use pulsescribe_platform::{
 
 /// No-op [`HotkeyRegistration`] used by [`NoopHotkeyBackend`].
 #[derive(Debug, Default)]
-pub struct NoopHotkeyRegistration;
+struct NoopHotkeyRegistration;
 
 impl HotkeyRegistration for NoopHotkeyRegistration {
     fn unregister(&mut self) -> Result<(), PlatformError> {
@@ -90,9 +90,8 @@ impl DaemonPlatform {
         {
             use pulsescribe_platform::windows::{
                 WindowsAppDetector, WindowsClipboard, WindowsHotkeyBackend, WindowsPasteKeySender,
-                WindowsPermissionsChecker, WindowsSoundPlayer,
+                WindowsSoundPlayer,
             };
-            use pulsescribe_platform::CachedPermissionsChecker;
 
             let paste_adapter = TranscriptPasteAdapter::new(
                 Arc::new(WindowsClipboard),
@@ -103,9 +102,7 @@ impl DaemonPlatform {
                 app_detector: Arc::new(WindowsAppDetector::new()),
                 sound: Arc::new(WindowsSoundPlayer::new()),
                 hotkeys: Arc::new(WindowsHotkeyBackend),
-                permissions: Arc::new(CachedPermissionsChecker::new(
-                    WindowsPermissionsChecker::default(),
-                )),
+                permissions: Arc::new(pulsescribe_platform::DefaultPermissionsChecker),
                 clipboard: Arc::new(Mutex::new(paste_adapter)),
                 platform_kind: PlatformKind::Windows,
             }
@@ -113,21 +110,14 @@ impl DaemonPlatform {
 
         #[cfg(not(any(target_os = "macos", target_os = "windows")))]
         {
-            use pulsescribe_platform::{ArboardClipboard, DefaultPermissionsChecker};
+            use pulsescribe_platform::ArboardClipboard;
 
             let paste_adapter = TranscriptPasteAdapter::new(
                 Arc::new(ArboardClipboard),
                 UnavailablePasteKeySender,
                 ClipboardPastePolicy::for_platform(PlatformKind::current(), restore_clipboard),
             );
-            Self {
-                app_detector: Arc::new(NoopAppDetector),
-                sound: Arc::new(NoopSoundPlayer),
-                hotkeys: Arc::new(NoopHotkeyBackend),
-                permissions: Arc::new(DefaultPermissionsChecker),
-                clipboard: Arc::new(Mutex::new(paste_adapter)),
-                platform_kind: PlatformKind::current(),
-            }
+            Self::noop(Arc::new(Mutex::new(paste_adapter)))
         }
     }
 

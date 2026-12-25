@@ -122,7 +122,7 @@ Siehe [NETZWERK.md](NETZWERK.md) für erforderliche Endpunkte, Firewall-Regeln, 
 
 **Automatische Bereinigung:**
 - API-Keys werden niemals im Klartext exportiert – enthalten sind nur ein kurzer maskierter Hinweis (`mask_secret`, z. B. `abc…wxyz` oder `••••`) und Konfigurations-Booleans.
-- Bei `OPENAI_COMPATIBLE_BASE_URL` werden eingebettete Zugangsdaten, Query-Parameter und Fragmente entfernt.
+- Bei `OPENAI_COMPATIBLE_BASE_URL` und `PULSESCRIBE_REFINE_BASE_URL` werden eingebettete Zugangsdaten, Query-Parameter und Fragmente entfernt.
 - Log-Zeilen mit `api_key=`, `bearer `, `authorization:`, `token=`, `sk-` oder `gsk_` werden durch `[REDACTED_LOG_LINE]` ersetzt.
 
 > **Vor dem Teilen prüfen:** Lokale Verzeichnispfade (z. B. Pfade installierter Modelle) und Mikrofonnamen bleiben im JSON enthalten – prüfe die Datei vor einer öffentlichen Weitergabe.
@@ -138,7 +138,7 @@ Siehe [NETZWERK.md](NETZWERK.md) für erforderliche Endpunkte, Firewall-Regeln, 
    ```
 2. **Auto-Paste in sensiblen Abläufen deaktivieren:** **Transkript automatisch einfügen** unter **Einstellungen → Allgemein** ausschalten (oder `PULSESCRIBE_AUTO_PASTE=false`), sodass Text nur in die Zwischenablage kopiert wird.
 3. **Lokalen Transkriptverlauf pflegen:** Sensible Einträge löschen oder `~/.pulsescribe/history.jsonl` unter **Einstellungen → Verlauf → Alle löschen** leeren.
-4. **HTTPS für eigene Server nutzen:** Reines `http://` für `OPENAI_COMPATIBLE_BASE_URL` nur in einem vertrauenswürdigen privaten LAN verwenden.
+4. **HTTPS für eigene Server nutzen:** Reines `http://` für `OPENAI_COMPATIBLE_BASE_URL` und `PULSESCRIBE_REFINE_BASE_URL` nur in einem vertrauenswürdigen privaten LAN verwenden.
 5. **Diagnose-Dateien & Logs vor dem Teilen prüfen** und PulseScribe aktuell halten.
 
 ## Sicherheitsprobleme melden

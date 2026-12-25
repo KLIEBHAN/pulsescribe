@@ -29,7 +29,6 @@ fn results_json(transcript: &str, is_final: bool, from_finalize: bool) -> String
     .to_string()
 }
 
-#[allow(clippy::result_large_err)]
 async fn spawn_ws_server<F, Fut>(
     handler: F,
 ) -> (
@@ -49,6 +48,10 @@ where
     let join = tokio::spawn(async move {
         let (stream, _) = listener.accept().await.unwrap();
         let mut captured = None;
+        #[expect(
+            clippy::result_large_err,
+            reason = "tungstenite Callback requires Result<Response, ErrorResponse>"
+        )]
         let ws = accept_hdr_async(stream, |req: &Request, resp: Response| {
             captured = Some(HandshakeCapture {
                 authorization: req

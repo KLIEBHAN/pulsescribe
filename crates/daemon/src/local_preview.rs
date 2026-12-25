@@ -1,8 +1,8 @@
 //! Periodic live-preview planner and worker using the active local ASR model.
 //!
-//! Mirrors Python's `audio/live_preview.py` (`#167`, `#186`): instead of loading a second
-//! dedicated Nemotron streaming model (~1.9 GB RAM), re-transcribes the running audio window
-//! with the already-loaded local model (CoreML/ANE Parakeet, Whisper Metal, or fast sherpa CPU).
+//! Instead of loading a second dedicated Nemotron streaming model (~1.9 GB RAM), re-transcribes
+//! the running audio window with the already-loaded local model (CoreML/ANE Parakeet, Whisper
+//! Metal, or fast sherpa CPU).
 //!
 //! - While speaking, *draft* passes hold back the incomplete trailing word and space themselves
 //!   adaptively (`max(0.7s, 2 * last_pass)`).
@@ -18,6 +18,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use pulsescribe_audio::rms_f32;
 use pulsescribe_local_asr::trim_leading_trailing_silence;
 use tokio::sync::mpsc::UnboundedSender;
 
@@ -74,12 +75,6 @@ impl PreviewCadence {
         first_draft_secs: FAST_ANE_FIRST_DRAFT_SECS,
         min_draft_interval_secs: FAST_ANE_MIN_DRAFT_INTERVAL_SECS,
     };
-}
-
-impl Default for PreviewCadence {
-    fn default() -> Self {
-        Self::STANDARD
-    }
 }
 
 #[derive(Debug, Clone)]
@@ -161,7 +156,6 @@ pub struct PreviewPass {
 /// Deterministic scheduler deciding when and over which chunks to run the next preview pass.
 #[derive(Debug)]
 pub struct PreviewPlanner {
-    sample_rate: usize,
     speech_threshold: f32,
     pause_samples: usize,
     min_speech_samples: usize,
@@ -186,10 +180,6 @@ pub struct PreviewPlanner {
 }
 
 impl PreviewPlanner {
-    pub fn new(sample_rate: usize, speech_threshold: f32) -> Self {
-        Self::with_cadence(sample_rate, speech_threshold, PreviewCadence::STANDARD)
-    }
-
     pub fn with_cadence(
         sample_rate: usize,
         speech_threshold: f32,
@@ -197,7 +187,6 @@ impl PreviewPlanner {
     ) -> Self {
         let rate = sample_rate.max(1);
         Self {
-            sample_rate: rate,
             speech_threshold,
             pause_samples: (PAUSE_HOLD_SECS * rate as f64) as usize,
             min_speech_samples: (MIN_SPEECH_SECS * rate as f64) as usize,
@@ -291,10 +280,6 @@ impl PreviewPlanner {
         }
     }
 
-    pub fn sample_rate(&self) -> usize {
-        self.sample_rate
-    }
-
     /// End sample offset of the most recently observed non-quiet audio chunk.
     pub fn sound_end(&self) -> usize {
         self.sound_end
@@ -303,7 +288,6 @@ impl PreviewPlanner {
     fn plan(&mut self, draft: bool) -> PreviewPass {
         self.covered_end = self.ends.back().copied().unwrap_or(self.base_sample);
         self.covered_by_draft = draft;
-        self.move_anchor();
         PreviewPass {
             start_chunk: self.anchor,
             end_chunk: self.base_chunk + self.ends.len(),
@@ -411,20 +395,6 @@ fn is_spaceless_script_char(c: char) -> bool {
     )
 }
 
-fn chunk_rms(samples: &[f32]) -> f32 {
-    if samples.is_empty() {
-        return 0.0;
-    }
-    let sum_sq: f64 = samples
-        .iter()
-        .map(|&s| {
-            let v = if s.is_finite() { f64::from(s) } else { 0.0 };
-            v * v
-        })
-        .sum();
-    (sum_sq / samples.len() as f64).sqrt() as f32
-}
-
 /// Parameters for running periodic live-preview passes with the active local model.
 pub struct ActiveModelPreviewParams<'a> {
     pub local: &'a dyn LocalTranscriber,
@@ -472,11 +442,11 @@ pub fn run_active_model_preview_worker(params: ActiveModelPreviewParams<'_>) {
         }
         match rx.recv_timeout(WORKER_POLL_INTERVAL) {
             Ok(first) => {
-                let rms = chunk_rms(&first);
+                let rms = rms_f32(&first);
                 planner.observe(first.len(), rms);
                 chunks.push_back(first);
                 while let Ok(more) = rx.try_recv() {
-                    let rms = chunk_rms(&more);
+                    let rms = rms_f32(&more);
                     planner.observe(more.len(), rms);
                     chunks.push_back(more);
                 }
@@ -516,13 +486,6 @@ pub fn run_active_model_preview_worker(params: ActiveModelPreviewParams<'_>) {
             break;
         }
 
-        // Release chunks older than the sliding window anchor so long dictations stay bounded.
-        while base_chunk < pass.start_chunk {
-            if chunks.pop_front().is_none() {
-                break;
-            }
-            base_chunk += 1;
-        }
         let rel_start = pass.start_chunk.saturating_sub(base_chunk);
         let rel_end = pass.end_chunk.saturating_sub(base_chunk).min(chunks.len());
         if rel_start >= rel_end {
@@ -600,7 +563,7 @@ mod tests {
 
     #[test]
     fn planner_waits_for_speech_and_spaces_draft_passes_adaptively() {
-        let mut planner = PreviewPlanner::new(16_000, 0.002);
+        let mut planner = PreviewPlanner::with_cadence(16_000, 0.002, PreviewCadence::STANDARD);
         // 0.4 s of speech -> below MIN_SPEECH_SECS (0.5 s)
         for _ in 0..4 {
             planner.observe(1_600, 0.05);
@@ -627,7 +590,7 @@ mod tests {
 
     #[test]
     fn planner_triggers_settled_pass_after_pause_and_slides_window_at_quietest_chunk() {
-        let mut planner = PreviewPlanner::new(16_000, 0.002);
+        let mut planner = PreviewPlanner::with_cadence(16_000, 0.002, PreviewCadence::STANDARD);
         // 1.0 s of speech -> draft
         for _ in 0..10 {
             planner.observe(1_600, 0.05);
@@ -657,7 +620,7 @@ mod tests {
 
     #[test]
     fn planner_bounds_retained_metadata_during_long_silence_without_any_pass() {
-        let mut planner = PreviewPlanner::new(16_000, 0.002);
+        let mut planner = PreviewPlanner::with_cadence(16_000, 0.002, PreviewCadence::STANDARD);
         // Simulate 120 seconds of silence (1,200 * 0.1 s chunks) with zero passes scheduled.
         for _ in 0..1_200 {
             planner.observe(1_600, 0.0);

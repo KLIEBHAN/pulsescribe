@@ -1,6 +1,6 @@
 //! Deepgram REST API provider (`nova-3`, `nova-2`) with streaming file upload and vocabulary biasing.
 //!
-//! Mirrors `providers/deepgram.py`. WebSocket live streaming lives in a separate module (PR 2.4).
+//! WebSocket live streaming lives in `deepgram_stream`.
 
 use std::fmt;
 
@@ -19,13 +19,12 @@ use crate::{
     DEFAULT_DEEPGRAM_MODEL,
 };
 
-pub const DEEPGRAM_API_KEY_ENV_VAR: &str = "DEEPGRAM_API_KEY";
+pub(crate) const DEEPGRAM_API_KEY_ENV_VAR: &str = "DEEPGRAM_API_KEY";
 
 /// Build the Deepgram `/v1/listen` URL including model, language/auto-detect, and vocabulary params.
 ///
-/// Matches `providers/deepgram.py`: `nova-3*` uses `keyterm`, older models use `keywords`,
-/// capped at `DEEPGRAM_KEYWORD_LIMIT` (`100`).
-pub fn build_listen_url(
+/// `nova-3*` uses `keyterm`, older models use `keywords`, capped at `DEEPGRAM_KEYWORD_LIMIT` (`100`).
+fn build_listen_url(
     base_url: &str,
     model: &str,
     language: Option<&str>,
@@ -166,10 +165,6 @@ impl DeepgramRestProvider {
             )
         })?;
         Self::new(client, api_key)
-    }
-
-    pub fn default_model(&self) -> &'static str {
-        DEFAULT_DEEPGRAM_MODEL
     }
 
     /// Transcribe an audio file by streaming its raw bytes directly to Deepgram `/v1/listen`.

@@ -1,6 +1,5 @@
-//! OpenAI Audio Transcriptions REST provider (`gpt-4o-transcribe`, `gpt-4o-mini-transcribe`, `whisper-1`).
-//!
-//! Mirrors `providers/openai.py`, including JSON-only response-format mapping for `gpt-4o-*` models.
+//! OpenAI Audio Transcriptions REST provider (`gpt-4o-transcribe`, `gpt-4o-mini-transcribe`, `whisper-1`),
+//! including JSON-only response-format mapping for `gpt-4o-*` models.
 
 use std::fmt;
 
@@ -17,7 +16,7 @@ use crate::{
     DEFAULT_OPENAI_MODEL, OPENAI_API_BASE_URL,
 };
 
-pub const OPENAI_API_KEY_ENV_VAR: &str = "OPENAI_API_KEY";
+pub(crate) const OPENAI_API_KEY_ENV_VAR: &str = "OPENAI_API_KEY";
 
 const JSON_ONLY_MODEL_PREFIXES: &[&str] = &["gpt-4o-transcribe", "gpt-4o-mini-transcribe"];
 const UNSUPPORTED_PROMPT_MODEL_PREFIXES: &[&str] = &["gpt-4o-transcribe-diarize"];
@@ -26,7 +25,7 @@ const UNSUPPORTED_PROMPT_MODEL_PREFIXES: &[&str] = &["gpt-4o-transcribe-diarize"
 ///
 /// `gpt-4o-transcribe-diarize` does not support `prompt`; `gpt-4o-transcribe`,
 /// `gpt-4o-mini-transcribe`, `whisper-1`, and `gpt-transcribe` all accept it.
-pub fn supports_prompt(model: &str) -> bool {
+fn supports_prompt(model: &str) -> bool {
     let normalized = model.trim().to_ascii_lowercase();
     !UNSUPPORTED_PROMPT_MODEL_PREFIXES
         .iter()
@@ -42,7 +41,7 @@ fn prompt_budget_for_model(model: &str) -> PromptBudget {
 }
 
 /// Returns `true` for OpenAI transcription models that only accept `response_format=json`.
-pub fn uses_json_only_response_format(model: &str) -> bool {
+fn uses_json_only_response_format(model: &str) -> bool {
     let normalized = model.trim().to_ascii_lowercase();
     JSON_ONLY_MODEL_PREFIXES
         .iter()
@@ -50,7 +49,7 @@ pub fn uses_json_only_response_format(model: &str) -> bool {
 }
 
 /// Map the requested CLI format to the OpenAI API `response_format` for `model`.
-pub fn resolve_api_response_format(
+fn resolve_api_response_format(
     model: &str,
     requested: ResponseFormat,
 ) -> Result<&'static str, ProviderError> {
@@ -126,10 +125,6 @@ impl OpenAiProvider {
             )
         })?;
         Self::new(client, api_key)
-    }
-
-    pub fn default_model(&self) -> &'static str {
-        DEFAULT_OPENAI_MODEL
     }
 
     /// Transcribe an audio file via OpenAI's `/audio/transcriptions` endpoint.

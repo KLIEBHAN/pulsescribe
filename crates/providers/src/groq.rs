@@ -1,14 +1,13 @@
-//! Groq Whisper REST provider (`whisper-large-v3`, `distil-whisper-large-v3-en`).
-//!
-//! Mirrors `providers/groq.py`: OpenAI-compatible multipart upload with `response_format=text`
-//! and `temperature=0.0` for deterministic output.
+//! Groq Whisper REST provider (`whisper-large-v3`, `distil-whisper-large-v3-en`):
+//! OpenAI-compatible multipart upload with `response_format=text` and `temperature=0.0`
+//! for deterministic output.
 
 use std::fmt;
 
 use reqwest::Client;
 
 use crate::http::{
-    extract_json_or_text_transcript, format_vocabulary_prompt_with_budget, join_base_url,
+    format_vocabulary_prompt_with_budget, join_base_url, parse_json_text_field,
     post_multipart_transcription, read_env_non_empty, redact_url_for_debug, validate_header_secret,
     MultipartTranscriptionParams, PromptBudget, WHISPER_PROMPT_MAX_UTF8_BYTES,
 };
@@ -17,7 +16,7 @@ use crate::{
     GROQ_API_BASE_URL,
 };
 
-pub const GROQ_API_KEY_ENV_VAR: &str = "GROQ_API_KEY";
+pub(crate) const GROQ_API_KEY_ENV_VAR: &str = "GROQ_API_KEY";
 /// Maximum UTF-8 byte length for Groq Whisper `prompt` (provably <= 224 byte-level BPE tokens).
 pub const GROQ_PROMPT_MAX_BYTES: usize = WHISPER_PROMPT_MAX_UTF8_BYTES;
 
@@ -80,10 +79,6 @@ impl GroqProvider {
         Self::new(client, api_key)
     }
 
-    pub fn default_model(&self) -> &'static str {
-        DEFAULT_GROQ_MODEL
-    }
-
     /// Transcribe an audio file via Groq's Whisper API.
     pub async fn transcribe(
         &self,
@@ -126,7 +121,11 @@ impl GroqProvider {
         )
         .await?;
 
-        let result = extract_json_or_text_transcript(Self::NAME, response)?;
+        let result = if response.is_json {
+            parse_json_text_field(Self::NAME, &response.body)?
+        } else {
+            response.body
+        };
         tracing::debug!(
             provider = Self::NAME,
             chars = result.chars().count(),

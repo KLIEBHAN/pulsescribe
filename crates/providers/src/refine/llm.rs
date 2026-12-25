@@ -21,31 +21,31 @@ use crate::http::{
 };
 use crate::openai::OPENAI_API_KEY_ENV_VAR;
 use crate::openai_compatible::{warn_if_unencrypted_remote_key, PLACEHOLDER_API_KEY};
-use crate::refine::context::{detect_context_from_env, resolve_refine_prompt};
+use crate::refine::context::detect_context_from_env;
 use crate::{ProviderError, GROQ_API_BASE_URL, OPENAI_API_BASE_URL};
 
 pub const DEFAULT_REFINE_PROVIDER: RefineProviderKind = RefineProviderKind::Groq;
-pub const DEFAULT_REFINE_MODEL: &str = "openai/gpt-oss-120b";
-pub const DEFAULT_OPENAI_REFINE_MODEL: &str = "gpt-4o-mini";
-pub const DEFAULT_GEMINI_REFINE_MODEL: &str = "gemini-3-flash-preview";
+const DEFAULT_REFINE_MODEL: &str = "openai/gpt-oss-120b";
+const DEFAULT_OPENAI_REFINE_MODEL: &str = "gpt-4o-mini";
+const DEFAULT_GEMINI_REFINE_MODEL: &str = "gemini-3-flash-preview";
 
-pub const OPENROUTER_API_BASE_URL: &str = "https://openrouter.ai/api/v1";
-pub const GEMINI_API_BASE_URL: &str = "https://generativelanguage.googleapis.com/v1beta";
+const OPENROUTER_API_BASE_URL: &str = "https://openrouter.ai/api/v1";
+const GEMINI_API_BASE_URL: &str = "https://generativelanguage.googleapis.com/v1beta";
 
 pub const DEFAULT_REFINE_TIMEOUT: Duration = Duration::from_secs(30);
 
-pub const REFINE_PROVIDER_ENV_VAR: &str = "PULSESCRIBE_REFINE_PROVIDER";
-pub const REFINE_MODEL_ENV_VAR: &str = "PULSESCRIBE_REFINE_MODEL";
+const REFINE_PROVIDER_ENV_VAR: &str = "PULSESCRIBE_REFINE_PROVIDER";
+const REFINE_MODEL_ENV_VAR: &str = "PULSESCRIBE_REFINE_MODEL";
 /// Base URL and optional key of the own server used by `openai_compatible` refinement. Deliberately
 /// separate from `OPENAI_COMPATIBLE_*`, so the transcription key never reaches another host.
 pub const REFINE_BASE_URL_ENV_VAR: &str = "PULSESCRIBE_REFINE_BASE_URL";
 pub const REFINE_API_KEY_ENV_VAR: &str = "PULSESCRIBE_REFINE_API_KEY";
 /// Optional `reasoning_effort` for that server, e.g. `low` or `high`. Unset leaves it to the model.
 pub const REFINE_REASONING_EFFORT_ENV_VAR: &str = "PULSESCRIBE_REFINE_REASONING_EFFORT";
-pub const OPENROUTER_API_KEY_ENV_VAR: &str = "OPENROUTER_API_KEY";
-pub const GEMINI_API_KEY_ENV_VAR: &str = "GEMINI_API_KEY";
-pub const OPENROUTER_PROVIDER_ORDER_ENV_VAR: &str = "OPENROUTER_PROVIDER_ORDER";
-pub const OPENROUTER_ALLOW_FALLBACKS_ENV_VAR: &str = "OPENROUTER_ALLOW_FALLBACKS";
+const OPENROUTER_API_KEY_ENV_VAR: &str = "OPENROUTER_API_KEY";
+const GEMINI_API_KEY_ENV_VAR: &str = "GEMINI_API_KEY";
+const OPENROUTER_PROVIDER_ORDER_ENV_VAR: &str = "OPENROUTER_PROVIDER_ORDER";
+const OPENROUTER_ALLOW_FALLBACKS_ENV_VAR: &str = "OPENROUTER_ALLOW_FALLBACKS";
 
 /// Appended to the resolved refine prompt when the model listens to the recording itself.
 const AUDIO_INPUT_INSTRUCTION: &str = "Das Transkript liegt nicht als Text vor, sondern als \
@@ -185,8 +185,6 @@ pub struct RefineRequest {
     pub model: Option<String>,
     pub prompt: Option<String>,
     pub context: Option<String>,
-    pub frontmost_app: Option<String>,
-    pub voice_commands: bool,
 }
 
 impl RefineRequest {
@@ -196,8 +194,6 @@ impl RefineRequest {
             model: None,
             prompt: None,
             context: None,
-            frontmost_app: None,
-            voice_commands: true,
         }
     }
 
@@ -213,16 +209,6 @@ impl RefineRequest {
 
     pub fn with_context(mut self, context: impl Into<String>) -> Self {
         self.context = Some(context.into());
-        self
-    }
-
-    pub fn with_frontmost_app(mut self, app_name: impl Into<String>) -> Self {
-        self.frontmost_app = Some(app_name.into());
-        self
-    }
-
-    pub fn with_voice_commands(mut self, enabled: bool) -> Self {
-        self.voice_commands = enabled;
         self
     }
 }
@@ -307,7 +293,7 @@ impl LlmRefineProvider {
 
     /// Resolve provider, model, API key, and optional OpenRouter routing from overrides and env.
     ///
-    /// Precedence matches `refine/llm.py`:
+    /// Precedence:
     /// - Provider: `provider_override` > `PULSESCRIBE_REFINE_PROVIDER` > `groq`
     /// - Model: `model_override` > `PULSESCRIBE_REFINE_MODEL` > provider default
     pub fn from_env(
@@ -352,10 +338,6 @@ impl LlmRefineProvider {
 
     pub fn kind(&self) -> RefineProviderKind {
         self.kind
-    }
-
-    pub fn default_model(&self) -> &str {
-        &self.default_model
     }
 
     pub fn with_default_model(mut self, model: impl Into<String>) -> Result<Self, ProviderError> {
@@ -406,18 +388,14 @@ impl LlmRefineProvider {
             if let Some(custom) = request.prompt.as_deref().filter(|p| !p.trim().is_empty()) {
                 custom.to_string()
             } else {
-                let detected = detect_context_from_env(
-                    request.context.as_deref(),
-                    request.frontmost_app.as_deref(),
-                    prompts,
-                );
+                let detected = detect_context_from_env(request.context.as_deref(), None, prompts);
                 tracing::info!(
                     context = detected.context,
                     source = detected.source.as_str(),
                     app = detected.app_name.as_deref().unwrap_or(""),
                     "resolved refine context"
                 );
-                resolve_refine_prompt(None, &detected, prompts, request.voice_commands)
+                prompts.refine_prompt_for_context(detected.context, true)
             };
 
         self.refine_with_prompt(&request.transcript, &instruction, request.model.as_deref())
@@ -672,7 +650,7 @@ fn gemini_thinking_config(model_id: &str) -> Option<Value> {
 }
 
 /// Apply LLM refinement when enabled, gracefully returning the original transcript on any error
-/// or empty LLM response (matching `refine.llm.maybe_refine_transcript`).
+/// or empty LLM response.
 pub async fn maybe_refine(
     provider: Option<&LlmRefineProvider>,
     request: &RefineRequest,
@@ -770,8 +748,8 @@ fn extract_choice_message_text(
 /// Extract text from OpenAI/Groq/OpenRouter message content (`string`, part array, or object).
 ///
 /// Preserves inner whitespace across segmented content parts (`["Hello", " World"]` -> `"Hello World"`)
-/// and trims only the outer boundaries, matching `refine/llm.py::_extract_message_content`.
-pub fn extract_message_content(content: &Value) -> Result<String, String> {
+/// and trims only the outer boundaries.
+fn extract_message_content(content: &Value) -> Result<String, String> {
     extract_message_content_inner(content, true)
 }
 
@@ -812,7 +790,7 @@ fn extract_message_content_inner(content: &Value, strip_outer: bool) -> Result<S
 /// Extract assistant text from an OpenAI `/v1/responses` JSON payload.
 ///
 /// Supports both top-level `"output_text"` and the wire-format `"output"` message array.
-pub fn extract_openai_responses_text(body: &str) -> Result<String, ProviderError> {
+fn extract_openai_responses_text(body: &str) -> Result<String, ProviderError> {
     let parsed: Value =
         serde_json::from_str(body).map_err(|err| ProviderError::InvalidResponse {
             provider: RefineProviderKind::OpenAi.as_str(),
@@ -874,7 +852,7 @@ pub fn extract_openai_responses_text(body: &str) -> Result<String, ProviderError
 }
 
 /// Extract answer text from a Gemini `generateContent` JSON payload, ignoring `thought: true` parts.
-pub fn extract_gemini_text(body: &str) -> Result<String, ProviderError> {
+fn extract_gemini_text(body: &str) -> Result<String, ProviderError> {
     let parsed: Value =
         serde_json::from_str(body).map_err(|err| ProviderError::InvalidResponse {
             provider: RefineProviderKind::Gemini.as_str(),

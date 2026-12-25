@@ -18,7 +18,7 @@ pulsescribe --record --copy
 ```
 
 - **Streams:** Only the final transcript is written to `stdout` (safe for pipes and file redirection); prompts, status notes, warnings, and logs go to `stderr`.
-- **Supported audio formats:** `pulsescribe` accepts `.opus`, `.ogg`, `.oga`, `.mp3`, `.m4a`, `.mp4`, `.aac`, `.wav`, `.flac`, `.webm`, `.mkv`, `.aiff`, and `.caf` without `ffmpeg`. Formats not accepted natively by the selected cloud provider (for example `.opus`, or `.m4a`/`.mp4`/`.webm`/`.ogg` with `openai_compatible`) are transparently transcoded to 16 kHz mono WAV before upload.
+- **Supported audio formats:** `pulsescribe` accepts `.opus`, `.ogg`, `.oga`, `.mp3`, `.mp2`, `.mp1`, `.m4a`, `.mp4`, `.aac`, `.wav`, `.flac`, `.webm`, `.mkv`, `.aiff`, `.aif`, and `.caf` without `ffmpeg`. Formats not accepted natively by the selected cloud provider (for example `.opus`, or `.m4a`/`.mp4`/`.webm`/`.ogg` with `openai_compatible`) are transparently transcoded to 16 kHz mono WAV before upload.
 - **Interactive recording (`--record`):** Prompts on `stderr` (press Enter to start, Enter to stop), captures audio using the default microphone or `PULSESCRIBE_INPUT_DEVICE`, and deletes the private temporary WAV file automatically after transcription.
 
 ## All Options
@@ -134,9 +134,16 @@ pulsescribe --record --refine
 # Explicit provider and model
 pulsescribe --record --refine --refine-provider openai --refine-model gpt-4o
 
+# Own OpenAI-compatible server (requires PULSESCRIBE_REFINE_BASE_URL and --refine-model / PULSESCRIBE_REFINE_MODEL;
+# optional: PULSESCRIBE_REFINE_API_KEY and PULSESCRIBE_REFINE_REASONING_EFFORT)
+PULSESCRIBE_REFINE_BASE_URL=http://localhost:8317/v1 \
+  pulsescribe --record --refine --refine-provider openai_compatible --refine-model my-model
+
 # Override PULSESCRIBE_REFINE=true from .env
 pulsescribe audio.mp3 --no-refine
 ```
+
+When using `--refine-provider openai_compatible`, configure `PULSESCRIBE_REFINE_BASE_URL` (required), a model via `--refine-model` or `PULSESCRIBE_REFINE_MODEL` (required), and optionally `PULSESCRIBE_REFINE_API_KEY` and `PULSESCRIBE_REFINE_REASONING_EFFORT`.
 
 ### Context Modes
 

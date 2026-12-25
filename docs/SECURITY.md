@@ -122,7 +122,7 @@ See [NETWORK.md](NETWORK.md) for required endpoints, firewall rules, proxy behav
 
 **Automatic redaction:**
 - API keys are never exported raw — only a short masked hint (`mask_secret`, e.g. `abc…wxyz` or `••••`) and configured booleans are included.
-- `OPENAI_COMPATIBLE_BASE_URL` strips embedded credentials, query parameters, and fragments.
+- `OPENAI_COMPATIBLE_BASE_URL` and `PULSESCRIBE_REFINE_BASE_URL` strip embedded credentials, query parameters, and fragments.
 - Log lines matching `api_key=`, `bearer `, `authorization:`, `token=`, `sk-`, or `gsk_` are replaced with `[REDACTED_LOG_LINE]`.
 
 > **Review before sharing:** Local directory paths (such as installed model paths) and microphone names remain in the JSON export — review the file before posting it publicly.
@@ -138,7 +138,7 @@ See [NETWORK.md](NETWORK.md) for required endpoints, firewall rules, proxy behav
    ```
 2. **Disable auto-paste in sensitive workflows:** Turn off **Auto-Paste Transcript** in **Settings → General** (or set `PULSESCRIBE_AUTO_PASTE=false`) so text is only copied to the clipboard.
 3. **Manage local transcript history:** Delete sensitive entries or clear `~/.pulsescribe/history.jsonl` under **Settings → History → Clear All**.
-4. **Use HTTPS for own servers:** Only use plain `http://` for `OPENAI_COMPATIBLE_BASE_URL` inside a trusted private LAN.
+4. **Use HTTPS for own servers:** Only use plain `http://` for `OPENAI_COMPATIBLE_BASE_URL` and `PULSESCRIBE_REFINE_BASE_URL` inside a trusted private LAN.
 5. **Review diagnostics & logs before sharing** and keep PulseScribe updated.
 
 ## Reporting Security Issues

@@ -1,7 +1,6 @@
 //! Daemon configuration snapshot, `.env` parsing, and hot-reload tracking.
 //!
-//! Mirrors the settings resolution in `pulsescribe_daemon.py` and `pulsescribe_windows.py`
-//! while keeping all configuration pure and reloadable without global mutable state.
+//! Keeps all configuration pure and reloadable without global mutable state.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -13,7 +12,6 @@ use pulsescribe_core::hotkey::{macos_hotkeys_conflict, windows_hotkeys_conflict}
 use pulsescribe_core::overlay_feedback::ERROR_FEEDBACK_SECONDS;
 use pulsescribe_core::paths::{build_file_signature, AppPaths, FileSignature};
 use pulsescribe_core::preferences::PreferencesStore;
-use pulsescribe_core::transcript_delivery::transcription_time_enabled_from_value;
 use pulsescribe_core::{DaemonErrorCode, DaemonStatusError};
 use pulsescribe_platform::{HotkeyBinding, PlatformKind};
 
@@ -97,10 +95,6 @@ impl RedactedEnv {
         } else {
             self.values.insert(key.into(), trimmed);
         }
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.values.is_empty()
     }
 }
 
@@ -217,7 +211,7 @@ impl LocalPreviewMode {
         }
     }
 
-    /// Canonical `.env` representation matching Python v1 (`true`, `streaming`, `false`).
+    /// Canonical `.env` representation (`true`, `streaming`, `false`).
     pub const fn as_env_str(self) -> &'static str {
         match self {
             Self::ActiveModel => "true",
@@ -357,9 +351,7 @@ impl DaemonConfig {
         let auto_paste = get_bool(env, "PULSESCRIBE_AUTO_PASTE", true);
         let audio_auto_paste = get_bool(env, "PULSESCRIBE_AUDIO_AUTO_PASTE", false);
         let audio_refine = get_bool(env, "PULSESCRIBE_AUDIO_REFINE", false);
-        let show_rtf = transcription_time_enabled_from_value(
-            get_trimmed(env, "PULSESCRIBE_SHOW_RTF").as_deref(),
-        );
+        let show_rtf = get_bool(env, "PULSESCRIBE_SHOW_RTF", false);
         let input_device = get_trimmed(env, "PULSESCRIBE_INPUT_DEVICE");
 
         let hotkeys = resolve_hotkeys_for_platform(env, platform);
