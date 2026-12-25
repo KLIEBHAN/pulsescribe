@@ -432,7 +432,6 @@ async fn batch_openai_plus_groq_refinement_routes_email_context_and_delivers() {
         platform,
         Arc::new(backend.clone()),
         DaemonRuntimeOptions {
-            enable_ipc: false,
             enable_reload_watcher: false,
             ..DaemonRuntimeOptions::default()
         },
@@ -611,7 +610,6 @@ async fn deepgram_streaming_forwards_interims_handles_finalize_and_reuses_warm_s
         platform,
         Arc::new(backend.clone()),
         DaemonRuntimeOptions {
-            enable_ipc: false,
             enable_reload_watcher: false,
             ..DaemonRuntimeOptions::default()
         },
@@ -700,7 +698,6 @@ async fn local_transcriber_missing_key_mic_permission_and_cancel_paths() {
             platform,
             Arc::new(backend.clone()),
             DaemonRuntimeOptions {
-                enable_ipc: false,
                 enable_reload_watcher: false,
                 ..DaemonRuntimeOptions::default()
             },
@@ -765,7 +762,6 @@ async fn local_transcriber_missing_key_mic_permission_and_cancel_paths() {
             platform,
             Arc::new(backend.clone()),
             DaemonRuntimeOptions {
-                enable_ipc: false,
                 enable_reload_watcher: false,
                 ..DaemonRuntimeOptions::default()
             },
@@ -834,7 +830,6 @@ async fn local_transcriber_missing_key_mic_permission_and_cancel_paths() {
             platform,
             Arc::new(backend.clone()),
             DaemonRuntimeOptions {
-                enable_ipc: false,
                 enable_reload_watcher: false,
                 ..DaemonRuntimeOptions::default()
             },
@@ -1068,7 +1063,6 @@ async fn premature_deepgram_close_silent_batch_and_local_cancel_drain() {
             platform,
             Arc::new(backend.clone()),
             DaemonRuntimeOptions {
-                enable_ipc: false,
                 enable_reload_watcher: false,
                 ..DaemonRuntimeOptions::default()
             },
@@ -1134,7 +1128,6 @@ async fn premature_deepgram_close_silent_batch_and_local_cancel_drain() {
             platform,
             Arc::new(backend.clone()),
             DaemonRuntimeOptions {
-                enable_ipc: false,
                 enable_reload_watcher: false,
                 ..DaemonRuntimeOptions::default()
             },
@@ -1207,7 +1200,6 @@ async fn premature_deepgram_close_silent_batch_and_local_cancel_drain() {
             platform,
             Arc::new(backend.clone()),
             DaemonRuntimeOptions {
-                enable_ipc: false,
                 enable_reload_watcher: false,
                 ..DaemonRuntimeOptions::default()
             },
@@ -1559,7 +1551,6 @@ async fn local_mode_streaming_preview_emits_interim_text_and_final_offline_trans
             platform,
             Arc::new(backend.clone()),
             DaemonRuntimeOptions {
-                enable_ipc: false,
                 enable_reload_watcher: false,
                 ..DaemonRuntimeOptions::default()
             },
@@ -1625,7 +1616,6 @@ async fn local_mode_streaming_preview_emits_interim_text_and_final_offline_trans
             platform,
             Arc::new(backend.clone()),
             DaemonRuntimeOptions {
-                enable_ipc: false,
                 enable_reload_watcher: false,
                 ..DaemonRuntimeOptions::default()
             },
@@ -1694,7 +1684,6 @@ async fn local_mode_streaming_preview_emits_interim_text_and_final_offline_trans
             platform,
             Arc::new(backend.clone()),
             DaemonRuntimeOptions {
-                enable_ipc: false,
                 enable_reload_watcher: false,
                 ..DaemonRuntimeOptions::default()
             },
@@ -1765,7 +1754,6 @@ async fn local_mode_streaming_preview_emits_interim_text_and_final_offline_trans
             platform,
             Arc::new(backend.clone()),
             DaemonRuntimeOptions {
-                enable_ipc: false,
                 enable_reload_watcher: false,
                 ..DaemonRuntimeOptions::default()
             },
@@ -1924,7 +1912,6 @@ async fn active_model_settled_preview_is_reused_as_final_transcript_after_pause(
         platform,
         Arc::new(backend.clone()),
         DaemonRuntimeOptions {
-            enable_ipc: false,
             enable_reload_watcher: false,
             ..DaemonRuntimeOptions::default()
         },
@@ -2005,7 +1992,6 @@ async fn active_model_settled_preview_is_not_reused_for_untrimmed_engines() {
         platform,
         Arc::new(backend.clone()),
         DaemonRuntimeOptions {
-            enable_ipc: false,
             enable_reload_watcher: false,
             ..DaemonRuntimeOptions::default()
         },
@@ -2226,7 +2212,6 @@ async fn local_mode_auto_downloads_missing_model_on_preload_and_on_demand() {
         platform,
         Arc::new(backend.clone()),
         DaemonRuntimeOptions {
-            enable_ipc: false,
             enable_reload_watcher: false,
             ..DaemonRuntimeOptions::default()
         },
@@ -2356,7 +2341,6 @@ async fn local_mode_applies_vocabulary_post_correction_before_delivery() {
         platform,
         Arc::new(backend.clone()),
         DaemonRuntimeOptions {
-            enable_ipc: false,
             enable_reload_watcher: false,
             ..DaemonRuntimeOptions::default()
         },
@@ -2519,7 +2503,6 @@ async fn audio_clipboard_mode_skips_transcription_copies_wav_and_deletes_on_clip
         platform,
         Arc::new(backend.clone()),
         DaemonRuntimeOptions {
-            enable_ipc: false,
             enable_reload_watcher: false,
             clipboard_watch_interval: Duration::from_millis(25),
             clipboard_audio_delete_delay: Duration::from_millis(300),
@@ -2738,7 +2721,6 @@ async fn audio_clipboard_mode_cleans_up_temp_file_when_clipboard_write_fails() {
         platform,
         Arc::new(backend.clone()),
         DaemonRuntimeOptions {
-            enable_ipc: false,
             enable_reload_watcher: false,
             ..DaemonRuntimeOptions::default()
         },
@@ -2850,7 +2832,6 @@ async fn daemon_adopts_preserved_clipboard_audio_on_startup_and_deletes_on_chang
         platform,
         Arc::new(backend.clone()),
         DaemonRuntimeOptions {
-            enable_ipc: false,
             enable_reload_watcher: false,
             clipboard_watch_interval: Duration::from_millis(20),
             clipboard_audio_delete_delay: Duration::from_millis(20),
@@ -2936,7 +2917,6 @@ async fn audio_clipboard_auto_paste_pastes_file_and_preserves_until_clipboard_ch
         platform,
         Arc::new(backend.clone()),
         DaemonRuntimeOptions {
-            enable_ipc: false,
             enable_reload_watcher: false,
             clipboard_watch_interval: Duration::from_millis(20),
             clipboard_audio_delete_delay: Duration::from_millis(20),
@@ -3056,7 +3036,6 @@ async fn audio_clipboard_auto_paste_shortcut_failure_keeps_file_tracked_for_manu
         platform,
         Arc::new(backend.clone()),
         DaemonRuntimeOptions {
-            enable_ipc: false,
             enable_reload_watcher: false,
             clipboard_watch_interval: Duration::from_millis(20),
             clipboard_audio_delete_delay: Duration::from_millis(20),
@@ -3225,7 +3204,6 @@ async fn secondary_hotkey_triggers_audio_clipboard_when_primary_mode_is_transcri
         platform,
         Arc::new(backend.clone()),
         DaemonRuntimeOptions {
-            enable_ipc: false,
             enable_reload_watcher: false,
             clipboard_watch_interval: Duration::from_millis(20),
             clipboard_audio_delete_delay: Duration::from_millis(20),
@@ -3376,7 +3354,6 @@ async fn audio_clipboard_keeps_recording_when_microphone_disconnects() {
         platform,
         Arc::new(backend.clone()),
         DaemonRuntimeOptions {
-            enable_ipc: false,
             enable_reload_watcher: false,
             clipboard_watch_interval: Duration::from_millis(10),
             clipboard_audio_delete_delay: Duration::from_secs(60),
@@ -3498,7 +3475,6 @@ async fn run_audio_refine(
         platform,
         Arc::new(backend.clone()),
         DaemonRuntimeOptions {
-            enable_ipc: false,
             enable_reload_watcher: false,
             ..DaemonRuntimeOptions::default()
         },

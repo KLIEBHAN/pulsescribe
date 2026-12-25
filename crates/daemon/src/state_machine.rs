@@ -1,7 +1,7 @@
 //! Pure, deterministic state machine for the unified PulseScribe dictation daemon.
 //!
 //! Coordinates [`AppState`], multi-source [`HoldHotkeyState`], toggle/hold hotkeys,
-//! onboarding test dictations (direct and via File-IPC), stale-run/generation guards,
+//! onboarding test dictations, stale-run/generation guards,
 //! watchdog timeouts, and deferred config reloads without performing OS or network I/O.
 
 use std::path::PathBuf;
@@ -19,13 +19,12 @@ use pulsescribe_platform::{HotkeyEvent, SoundName};
 
 use crate::config::{DaemonTimings, RecordingMode};
 use crate::events::DaemonEvent;
-use crate::ipc::{IpcCommandKind, IpcStatus};
 
 /// Whether a dictation run is a normal user dictation or an isolated onboarding test run.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RunKind {
     Normal,
-    Test { ipc_cmd_id: Option<String> },
+    Test,
 }
 
 /// Metadata for the currently active recording/transcription run.
@@ -46,14 +45,7 @@ pub struct ActiveRun {
 
 impl ActiveRun {
     pub const fn is_test(&self) -> bool {
-        matches!(self.kind, RunKind::Test { .. })
-    }
-
-    pub fn ipc_cmd_id(&self) -> Option<&str> {
-        match &self.kind {
-            RunKind::Normal => None,
-            RunKind::Test { ipc_cmd_id } => ipc_cmd_id.as_deref(),
-        }
+        matches!(self.kind, RunKind::Test)
     }
 }
 
@@ -109,12 +101,6 @@ pub enum DaemonAction {
     SaveHistory {
         text: String,
         target_app: Option<String>,
-    },
-    SendIpcResponse {
-        cmd_id: String,
-        status: IpcStatus,
-        transcript: String,
-        error: Option<String>,
     },
     ScheduleWatchdog {
         run_id: u64,
@@ -306,7 +292,7 @@ impl DaemonStateMachine {
             return self.busy_actions();
         }
         let kind = if is_test {
-            RunKind::Test { ipc_cmd_id: None }
+            RunKind::Test
         } else {
             RunKind::Normal
         };
@@ -350,20 +336,11 @@ impl DaemonStateMachine {
     }
 
     /// Start an isolated test dictation run (no auto-paste, no history entry).
-    pub fn on_start_test(&mut self, ipc_cmd_id: Option<String>) -> Vec<DaemonAction> {
+    pub fn on_start_test(&mut self) -> Vec<DaemonAction> {
         if !self.is_idle_like() {
-            let mut actions = Vec::new();
-            if let Some(cmd_id) = ipc_cmd_id {
-                actions.push(DaemonAction::SendIpcResponse {
-                    cmd_id,
-                    status: IpcStatus::Error,
-                    transcript: String::new(),
-                    error: Some("Already recording or transcribing".to_owned()),
-                });
-            }
-            return actions;
+            return Vec::new();
         }
-        self.start_run(RunKind::Test { ipc_cmd_id }, None, false, false)
+        self.start_run(RunKind::Test, None, false, false)
     }
 
     /// Cancel an active recording or test run, discarding any pending transcript.
@@ -377,47 +354,9 @@ impl DaemonStateMachine {
             DaemonAction::CancelCapture { run_id: run.run_id },
             DaemonAction::CancelWatchdog,
         ];
-        if let Some(cmd_id) = run.ipc_cmd_id() {
-            actions.push(DaemonAction::SendIpcResponse {
-                cmd_id: cmd_id.to_owned(),
-                status: IpcStatus::Stopped,
-                transcript: String::new(),
-                error: None,
-            });
-        }
         self.transition_to(AppState::Idle, None, None, &mut actions);
         self.flush_pending_reload_if_idle(&mut actions);
         actions
-    }
-
-    /// Handle a command polled from `~/.pulsescribe/ipc_command.json`.
-    pub fn on_ipc_command(&mut self, cmd_id: String, kind: IpcCommandKind) -> Vec<DaemonAction> {
-        match kind {
-            IpcCommandKind::StartTest => self.on_start_test(Some(cmd_id)),
-            IpcCommandKind::StopTest => {
-                if self.is_capturing() && self.active_run.as_ref().is_some_and(ActiveRun::is_test) {
-                    self.stop_active_capture()
-                } else {
-                    vec![DaemonAction::SendIpcResponse {
-                        cmd_id,
-                        status: IpcStatus::Stopped,
-                        transcript: String::new(),
-                        error: None,
-                    }]
-                }
-            }
-            IpcCommandKind::OpenSettings => {
-                vec![DaemonAction::PublishEvent(
-                    DaemonEvent::OpenSettingsRequested,
-                )]
-            }
-            IpcCommandKind::Unknown(raw) => vec![DaemonAction::SendIpcResponse {
-                cmd_id,
-                status: IpcStatus::Error,
-                transcript: String::new(),
-                error: Some(format!("Unknown command: {raw}")),
-            }],
-        }
     }
 
     /// Notify the state machine that microphone capture is live for `run_id`.
@@ -436,18 +375,9 @@ impl DaemonStateMachine {
         }
 
         run.capture_ready = true;
-        let ipc_cmd_id = run.ipc_cmd_id().map(ToOwned::to_owned);
         let started_by_hold = run.started_by_hold;
 
         let mut actions = Vec::new();
-        if let Some(cmd_id) = ipc_cmd_id {
-            actions.push(DaemonAction::SendIpcResponse {
-                cmd_id,
-                status: IpcStatus::Recording,
-                transcript: String::new(),
-                error: None,
-            });
-        }
 
         // Guard against any hold release that raced ahead of `on_capture_started`.
         if started_by_hold && self.hold_state.active_source_count() == 0 {
@@ -610,18 +540,9 @@ impl DaemonStateMachine {
         if trimmed.is_empty() {
             let run = self.active_run.take().expect("checked above");
             self.hold_state.reset();
-            if let Some(cmd_id) = run.ipc_cmd_id() {
-                actions.push(DaemonAction::SendIpcResponse {
-                    cmd_id: cmd_id.to_owned(),
-                    status: IpcStatus::Done,
-                    transcript: String::new(),
-                    error: None,
-                });
-            }
             if run.is_test() {
                 actions.push(DaemonAction::PublishEvent(DaemonEvent::TestTranscript {
                     run_id,
-                    ipc_cmd_id: run.ipc_cmd_id().map(ToOwned::to_owned),
                     text: String::new(),
                     error: None,
                 }));
@@ -638,20 +559,11 @@ impl DaemonStateMachine {
         }
 
         if run.is_test() {
-            let run = self.active_run.take().expect("checked above");
+            self.active_run = None;
             self.hold_state.reset();
             let transcript = trimmed.to_owned();
-            if let Some(cmd_id) = run.ipc_cmd_id() {
-                actions.push(DaemonAction::SendIpcResponse {
-                    cmd_id: cmd_id.to_owned(),
-                    status: IpcStatus::Done,
-                    transcript: transcript.clone(),
-                    error: None,
-                });
-            }
             actions.push(DaemonAction::PublishEvent(DaemonEvent::TestTranscript {
                 run_id,
-                ipc_cmd_id: run.ipc_cmd_id().map(ToOwned::to_owned),
                 text: transcript,
                 error: None,
             }));
@@ -857,21 +769,11 @@ impl DaemonStateMachine {
             DaemonAction::CancelCapture { run_id },
             DaemonAction::CancelWatchdog,
         ];
-        let raw_msg = err.to_string();
-        if let Some(cmd_id) = run.ipc_cmd_id() {
-            actions.push(DaemonAction::SendIpcResponse {
-                cmd_id: cmd_id.to_owned(),
-                status: IpcStatus::Error,
-                transcript: String::new(),
-                error: Some(raw_msg.clone()),
-            });
-        }
         if run.is_test() {
             actions.push(DaemonAction::PublishEvent(DaemonEvent::TestTranscript {
                 run_id,
-                ipc_cmd_id: run.ipc_cmd_id().map(ToOwned::to_owned),
                 text: String::new(),
-                error: Some(raw_msg),
+                error: Some(err.to_string()),
             }));
         }
 
@@ -939,7 +841,7 @@ impl DaemonStateMachine {
             return self.busy_actions();
         }
         let kind = if is_test {
-            RunKind::Test { ipc_cmd_id: None }
+            RunKind::Test
         } else {
             RunKind::Normal
         };
@@ -955,7 +857,7 @@ impl DaemonStateMachine {
     ) -> Vec<DaemonAction> {
         let run_id = self.next_run_id;
         self.next_run_id = self.next_run_id.saturating_add(1);
-        let is_test = matches!(kind, RunKind::Test { .. });
+        let is_test = matches!(kind, RunKind::Test);
         let recording_mode = self.resolved_recording_mode(is_test, started_by_secondary);
 
         if started_by_hold {
@@ -997,14 +899,6 @@ impl DaemonStateMachine {
             let run = self.active_run.take().expect("checked above");
             self.hold_state.reset();
             let mut actions = vec![DaemonAction::CancelCapture { run_id: run.run_id }];
-            if let Some(cmd_id) = run.ipc_cmd_id() {
-                actions.push(DaemonAction::SendIpcResponse {
-                    cmd_id: cmd_id.to_owned(),
-                    status: IpcStatus::Stopped,
-                    transcript: String::new(),
-                    error: None,
-                });
-            }
             if run.is_test() {
                 self.transition_to(AppState::Idle, None, None, &mut actions);
                 self.flush_pending_reload_if_idle(&mut actions);
@@ -1287,10 +1181,10 @@ mod tests {
     }
 
     #[test]
-    fn ipc_test_run_bypasses_paste_and_history_and_reports_status() {
+    fn test_run_bypasses_paste_and_history_and_emits_test_transcript() {
         let mut sm = DaemonStateMachine::default();
 
-        let start = sm.on_ipc_command("cmd12345".into(), IpcCommandKind::StartTest);
+        let start = sm.on_start_test();
         let run_id = sm.active_run().unwrap().run_id;
         assert!(start.contains(&DaemonAction::StartCapture {
             run_id,
@@ -1298,26 +1192,13 @@ mod tests {
             recording_mode: RecordingMode::Transcribe,
         }));
 
-        // Concurrent StartTest while active returns IPC error without interrupting current run.
-        let dup = sm.on_ipc_command("cmd99999".into(), IpcCommandKind::StartTest);
-        assert!(dup.iter().any(|a| matches!(
-            a,
-            DaemonAction::SendIpcResponse {
-                cmd_id,
-                status: IpcStatus::Error,
-                ..
-            } if cmd_id == "cmd99999"
-        )));
+        // Concurrent on_start_test while active is ignored without interrupting current run.
+        assert!(sm.on_start_test().is_empty());
 
         let ready = sm.on_capture_started(run_id);
-        assert!(ready.contains(&DaemonAction::SendIpcResponse {
-            cmd_id: "cmd12345".into(),
-            status: IpcStatus::Recording,
-            transcript: String::new(),
-            error: None,
-        }));
+        assert!(ready.contains(&DaemonAction::PlaySound(SoundName::Ready)));
 
-        let _ = sm.on_ipc_command("stop0001".into(), IpcCommandKind::StopTest);
+        let _ = sm.on_stop_recording();
         assert_eq!(sm.state(), AppState::Transcribing);
 
         let done = sm.on_transcript_ready(run_id, "Test eins zwei".into(), Some(0.4));
@@ -1327,12 +1208,13 @@ mod tests {
         assert!(!done
             .iter()
             .any(|a| matches!(a, DaemonAction::SaveHistory { .. })));
-        assert!(done.contains(&DaemonAction::SendIpcResponse {
-            cmd_id: "cmd12345".into(),
-            status: IpcStatus::Done,
-            transcript: "Test eins zwei".into(),
-            error: None,
-        }));
+        assert!(
+            done.contains(&DaemonAction::PublishEvent(DaemonEvent::TestTranscript {
+                run_id,
+                text: "Test eins zwei".into(),
+                error: None,
+            }))
+        );
         assert_eq!(sm.state(), AppState::Done);
     }
 
@@ -1459,18 +1341,9 @@ mod tests {
         let _ = sm.on_loading_finished();
         assert_eq!(sm.state(), AppState::Idle);
 
-        // Normal recording is not interrupted by an external IPC StopTest command.
         let _ = sm.on_start_recording(Some("Notes".into()));
         let run_id = sm.active_run().unwrap().run_id;
         let _ = sm.on_capture_started(run_id);
-        let stop_test = sm.on_ipc_command("ipc-stop".into(), IpcCommandKind::StopTest);
-        assert_eq!(sm.state(), AppState::Listening);
-        assert!(stop_test.contains(&DaemonAction::SendIpcResponse {
-            cmd_id: "ipc-stop".into(),
-            status: IpcStatus::Stopped,
-            transcript: String::new(),
-            error: None,
-        }));
 
         // Premature transcript while still capturing is ignored.
         assert!(sm
@@ -1506,11 +1379,11 @@ mod tests {
         let _ = sm.on_reset_timer(sm.state_generation());
         assert_eq!(sm.state(), AppState::Idle);
 
-        let _ = sm.on_ipc_command("test-empty".into(), IpcCommandKind::StartTest);
+        let _ = sm.on_start_test();
         let test_run_id = sm.active_run().unwrap().run_id;
         let _ = sm.on_capture_started(test_run_id);
         assert!(sm.on_config_reload_requested().is_empty());
-        let _ = sm.on_ipc_command("stop-empty".into(), IpcCommandKind::StopTest);
+        let _ = sm.on_stop_recording();
         let empty_done = sm.on_transcript_ready(test_run_id, "   ".into(), None);
         assert_eq!(sm.state(), AppState::Idle);
         assert!(empty_done.contains(&DaemonAction::ApplyPendingConfigReload));

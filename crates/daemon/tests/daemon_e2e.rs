@@ -1,5 +1,5 @@
 //! End-to-end integration tests for `DaemonRuntime` covering hotkeys, clipboard/paste delivery,
-//! `HistoryStore` persistence, File-IPC wizard round-trips, watchdog timeouts, and config reload.
+//! `HistoryStore` persistence, in-process test dictation round-trips, watchdog timeouts, and config reload.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -14,8 +14,7 @@ use pulsescribe_core::{
 };
 use pulsescribe_daemon::{
     ActiveSession, DaemonConfig, DaemonEvent, DaemonPlatform, DaemonRuntime, DaemonRuntimeOptions,
-    DaemonTimings, DictationBackend, HotkeyCaptureStart, IpcClient, IpcCommandKind, IpcPaths,
-    IpcStatus, PipelineEvent, RELOAD_SIGNAL_FILENAME,
+    DaemonTimings, DictationBackend, HotkeyCaptureStart, PipelineEvent,
 };
 use pulsescribe_platform::{
     AppDetector, DefaultPermissionsChecker, HotkeyBackend, HotkeyBinding, HotkeyCallback,
@@ -280,7 +279,6 @@ async fn hotkey_toggle_delivers_transcript_saves_history_copies_last_and_resets_
         platform,
         Arc::clone(&backend) as Arc<dyn DictationBackend>,
         DaemonRuntimeOptions {
-            enable_ipc: false,
             enable_reload_watcher: false,
             ..DaemonRuntimeOptions::default()
         },
@@ -384,7 +382,6 @@ async fn hotkey_capture_releases_hotkeys_reports_fn_and_restores_them() {
             FakeBackendBehavior::HangAfterStop,
         )),
         DaemonRuntimeOptions {
-            enable_ipc: false,
             enable_reload_watcher: false,
             ..DaemonRuntimeOptions::default()
         },
@@ -439,8 +436,8 @@ async fn hotkey_capture_releases_hotkeys_reports_fn_and_restores_them() {
 }
 
 #[tokio::test]
-async fn file_ipc_wizard_test_roundtrip_and_config_hot_reload() {
-    let dir = TempDir::new("ipc-reload");
+async fn in_process_test_dictation_and_env_config_hot_reload() {
+    let dir = TempDir::new("test-reload");
     let store = Arc::new(PreferencesStore::new(dir.path()));
     fs::write(
         store.paths().env_file(),
@@ -470,11 +467,9 @@ async fn file_ipc_wizard_test_roundtrip_and_config_hot_reload() {
         config,
         platform,
         Arc::new(FakeDictationBackend::new(FakeBackendBehavior::ReturnText(
-            "IPC Test Ok".into(),
+            "Test Ok".into(),
         ))),
         DaemonRuntimeOptions {
-            enable_ipc: true,
-            ipc_poll_interval: Duration::from_millis(20),
             enable_reload_watcher: true,
             reload_poll_interval: Duration::from_millis(50),
             ..DaemonRuntimeOptions::default()
@@ -484,38 +479,34 @@ async fn file_ipc_wizard_test_roundtrip_and_config_hot_reload() {
 
     let handle = runtime.handle();
     let mut events = handle.subscribe();
-    let ipc_paths = IpcPaths::from_app_paths(store.paths());
-    let mut ipc_client = IpcClient::new(ipc_paths.clone());
 
-    let cmd_id = ipc_client.send_command(&IpcCommandKind::StartTest).unwrap();
-    let rec_resp = tokio::time::timeout(Duration::from_secs(2), async {
+    handle.start_test();
+    tokio::time::timeout(Duration::from_secs(2), async {
         loop {
-            if let Some(resp) = ipc_client.poll_response(&cmd_id) {
-                if resp.status == IpcStatus::Recording {
-                    return resp;
-                }
+            if let Ok(DaemonEvent::StateChanged {
+                state: AppState::Recording,
+                ..
+            }) = events.recv().await
+            {
+                break;
             }
-            tokio::time::sleep(Duration::from_millis(15)).await;
         }
     })
     .await
-    .expect("IPC recording status should arrive");
-    assert_eq!(rec_resp.status, IpcStatus::Recording);
+    .expect("test dictation should reach Recording state");
 
-    let _ = ipc_client.send_command(&IpcCommandKind::StopTest).unwrap();
-    let done_resp = tokio::time::timeout(Duration::from_secs(2), async {
+    handle.stop_recording();
+    let (transcript, error) = tokio::time::timeout(Duration::from_secs(2), async {
         loop {
-            if let Some(resp) = ipc_client.poll_response(&cmd_id) {
-                if resp.status == IpcStatus::Done {
-                    return resp;
-                }
+            if let Ok(DaemonEvent::TestTranscript { text, error, .. }) = events.recv().await {
+                return (text, error);
             }
-            tokio::time::sleep(Duration::from_millis(15)).await;
         }
     })
     .await
-    .expect("IPC done status should arrive");
-    assert_eq!(done_resp.transcript, "IPC Test Ok");
+    .expect("TestTranscript event should arrive");
+    assert_eq!(transcript, "Test Ok");
+    assert!(error.is_none());
     assert!(clipboard.lock().unwrap().pasted.is_empty());
 
     fs::write(
@@ -523,7 +514,6 @@ async fn file_ipc_wizard_test_roundtrip_and_config_hot_reload() {
         "PULSESCRIBE_TOGGLE_HOTKEY=ctrl+alt+r\nPULSESCRIBE_HOLD_HOTKEY=ctrl+win\n",
     )
     .unwrap();
-    fs::write(store.paths().config_dir().join(RELOAD_SIGNAL_FILENAME), "1").unwrap();
 
     tokio::time::timeout(Duration::from_secs(2), async {
         loop {
@@ -533,7 +523,7 @@ async fn file_ipc_wizard_test_roundtrip_and_config_hot_reload() {
         }
     })
     .await
-    .expect("ConfigReloaded event should fire");
+    .expect("ConfigReloaded event should fire after .env edit");
 
     assert_eq!(
         handle.config().hotkeys,
@@ -542,8 +532,6 @@ async fn file_ipc_wizard_test_roundtrip_and_config_hot_reload() {
     assert!(hotkeys.registered_bindings().len() >= 2);
 
     runtime.shutdown().await;
-    assert!(!ipc_paths.command_file.exists());
-    assert!(!ipc_paths.response_file.exists());
     assert!(HistoryStore::new(store.paths().config_dir())
         .get_recent_transcripts(5)
         .is_empty());
@@ -580,7 +568,6 @@ async fn watchdog_timeout_and_mid_capture_failure_cancel_active_sessions_cleanly
         platform,
         Arc::clone(&hang_backend) as Arc<dyn DictationBackend>,
         DaemonRuntimeOptions {
-            enable_ipc: false,
             enable_reload_watcher: false,
             ..DaemonRuntimeOptions::default()
         },
@@ -651,7 +638,6 @@ async fn watchdog_timeout_and_mid_capture_failure_cancel_active_sessions_cleanly
         DaemonPlatform::noop(clipboard),
         Arc::clone(&fail_backend) as Arc<dyn DictationBackend>,
         DaemonRuntimeOptions {
-            enable_ipc: false,
             enable_reload_watcher: false,
             ..DaemonRuntimeOptions::default()
         },

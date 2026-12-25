@@ -84,7 +84,7 @@ pulsescribe/
 │   ├── platform/          # macOS & Windows permissions, clipboard/paste, hotkeys, autostart
 │   ├── providers/         # Deepgram (WebSocket/REST), OpenAI, Groq, OpenAI-compatible, LLM refine
 │   ├── local-asr/         # Offline ASR (FluidAudio CoreML/ANE in swift/, whisper-rs Metal/CPU, sherpa-onnx) + catalog/downloader
-│   ├── daemon/            # Dictation runtime state machine, live preview, preloading, watchdog, IPC
+│   ├── daemon/            # Dictation runtime state machine, live preview, preloading, watchdog
 │   ├── overlay/           # Native 60 FPS macOS NSPanel/CALayer & Windows Direct2D overlays
 │   └── cli/               # Standalone pulsescribe CLI binary
 ├── assets/                # App & tray icons (SVG, ICNS, ICO, template PNG)

@@ -55,7 +55,7 @@ PULSESCRIBE_REFINE_API_KEY=...  # optional; server for `openai_compatible` refin
 
 ### Unix File Permissions & Recommendations
 
-When created or updated by PulseScribe, `~/.pulsescribe/` (and `~/.pulsescribe/logs/`) is enforced as owner-only (`0700` on Unix) and all managed user files (`.env`, `preferences.json`, `prompts.toml`, `history.jsonl`, `vocabulary.json`, `logs/pulsescribe.log`, `diagnostics-*.json`, and daemon IPC files) are created atomically or opened with owner-only permissions (`0600` on Unix; pre-existing directories and files with looser permissions are tightened on the next write).
+When created or updated by PulseScribe, `~/.pulsescribe/` (and `~/.pulsescribe/logs/`) is enforced as owner-only (`0700` on Unix) and all managed user files (`.env`, `preferences.json`, `prompts.toml`, `history.jsonl`, `vocabulary.json`, `logs/pulsescribe.log`, and `diagnostics-*.json`) are created atomically or opened with owner-only permissions (`0600` on Unix; pre-existing directories and files with looser permissions are tightened on the next write).
 
 1. **Restrict manually created `.env` files:** If you create `~/.pulsescribe/.env` manually, set owner-only permissions:
    ```bash
