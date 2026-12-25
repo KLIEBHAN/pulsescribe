@@ -237,6 +237,9 @@ pub trait LocalPreloadObserver: Send + Sync {
     /// Report completion (`Ok(())`) or failure/cancellation (`Err(msg)`) of an automatic download.
     /// An empty error string indicates intentional cancellation (no error banner needed).
     fn on_download_finished(&self, _model_id: &str, _result: Result<(), &str>) {}
+
+    /// Report that the background offline local model finished preloading and is ready in RAM.
+    fn on_preload_ready(&self, _model: Option<&str>) {}
 }
 
 impl LocalPreloadObserver for DaemonHandle {
@@ -1093,16 +1096,24 @@ impl LiveDictationBackend {
 
             match res {
                 Ok(Ok(true)) => {
-                    let mut preload = lock_unpoisoned(&state_for_task.local_preload);
-                    if !preload.shutting_down
-                        && preload.generation == my_gen
-                        && !cancel_for_task.load(Ordering::Acquire)
-                    {
-                        preload.ready = true;
-                        tracing::info!(
-                            model = model_for_log.as_deref().unwrap_or("default"),
-                            "local ASR model preloaded"
-                        );
+                    let observer = {
+                        let mut preload = lock_unpoisoned(&state_for_task.local_preload);
+                        if !preload.shutting_down
+                            && preload.generation == my_gen
+                            && !cancel_for_task.load(Ordering::Acquire)
+                        {
+                            preload.ready = true;
+                            tracing::info!(
+                                model = model_for_log.as_deref().unwrap_or("default"),
+                                "local ASR model preloaded"
+                            );
+                            preload.observer.clone()
+                        } else {
+                            None
+                        }
+                    };
+                    if let Some(observer) = observer {
+                        observer.on_preload_ready(model_for_log.as_deref());
                     }
                 }
                 Ok(Ok(false)) => {
@@ -4361,15 +4372,18 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn connecting_to_a_silent_host_counts_as_unreachable() {
-        // TEST-NET-1 (RFC 5737) is never routed, so this ends in a connect timeout or an
-        // immediate "no route" error. A proxy would answer instead.
-        let client = Client::builder()
-            .no_proxy()
-            .connect_timeout(Duration::from_millis(200))
-            .build()
-            .unwrap();
-        let err = client.get("http://192.0.2.1:9/").send().await.unwrap_err();
+    async fn connecting_to_a_closed_loopback_port_counts_as_unreachable() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        drop(listener);
+
+        let client = Client::builder().no_proxy().build().unwrap();
+        let err = client
+            .get(format!("http://{addr}/"))
+            .send()
+            .await
+            .unwrap_err();
+        assert!(err.is_connect(), "expected connect error, got: {err}");
         assert_eq!(
             classify_refine_failure(&ProviderError::Http(err)),
             RefineFailure::Unreachable
@@ -4377,31 +4391,57 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn silent_loopback_response_after_connect_counts_as_timed_out() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (release_tx, release_rx) = oneshot::channel::<()>();
+        let server = tokio::spawn(async move {
+            if let Ok((_socket, _)) = listener.accept().await {
+                let _ = release_rx.await;
+            }
+        });
+
+        let client = Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_millis(80))
+            .build()
+            .unwrap();
+        let err = client
+            .get(format!("http://{addr}/"))
+            .send()
+            .await
+            .unwrap_err();
+        let _ = release_tx.send(());
+        let _ = server.await;
+
+        assert!(
+            err.is_timeout() && !err.is_connect(),
+            "expected read timeout, got: {err}"
+        );
+        assert_eq!(
+            classify_refine_failure(&ProviderError::Http(err)),
+            RefineFailure::TimedOut
+        );
+    }
+
+    #[tokio::test]
     async fn transcribe_audio_file_decodes_opus_for_local_model_and_applies_vocabulary() {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let tmp = std::env::temp_dir().join(format!(
-            "pulsescribe-file-local-test-{}-{nanos}",
-            std::process::id()
-        ));
-        fs::create_dir_all(&tmp).unwrap();
-        let opus_path = tmp.join("voice.opus");
+        let tmp = tempfile::tempdir().unwrap();
+        let opus_path = tmp.path().join("voice.opus");
         fs::write(
             &opus_path,
             encode_ogg_opus_16k_mono(&vec![0.1_f32; 1600]).unwrap(),
         )
         .unwrap();
         fs::write(
-            tmp.join("vocabulary.json"),
+            tmp.path().join("vocabulary.json"),
             r#"{"keywords":["PulseScribe"]}"#,
         )
         .unwrap();
 
         let seen_samples = Arc::new(Mutex::new(0usize));
         let backend = LiveDictationBackend::with_components(
-            &tmp,
+            tmp.path(),
             Arc::new(StubPermissions),
             Arc::new(CpalAudioSourceFactory),
             Some(Arc::new(StubLocalTranscriber {
@@ -4465,140 +4505,14 @@ mod tests {
             cancelled_on_refine,
             Err(FileTranscriptionError::Cancelled)
         ));
-
-        let _ = fs::remove_dir_all(&tmp);
     }
 
-    async fn read_until_crlf(
-        stream: &mut tokio::net::TcpStream,
-        buf: &mut Vec<u8>,
-        cursor: usize,
-        label: &str,
-    ) -> usize {
-        use tokio::io::AsyncReadExt;
-
-        let mut tmp = [0_u8; 8192];
-        loop {
-            if let Some(rel) = buf[cursor..].windows(2).position(|w| w == b"\r\n") {
-                return cursor + rel;
-            }
-            let n = stream.read(&mut tmp).await.unwrap();
-            assert!(n > 0, "unexpected EOF while reading {label}");
-            buf.extend_from_slice(&tmp[..n]);
-        }
-    }
-
-    /// Read one complete HTTP/1.1 request (headers + full `Content-Length` or `chunked` body)
-    /// so mock servers never close a socket with unread upload bytes still in flight (which
-    /// triggers a Winsock TCP RST on Windows).
-    async fn read_complete_http_request(stream: &mut tokio::net::TcpStream) -> (String, Vec<u8>) {
-        use tokio::io::AsyncReadExt;
-
-        let mut raw = Vec::new();
-        let mut tmp = [0_u8; 8192];
-        let header_end = loop {
-            if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
-                break pos;
-            }
-            let n = stream.read(&mut tmp).await.unwrap();
-            assert!(n > 0, "connection closed before HTTP headers completed");
-            raw.extend_from_slice(&tmp[..n]);
-        };
-
-        let header_text = String::from_utf8_lossy(&raw[..header_end]).into_owned();
-        let mut is_chunked = false;
-        let mut content_length = 0_usize;
-        for line in header_text.split("\r\n").skip(1) {
-            if let Some((name, value)) = line.split_once(':') {
-                if name.eq_ignore_ascii_case("transfer-encoding")
-                    && value.to_ascii_lowercase().contains("chunked")
-                {
-                    is_chunked = true;
-                } else if name.eq_ignore_ascii_case("content-length") {
-                    content_length = value.trim().parse().unwrap_or(0);
-                }
-            }
-        }
-
-        let mut body = raw[header_end + 4..].to_vec();
-        if is_chunked {
-            let mut decoded = Vec::new();
-            let mut cursor = 0_usize;
-            loop {
-                let line_end = read_until_crlf(stream, &mut body, cursor, "chunk size").await;
-                let size_str = std::str::from_utf8(&body[cursor..line_end])
-                    .unwrap()
-                    .split(';')
-                    .next()
-                    .unwrap()
-                    .trim();
-                let chunk_size = usize::from_str_radix(size_str, 16).unwrap();
-                cursor = line_end + 2;
-                if chunk_size == 0 {
-                    // Consume optional trailer lines and the final empty CRLF (RFC 9112 §7.1).
-                    loop {
-                        let end = read_until_crlf(stream, &mut body, cursor, "chunk trailer").await;
-                        let empty = end == cursor;
-                        cursor = end + 2;
-                        if empty {
-                            break;
-                        }
-                    }
-                    break;
-                }
-                while body.len() < cursor + chunk_size + 2 {
-                    let n = stream.read(&mut tmp).await.unwrap();
-                    assert!(n > 0, "unexpected EOF while reading chunk payload");
-                    body.extend_from_slice(&tmp[..n]);
-                }
-                decoded.extend_from_slice(&body[cursor..cursor + chunk_size]);
-                cursor += chunk_size + 2;
-            }
-            body = decoded;
-        } else {
-            while body.len() < content_length {
-                let n = stream.read(&mut tmp).await.unwrap();
-                assert!(n > 0, "unexpected EOF reading Content-Length body");
-                body.extend_from_slice(&tmp[..n]);
-            }
-            body.truncate(content_length);
-        }
-
-        (header_text, body)
-    }
-
-    async fn write_http_json_response(stream: &mut tokio::net::TcpStream, status: u16, body: &str) {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-
-        let reason = match status {
-            200 => "OK",
-            503 => "Service Unavailable",
-            _ => "Error",
-        };
-        let resp = format!(
-            "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-            body.len()
-        );
-        let _ = stream.write_all(resp.as_bytes()).await;
-        let _ = stream.flush().await;
-        let _ = stream.shutdown().await;
-        // Wait briefly for client EOF so Windows Winsock performs a clean FIN teardown.
-        let mut drain = [0_u8; 64];
-        let _ = tokio::time::timeout(Duration::from_millis(500), async {
-            while matches!(stream.read(&mut drain).await, Ok(n) if n > 0) {}
-        })
-        .await;
-    }
-
-    fn extract_multipart_file_part<'a>(headers: &str, body: &'a [u8]) -> &'a [u8] {
-        let boundary = headers
-            .split("\r\n")
-            .skip(1)
-            .find_map(|line| {
-                let (k, v) = line.split_once(':')?;
-                if !k.eq_ignore_ascii_case("content-type") {
-                    return None;
-                }
+    fn extract_multipart_file_part(
+        req: &pulsescribe_providers::test_support::CapturedHttpRequest,
+    ) -> &[u8] {
+        let boundary = req
+            .header("content-type")
+            .and_then(|v| {
                 v.split(';').find_map(|param| {
                     let (pk, pv) = param.trim().split_once('=')?;
                     pk.eq_ignore_ascii_case("boundary")
@@ -4606,6 +4520,7 @@ mod tests {
                 })
             })
             .expect("multipart Content-Type must specify boundary");
+        let body = &req.body;
         let delimiter = format!("--{boundary}");
         let delim = delimiter.as_bytes();
         let mut pos = 0_usize;
@@ -4636,41 +4551,21 @@ mod tests {
     #[tokio::test]
     async fn transcribe_audio_file_openai_compatible_transcodes_opus_retries_503_and_passes_large_wav(
     ) {
-        use tokio::net::TcpListener;
-
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        let captured_requests = Arc::new(Mutex::new(Vec::<(String, Vec<u8>)>::new()));
-        let requests_task = Arc::clone(&captured_requests);
+        use pulsescribe_providers::test_support::{spawn_http_sequence_mock, MockHttpResponse};
 
         // Expect 3 requests total:
         // 1. Opus->WAV upload -> HTTP 503 (busy)
         // 2. Opus->WAV retry  -> HTTP 200
         // 3. Large >160 KB WAV direct passthrough -> HTTP 200
-        let server = tokio::spawn(async move {
-            let responses = [
-                (503_u16, r#"{"error":{"message":"Whisper is busy"}}"#),
-                (200_u16, r#"{"text":"Transcribed after 503 retry"}"#),
-                (200_u16, r#"{"text":"Direct large WAV upload"}"#),
-            ];
-            for (status, reply) in responses {
-                let (mut stream, _) = listener.accept().await.unwrap();
-                let req = read_complete_http_request(&mut stream).await;
-                requests_task.lock().unwrap().push(req);
-                write_http_json_response(&mut stream, status, reply).await;
-            }
-        });
+        let (base_url, captured_requests, server) = spawn_http_sequence_mock(vec![
+            MockHttpResponse::error(503, r#"{"error":{"message":"Whisper is busy"}}"#),
+            MockHttpResponse::ok_json(r#"{"text":"Transcribed after 503 retry"}"#),
+            MockHttpResponse::ok_json(r#"{"text":"Direct large WAV upload"}"#),
+        ])
+        .await;
 
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let tmp = std::env::temp_dir().join(format!(
-            "pulsescribe-file-compat-test-{}-{nanos}",
-            std::process::id()
-        ));
-        fs::create_dir_all(&tmp).unwrap();
-        let opus_path = tmp.join("memo.opus");
+        let tmp = tempfile::tempdir().unwrap();
+        let opus_path = tmp.path().join("memo.opus");
         fs::write(
             &opus_path,
             encode_ogg_opus_16k_mono(&vec![0.1_f32; 1600]).unwrap(),
@@ -4679,7 +4574,7 @@ mod tests {
 
         // Build a non-constant 5 s 16 kHz mono WAV (~160 KB, spanning >2 streaming upload chunks)
         // to verify multi-packet uploads drain completely without truncation or Winsock resets.
-        let large_wav_path = tmp.join("long.wav");
+        let large_wav_path = tmp.path().join("long.wav");
         let samples: Vec<f32> = (0..16_000 * 5)
             .map(|i| ((i % 97) as f32 / 97.0) - 0.5)
             .collect();
@@ -4688,7 +4583,7 @@ mod tests {
         assert!(large_wav_bytes.len() > 150_000);
 
         let backend = LiveDictationBackend::with_components(
-            &tmp,
+            tmp.path(),
             Arc::new(StubPermissions),
             Arc::new(CpalAudioSourceFactory),
             None,
@@ -4704,7 +4599,7 @@ mod tests {
         };
         config
             .provider_env
-            .insert("OPENAI_COMPATIBLE_BASE_URL", format!("http://{addr}/v1"));
+            .insert("OPENAI_COMPATIBLE_BASE_URL", base_url);
 
         // 1. Non-passthrough `.opus` transcodes to WAV and recovers from HTTP 503.
         let opus_stages = Arc::new(Mutex::new(Vec::new()));
@@ -4748,25 +4643,23 @@ mod tests {
 
         let requests = captured_requests.lock().unwrap();
         assert_eq!(requests.len(), 3);
-        let attempt0_wav = extract_multipart_file_part(&requests[0].0, &requests[0].1);
-        let attempt1_wav = extract_multipart_file_part(&requests[1].0, &requests[1].1);
+        let attempt0_wav = extract_multipart_file_part(&requests[0]);
+        let attempt1_wav = extract_multipart_file_part(&requests[1]);
         assert_eq!(
             attempt0_wav, attempt1_wav,
             "HTTP 503 retry must upload byte-identical WAV payload"
         );
         assert!(attempt0_wav.starts_with(b"RIFF") && &attempt0_wav[8..12] == b"WAVE");
-        for (_, attempt_body) in &requests[..2] {
-            let text = String::from_utf8_lossy(attempt_body);
+        for attempt in &requests[..2] {
+            let text = attempt.body_text();
             assert!(text.contains(".wav\"") && text.contains("audio/wav"));
         }
-        let direct_wav = extract_multipart_file_part(&requests[2].0, &requests[2].1);
+        let direct_wav = extract_multipart_file_part(&requests[2]);
         assert_eq!(
             direct_wav,
             large_wav_bytes.as_slice(),
             "direct WAV upload must match source file byte-for-byte"
         );
-        assert!(String::from_utf8_lossy(&requests[2].1).contains("filename=\"long.wav\""));
-
-        let _ = fs::remove_dir_all(&tmp);
+        assert!(requests[2].body_text().contains("filename=\"long.wav\""));
     }
 }
