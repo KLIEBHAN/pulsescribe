@@ -4,6 +4,7 @@
 
 use std::fmt;
 
+use pulsescribe_core::env::keys::DEEPGRAM_API_KEY;
 use pulsescribe_core::vocabulary::DEEPGRAM_KEYWORD_LIMIT;
 use reqwest::header::{AUTHORIZATION, CONTENT_LENGTH, CONTENT_TYPE};
 use reqwest::Client;
@@ -12,14 +13,16 @@ use url::Url;
 
 use crate::http::{
     audio_mime_for_path, join_base_url, open_streaming_file_body, read_checked_response,
-    read_env_non_empty, redact_url_for_debug, validate_header_secret,
+    resolve_model, RestEndpointConfig,
 };
 use crate::{
     normalize_auto_language, ProviderError, TranscriptionRequest, DEEPGRAM_API_BASE_URL,
     DEFAULT_DEEPGRAM_MODEL,
 };
 
-pub(crate) const DEEPGRAM_API_KEY_ENV_VAR: &str = "DEEPGRAM_API_KEY";
+const LISTEN_PATH: &[&str] = &["listen"];
+pub(crate) const MISSING_API_KEY_MSG: &str =
+    "DEEPGRAM_API_KEY nicht gesetzt. Registrierung unter https://console.deepgram.com (200$ Startguthaben)";
 
 /// Build the Deepgram `/v1/listen` URL including model, language/auto-detect, and vocabulary params.
 ///
@@ -30,7 +33,7 @@ fn build_listen_url(
     language: Option<&str>,
     keywords: &[String],
 ) -> Result<Url, ProviderError> {
-    let mut url = join_base_url(base_url, &["listen"])?;
+    let mut url = join_base_url(base_url, LISTEN_PATH)?;
     let normalized_lang = normalize_auto_language(language);
     let vocab_param = if model.trim().to_ascii_lowercase().starts_with("nova-3") {
         "keyterm"
@@ -111,17 +114,12 @@ fn extract_transcript(body: &str) -> Result<String, ProviderError> {
 /// Deepgram `/v1/listen` REST provider.
 #[derive(Clone)]
 pub struct DeepgramRestProvider {
-    client: Client,
-    base_url: String,
-    api_key: String,
+    endpoint: RestEndpointConfig,
 }
 
 impl fmt::Debug for DeepgramRestProvider {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("DeepgramRestProvider")
-            .field("base_url", &redact_url_for_debug(&self.base_url))
-            .field("api_key", &"[REDACTED]")
-            .finish_non_exhaustive()
+        self.endpoint.debug_fmt("DeepgramRestProvider", f)
     }
 }
 
@@ -139,32 +137,29 @@ impl DeepgramRestProvider {
         base_url: impl Into<String>,
         api_key: impl Into<String>,
     ) -> Result<Self, ProviderError> {
-        let base_url = base_url.into().trim().to_string();
-        let api_key = api_key.into().trim().to_string();
-        if api_key.is_empty() {
-            return Err(ProviderError::MissingConfig(
-                "DEEPGRAM_API_KEY nicht gesetzt. Registrierung unter https://console.deepgram.com (200$ Startguthaben)"
-                    .to_string(),
-            ));
-        }
-        validate_header_secret(DEEPGRAM_API_KEY_ENV_VAR, &api_key)?;
-        let _ = join_base_url(&base_url, &["listen"])?;
         Ok(Self {
-            client,
-            base_url,
-            api_key,
+            endpoint: RestEndpointConfig::new(
+                client,
+                base_url,
+                LISTEN_PATH,
+                DEEPGRAM_API_KEY,
+                MISSING_API_KEY_MSG,
+                api_key,
+            )?,
         })
     }
 
     /// Create a Deepgram REST provider reading `DEEPGRAM_API_KEY` from the environment.
     pub fn from_env(client: Client) -> Result<Self, ProviderError> {
-        let api_key = read_env_non_empty(DEEPGRAM_API_KEY_ENV_VAR).ok_or_else(|| {
-            ProviderError::MissingConfig(
-                "DEEPGRAM_API_KEY nicht gesetzt. Registrierung unter https://console.deepgram.com (200$ Startguthaben)"
-                    .to_string(),
-            )
-        })?;
-        Self::new(client, api_key)
+        Ok(Self {
+            endpoint: RestEndpointConfig::from_env(
+                client,
+                DEEPGRAM_API_BASE_URL,
+                LISTEN_PATH,
+                DEEPGRAM_API_KEY,
+                MISSING_API_KEY_MSG,
+            )?,
+        })
     }
 
     /// Transcribe an audio file by streaming its raw bytes directly to Deepgram `/v1/listen`.
@@ -172,14 +167,9 @@ impl DeepgramRestProvider {
         &self,
         request: &TranscriptionRequest,
     ) -> Result<String, ProviderError> {
-        let model = request
-            .model
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or(DEFAULT_DEEPGRAM_MODEL);
+        let model = resolve_model(request.model.as_deref(), DEFAULT_DEEPGRAM_MODEL);
         let url = build_listen_url(
-            &self.base_url,
+            &self.endpoint.base_url,
             model,
             request.language.as_deref(),
             &request.keywords,
@@ -199,9 +189,10 @@ impl DeepgramRestProvider {
         );
 
         let response = self
+            .endpoint
             .client
             .post(url)
-            .header(AUTHORIZATION, format!("Token {}", self.api_key))
+            .header(AUTHORIZATION, format!("Token {}", self.endpoint.api_key))
             .header(CONTENT_TYPE, mime)
             .header(CONTENT_LENGTH, file_len)
             .body(body)
