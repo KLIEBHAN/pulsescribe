@@ -142,7 +142,7 @@ impl OggWriter {
 }
 
 /// Ogg page checksum: CRC-32, polynomial 0x04C11DB7, initial value 0, no reflection, no final XOR.
-fn ogg_crc(data: &[u8]) -> u32 {
+pub(crate) fn ogg_crc(data: &[u8]) -> u32 {
     data.iter().fold(0, |crc, &byte| {
         let mut crc = crc ^ (u32::from(byte) << 24);
         for _ in 0..8 {

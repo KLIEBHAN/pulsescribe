@@ -1,26 +1,34 @@
-//! CLI argument definitions and post-`.env` option resolution matching `transcribe.py` and `cli/types.py`.
+//! CLI argument definitions and post-`.env` option resolution.
 
 use std::collections::BTreeMap;
-use std::fmt;
 use std::path::PathBuf;
 use std::str::FromStr;
 
+use clap::builder::{PossibleValuesParser, TypedValueParser};
 use clap::{Parser, ValueEnum};
 use pulsescribe_core::env::parse_bool;
-use pulsescribe_providers::ResponseFormat;
+use pulsescribe_providers::refine::{REFINE_MODEL_ENV_VAR, REFINE_PROVIDER_ENV_VAR};
+use pulsescribe_providers::{RefineProviderKind, ResponseFormat};
 
 use crate::CliError;
 
-pub const MODE_ENV_VAR: &str = "PULSESCRIBE_MODE";
-pub const MODEL_ENV_VAR: &str = "PULSESCRIBE_MODEL";
-pub const LOCAL_MODEL_ENV_VAR: &str = "PULSESCRIBE_LOCAL_MODEL";
-pub const LANGUAGE_ENV_VAR: &str = "PULSESCRIBE_LANGUAGE";
-pub const DEBUG_ENV_VAR: &str = "PULSESCRIBE_DEBUG";
-pub const REFINE_ENV_VAR: &str = "PULSESCRIBE_REFINE";
-pub const REFINE_MODEL_ENV_VAR: &str = "PULSESCRIBE_REFINE_MODEL";
-pub const REFINE_PROVIDER_ENV_VAR: &str = "PULSESCRIBE_REFINE_PROVIDER";
+const MODE_ENV_VAR: &str = "PULSESCRIBE_MODE";
+const MODEL_ENV_VAR: &str = "PULSESCRIBE_MODEL";
+const LOCAL_MODEL_ENV_VAR: &str = "PULSESCRIBE_LOCAL_MODEL";
+const LANGUAGE_ENV_VAR: &str = "PULSESCRIBE_LANGUAGE";
+const DEBUG_ENV_VAR: &str = "PULSESCRIBE_DEBUG";
+const REFINE_ENV_VAR: &str = "PULSESCRIBE_REFINE";
 
-/// Transcription backend mode (`cli/types.py::TranscriptionMode`).
+const RESPONSE_FORMAT_VALUES: [&str; 4] = ["text", "json", "srt", "vtt"];
+const REFINE_PROVIDER_VALUES: [&str; 5] = [
+    "openai",
+    "openrouter",
+    "groq",
+    "gemini",
+    "openai_compatible",
+];
+
+/// Transcription backend mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum TranscriptionMode {
     Openai,
@@ -43,12 +51,6 @@ impl TranscriptionMode {
     }
 }
 
-impl fmt::Display for TranscriptionMode {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.as_str())
-    }
-}
-
 impl FromStr for TranscriptionMode {
     type Err = ();
 
@@ -64,75 +66,7 @@ impl FromStr for TranscriptionMode {
     }
 }
 
-/// Output format (`cli/types.py::ResponseFormat`).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, ValueEnum)]
-pub enum CliResponseFormat {
-    #[default]
-    Text,
-    Json,
-    Srt,
-    Vtt,
-}
-
-impl CliResponseFormat {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Text => "text",
-            Self::Json => "json",
-            Self::Srt => "srt",
-            Self::Vtt => "vtt",
-        }
-    }
-
-    pub const fn into_provider_format(self) -> ResponseFormat {
-        match self {
-            Self::Text => ResponseFormat::Text,
-            Self::Json => ResponseFormat::Json,
-            Self::Srt => ResponseFormat::Srt,
-            Self::Vtt => ResponseFormat::Vtt,
-        }
-    }
-}
-
-/// LLM backend for post-processing (`cli/types.py::RefineProvider`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
-pub enum CliRefineProvider {
-    Openai,
-    Openrouter,
-    Groq,
-    Gemini,
-    #[value(name = "openai_compatible")]
-    OpenaiCompatible,
-}
-
-impl CliRefineProvider {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Openai => "openai",
-            Self::Openrouter => "openrouter",
-            Self::Groq => "groq",
-            Self::Gemini => "gemini",
-            Self::OpenaiCompatible => "openai_compatible",
-        }
-    }
-}
-
-impl FromStr for CliRefineProvider {
-    type Err = ();
-
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        match s.trim().to_ascii_lowercase().as_str() {
-            "openai" => Ok(Self::Openai),
-            "openrouter" => Ok(Self::Openrouter),
-            "groq" => Ok(Self::Groq),
-            "gemini" => Ok(Self::Gemini),
-            "openai_compatible" => Ok(Self::OpenaiCompatible),
-            _ => Err(()),
-        }
-    }
-}
-
-/// Context override for LLM refinement (`cli/types.py::Context`).
+/// Context override for LLM refinement.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum CliContext {
     Email,
@@ -186,8 +120,13 @@ pub struct CliArgs {
     pub language: Option<String>,
 
     /// Ausgabeformat (nur OpenAI)
-    #[arg(long = "format", value_enum, default_value_t = CliResponseFormat::Text)]
-    pub response_format: CliResponseFormat,
+    #[arg(
+        long = "format",
+        default_value_t = ResponseFormat::Text,
+        value_parser = PossibleValuesParser::new(RESPONSE_FORMAT_VALUES)
+            .try_map(|s| s.parse::<ResponseFormat>())
+    )]
+    pub response_format: ResponseFormat,
 
     /// Debug-Logging aktivieren [env: PULSESCRIBE_DEBUG]
     #[arg(long)]
@@ -201,17 +140,28 @@ pub struct CliArgs {
     #[arg(long)]
     pub no_refine: bool,
 
-    /// Modell fuer LLM-Nachbearbeitung (default: openai/gpt-oss-120b) [env: PULSESCRIBE_REFINE_MODEL]
+    /// Modell fuer LLM-Nachbearbeitung (provider-abhaengiger Default) [env: PULSESCRIBE_REFINE_MODEL]
     #[arg(long)]
     pub refine_model: Option<String>,
 
     /// LLM-Provider fuer Nachbearbeitung [env: PULSESCRIBE_REFINE_PROVIDER]
-    #[arg(long, value_enum)]
-    pub refine_provider: Option<CliRefineProvider>,
+    #[arg(
+        long,
+        value_parser = PossibleValuesParser::new(REFINE_PROVIDER_VALUES)
+            .try_map(|s| s.parse::<RefineProviderKind>())
+    )]
+    pub refine_provider: Option<RefineProviderKind>,
 
     /// Kontext fuer LLM-Nachbearbeitung
     #[arg(long, value_enum)]
     pub context: Option<CliContext>,
+}
+
+/// Validated CLI audio input selection (`--record` vs file path).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum AudioSource {
+    Record,
+    File(PathBuf),
 }
 
 /// Fully resolved runtime options after `.env` loading and precedence merging.
@@ -223,22 +173,21 @@ pub struct ResolvedCliOptions {
     pub debug: bool,
     pub refine: bool,
     pub refine_model: Option<String>,
-    pub refine_provider: Option<CliRefineProvider>,
+    pub refine_provider: Option<RefineProviderKind>,
 }
 
 /// Validate audio source selection (`audio` file vs `--record`).
-pub fn validate_audio_source(args: &CliArgs) -> Result<(), CliError> {
-    if !args.record && args.audio.is_none() {
-        return Err(CliError::InvalidArguments(
-            "Entweder Audiodatei oder --record verwenden".to_string(),
-        ));
-    }
-    if args.record && args.audio.is_some() {
-        return Err(CliError::InvalidArguments(
+pub(crate) fn validate_audio_source(args: &CliArgs) -> Result<AudioSource, CliError> {
+    match (args.record, &args.audio) {
+        (true, Some(_)) => Err(CliError::InvalidArguments(
             "Audiodatei und --record schliessen sich aus".to_string(),
-        ));
+        )),
+        (false, None) => Err(CliError::InvalidArguments(
+            "Entweder Audiodatei oder --record verwenden".to_string(),
+        )),
+        (true, None) => Ok(AudioSource::Record),
+        (false, Some(path)) => Ok(AudioSource::File(path.clone())),
     }
-    Ok(())
 }
 
 /// Resolve CLI arguments against the merged process + `.env` map (`CLI > ENV > default`).
@@ -261,7 +210,7 @@ pub fn resolve_cli_options(
     let refine_provider = match args.refine_provider {
         Some(explicit) => Some(explicit),
         None => match non_empty_env(env_map, REFINE_PROVIDER_ENV_VAR) {
-            Some(raw) => Some(raw.parse::<CliRefineProvider>().map_err(|_| {
+            Some(raw) => Some(raw.parse::<RefineProviderKind>().map_err(|_| {
                 CliError::InvalidArguments(format!(
                     "Ungültiger Wert in {REFINE_PROVIDER_ENV_VAR}: '{raw}'. Unterstützt: openai, openrouter, groq, gemini, openai_compatible"
                 ))
@@ -280,8 +229,7 @@ pub fn resolve_cli_options(
     let refine_model =
         resolve_string_opt(args.refine_model.as_deref(), env_map, REFINE_MODEL_ENV_VAR);
 
-    // `--no-refine` always disables refinement (matching `maybe_refine_transcript`),
-    // otherwise `--refine` or `PULSESCRIBE_REFINE` enables it.
+    // `--no-refine` always disables refinement; otherwise `--refine` or `PULSESCRIBE_REFINE` enables it.
     let refine = if args.no_refine {
         false
     } else if args.refine {
@@ -341,17 +289,26 @@ mod tests {
         let resolved = resolve_cli_options(&args, &empty).unwrap();
         assert!(!resolved.refine);
         assert!(!resolved.debug);
+        assert_eq!(args.response_format, ResponseFormat::Text);
 
         let mut env = BTreeMap::new();
         env.insert(MODE_ENV_VAR.to_string(), "groq".to_string());
         env.insert(MODEL_ENV_VAR.to_string(), "whisper-large-v3".to_string());
         env.insert(REFINE_ENV_VAR.to_string(), "true".to_string());
+        env.insert(
+            REFINE_PROVIDER_ENV_VAR.to_string(),
+            "openrouter".to_string(),
+        );
         env.insert(DEBUG_ENV_VAR.to_string(), "1".to_string());
 
         let from_env = resolve_cli_options(&args, &env).unwrap();
         assert_eq!(from_env.mode, TranscriptionMode::Groq);
         assert_eq!(from_env.model.as_deref(), Some("whisper-large-v3"));
         assert!(from_env.refine);
+        assert_eq!(
+            from_env.refine_provider,
+            Some(RefineProviderKind::OpenRouter)
+        );
         assert!(from_env.debug);
 
         // CLI --no-refine overrides PULSESCRIBE_REFINE=true, CLI --mode overrides PULSESCRIBE_MODE.
@@ -360,10 +317,19 @@ mod tests {
             "sample.wav",
             "--mode",
             "openai",
+            "--format",
+            "srt",
+            "--refine-provider",
+            "openai_compatible",
             "--no-refine",
         ]);
+        assert_eq!(override_args.response_format, ResponseFormat::Srt);
         let overridden = resolve_cli_options(&override_args, &env).unwrap();
         assert_eq!(overridden.mode, TranscriptionMode::Openai);
+        assert_eq!(
+            overridden.refine_provider,
+            Some(RefineProviderKind::OpenAiCompatible)
+        );
         assert!(!overridden.refine);
 
         // Local mode prioritizes PULSESCRIBE_LOCAL_MODEL over PULSESCRIBE_MODEL, with CLI highest.
@@ -385,12 +351,21 @@ mod tests {
     }
 
     #[test]
-    fn rejects_invalid_env_mode() {
+    fn rejects_invalid_env_mode_and_cli_enum_values() {
         let args = parse(&["pulsescribe", "sample.wav"]);
         let mut env = BTreeMap::new();
         env.insert(MODE_ENV_VAR.to_string(), "invalid".to_string());
         let err = resolve_cli_options(&args, &env).unwrap_err().to_string();
         assert!(err.contains("PULSESCRIBE_MODE"));
         assert!(err.contains("invalid"));
+
+        assert!(CliArgs::try_parse_from(["pulsescribe", "sample.wav", "--format", "xml"]).is_err());
+        assert!(CliArgs::try_parse_from([
+            "pulsescribe",
+            "sample.wav",
+            "--refine-provider",
+            "unknown"
+        ])
+        .is_err());
     }
 }

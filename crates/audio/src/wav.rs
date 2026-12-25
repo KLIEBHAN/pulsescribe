@@ -82,8 +82,6 @@ impl WavI16StreamWriter {
 }
 
 /// Write normalized `f32` samples as a 16-bit signed PCM WAV file.
-///
-/// Matches Python `soundfile.write(..., subtype="PCM_16")`.
 pub fn write_wav_i16(
     path: &Path,
     samples: &[f32],
@@ -118,7 +116,8 @@ pub fn read_wav(path: &Path) -> Result<AudioBuffer, AudioError> {
 }
 
 /// Read a WAV stream from any `Read` source into normalized `f32` samples.
-pub fn read_wav_reader<R: Read>(reader: R) -> Result<AudioBuffer, AudioError> {
+#[cfg(test)]
+fn read_wav_reader<R: Read>(reader: R) -> Result<AudioBuffer, AudioError> {
     let wav = WavReader::new(reader)?;
     read_samples_from_wav(wav)
 }

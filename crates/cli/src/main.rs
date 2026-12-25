@@ -8,14 +8,13 @@ use std::io;
 use std::process::ExitCode;
 
 use clap::Parser;
-use pulsescribe_cli::args::{resolve_cli_options, CliArgs};
-use pulsescribe_cli::{clipboard, run_cli};
+use pulsescribe_cli::{maybe_run_clipboard_daemon, resolve_cli_options, run_cli, CliArgs};
 use pulsescribe_core::env::{current_process_env, resolve_environment};
 use pulsescribe_core::paths::AppPaths;
 use tracing_subscriber::EnvFilter;
 
 fn main() -> ExitCode {
-    if let Some(code) = clipboard::maybe_run_clipboard_daemon() {
+    if let Some(code) = maybe_run_clipboard_daemon() {
         return code;
     }
 

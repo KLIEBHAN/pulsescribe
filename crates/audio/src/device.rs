@@ -1,7 +1,6 @@
 //! Input audio device discovery, selection heuristics, and platform block-size defaults.
 //!
-//! Mirrors `config.py`'s `get_input_device()` selection priorities and `utils/audio_latency.py`
-//! while querying `cpal` fresh on each call (avoiding PortAudio's stale macOS device cache).
+//! Queries `cpal` fresh on each call to reflect hot-plugged devices immediately.
 
 use cpal::traits::{DeviceTrait, HostTrait};
 use cpal::{BufferSize, Device, StreamConfig, SupportedBufferSize, SupportedStreamConfig};
@@ -9,10 +8,10 @@ use cpal::{BufferSize, Device, StreamConfig, SupportedBufferSize, SupportedStrea
 use crate::AudioError;
 
 /// Environment variable selecting an exact input device name ahead of the system default.
-pub const INPUT_DEVICE_ENV_VAR: &str = "PULSESCRIBE_INPUT_DEVICE";
+const INPUT_DEVICE_ENV_VAR: &str = "PULSESCRIBE_INPUT_DEVICE";
 
-/// Windows low-latency capture block duration in milliseconds (`WINDOWS_AUDIO_BLOCK_MS`).
-pub const WINDOWS_AUDIO_BLOCK_MS: u32 = 20;
+/// Windows low-latency capture block duration in milliseconds.
+const WINDOWS_AUDIO_BLOCK_MS: u32 = 20;
 
 const WINDOWS_OUTPUT_KEYWORDS: &[&str] = &["lautsprecher", "speaker", "output", "monitor"];
 const WINDOWS_MIC_ARRAY_KEYWORDS: &[&str] = &["mikrofonarray", "mic array"];
@@ -34,7 +33,7 @@ pub struct InputDeviceInfo {
 }
 
 /// Read the preferred microphone name from `PULSESCRIBE_INPUT_DEVICE`, if set and non-empty.
-pub fn preferred_device_from_env() -> Option<String> {
+pub(crate) fn preferred_device_from_env() -> Option<String> {
     std::env::var(INPUT_DEVICE_ENV_VAR)
         .ok()
         .map(|value| value.trim().to_string())
@@ -42,18 +41,9 @@ pub fn preferred_device_from_env() -> Option<String> {
 }
 
 /// Return a small Windows capture block size (20 ms) for responsive VAD/overlay feedback.
-pub fn windows_audio_blocksize(sample_rate: u32) -> u32 {
+pub(crate) fn windows_audio_blocksize(sample_rate: u32) -> u32 {
     let frames = (u64::from(sample_rate) * u64::from(WINDOWS_AUDIO_BLOCK_MS)) / 1000;
     u32::try_from(frames).unwrap_or(u32::MAX).max(1)
-}
-
-/// Return the platform-appropriate capture block size in frames.
-pub fn platform_audio_blocksize(sample_rate: u32, default_blocksize: u32) -> u32 {
-    if cfg!(target_os = "windows") {
-        windows_audio_blocksize(sample_rate)
-    } else {
-        default_blocksize.max(1)
-    }
 }
 
 fn contains_any_keyword(name: &str, keywords: &[&str]) -> bool {
@@ -79,12 +69,12 @@ fn is_windows_microphone(name: &str) -> bool {
 
 /// Choose the preferred input device index from an enumerated list.
 ///
-/// Precedence mirrors `config.py::get_input_device()`:
+/// Precedence:
 /// 1. Exact match on `preferred_name` (when non-empty).
 /// 2. Current OS default device (`is_default == true`).
 /// 3. Platform heuristics (Windows: mic array -> microphone -> non-output capture -> first;
 ///    macOS/Linux: named microphone -> first).
-pub fn select_input_device_index(
+fn select_input_device_index(
     devices: &[InputDeviceInfo],
     preferred_name: Option<&str>,
     is_windows: bool,
