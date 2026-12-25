@@ -1444,6 +1444,11 @@ async fn local_preload_coalesces_cancels_on_switch_and_unloads_on_cloud_mode() {
         .await
         .expect("second slow preload should start")
         .unwrap();
+    // Drain any ready notification from step 4's `"turbo"` alias preload (already joined above)
+    // and ensure steps 1-2 never emitted an extra `"parakeet-v3"` ready event.
+    while let Ok(stale) = ready_rx.try_recv() {
+        assert_eq!(stale.as_deref(), Some("turbo"));
+    }
     // Switch to `parakeet-v3` while `large-v3-turbo` is still inside its native loader.
     backend.sync_local_preload_state(&parakeet_cfg);
     let release_clone = Arc::clone(&block_release);
@@ -1457,6 +1462,12 @@ async fn local_preload_coalesces_cancels_on_switch_and_unloads_on_cloud_mode() {
             .await
     );
     assert!(blocked_finished_flag.load(Ordering::SeqCst));
+
+    let second_ready = tokio::time::timeout(Duration::from_secs(2), ready_rx.recv())
+        .await
+        .expect("second parakeet preload should report ready")
+        .unwrap();
+    assert_eq!(second_ready.as_deref(), Some("parakeet-v3"));
 
     backend.shutdown().await;
     // Confirm the duplicate `sync_local_preload_state(&parakeet_cfg)` in step 1 never triggered a
