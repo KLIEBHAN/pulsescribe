@@ -1,5 +1,6 @@
 //! Lazy WebView window lifecycle manager keeping idle memory at 0 WebViews.
 
+#[cfg(target_os = "macos")]
 use std::path::PathBuf;
 
 use pulsescribe_core::UiLanguage;
@@ -37,6 +38,7 @@ pub const UPDATE_STATE_EVENT: &str = "pulsescribe://update-state";
 pub const FILE_TRANSCRIPTION_PROGRESS_EVENT: &str = "pulsescribe://file-transcription-progress";
 
 /// Tells an open Audio File Transcription popup to pick up a file opened from Finder.
+#[cfg(target_os = "macos")]
 pub const AUDIO_FILE_OPENED_EVENT: &str = "pulsescribe://audio-file-opened";
 
 /// Event name pushed to the Audio File Transcription popup when settings, theme, or UI language change.
@@ -113,6 +115,7 @@ pub fn open_or_focus_transcribe_window(app: &AppHandle) -> Result<(), String> {
 /// Transcribe `path` in the Audio File Transcription popup.
 ///
 /// A new popup asks for the file once it has loaded, an open one is told to by the event.
+#[cfg(target_os = "macos")]
 pub fn transcribe_opened_file(app: &AppHandle, path: PathBuf) -> Result<(), String> {
     if let Some(state) = app.try_state::<DesktopState>() {
         state.set_opened_audio_file(path);

@@ -25,7 +25,7 @@ const BUNDLE_IDENTIFIER: &str = "com.kliebhan.pulsescribe";
 /// Detached POSIX shell helper waiting for the running PulseScribe PID to exit,
 /// atomically swapping the verified `.app` bundle with automatic rollback on failure,
 /// and relaunching the updated app.
-#[cfg(any(target_os = "macos", test))]
+#[cfg(target_os = "macos")]
 pub const MAC_SWAP_SCRIPT: &str = r#"trap '' HUP
 pid="$1"; new="$2"; target="$3"; work="$4"; opener="$5"
 i=0
@@ -54,7 +54,7 @@ fi
 /// Detached PowerShell helper waiting for the running PulseScribe PID to exit,
 /// invoking the verified Tauri v2 NSIS installer with `/S /UPDATE /D=<dir>`,
 /// and relaunching `pulsescribe-desktop.exe` even if the installer fails.
-#[cfg(any(target_os = "windows", test))]
+#[cfg(target_os = "windows")]
 pub const WINDOWS_INSTALL_SCRIPT: &str = r#"param([int]$AppPid, [string]$Installer, [string]$Target)
 $ErrorActionPreference = "Stop"
 if (Get-Process -Id $AppPid -ErrorAction SilentlyContinue) {

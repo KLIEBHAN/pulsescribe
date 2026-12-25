@@ -1,14 +1,14 @@
 //! PulseScribe native Tauri v2 desktop shell wiring `DaemonRuntime`, native 60 FPS overlay,
 //! native system tray, lazy Settings/Onboarding WebView, and typed IPC commands.
 
-pub mod changelog;
-pub mod commands;
-pub mod logging;
-pub mod state;
-pub mod tray;
-pub mod update_install;
-pub mod updates;
-pub mod window;
+mod changelog;
+mod commands;
+mod logging;
+mod state;
+mod tray;
+mod update_install;
+mod updates;
+mod window;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -60,7 +60,7 @@ async fn sleep_wall_clock(interval: Duration) {
 }
 
 /// Push an updater state transition to the native tray menu and open Settings WebView.
-pub fn publish_update_state(app: &AppHandle, snapshot: UpdateStateSnapshot) {
+pub(crate) fn publish_update_state(app: &AppHandle, snapshot: UpdateStateSnapshot) {
     let tray_app = app.clone();
     let tray_snapshot = snapshot.clone();
     let _ = app.run_on_main_thread(move || {
@@ -72,12 +72,14 @@ pub fn publish_update_state(app: &AppHandle, snapshot: UpdateStateSnapshot) {
 }
 
 /// Build a callback forwarding every [`UpdateController`] state change to tray + WebView.
-pub fn make_update_listener(app: AppHandle) -> Arc<dyn Fn(UpdateStateSnapshot) + Send + Sync> {
+pub(crate) fn make_update_listener(
+    app: AppHandle,
+) -> Arc<dyn Fn(UpdateStateSnapshot) + Send + Sync> {
     Arc::new(move |snapshot| publish_update_state(&app, snapshot))
 }
 
 /// Spawn a non-blocking update check on Tauri's async runtime (used by tray menu actions).
-pub fn spawn_update_check(app: AppHandle, manual: bool) {
+pub(crate) fn spawn_update_check(app: AppHandle, manual: bool) {
     tauri::async_runtime::spawn(async move {
         let Some(state) = app.try_state::<DesktopState>() else {
             return;
