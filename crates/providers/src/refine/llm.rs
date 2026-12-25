@@ -819,6 +819,27 @@ pub fn extract_openai_responses_text(body: &str) -> Result<String, ProviderError
             detail: format!("invalid JSON response: {err}"),
         })?;
 
+    if parsed
+        .get("status")
+        .and_then(Value::as_str)
+        .is_some_and(|status| status.eq_ignore_ascii_case("incomplete"))
+    {
+        let reason = parsed
+            .get("incomplete_details")
+            .and_then(|details| details.get("reason"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let detail = match reason {
+            Some(reason) => format!("response incomplete ({reason})"),
+            None => "response incomplete".to_string(),
+        };
+        return Err(ProviderError::InvalidResponse {
+            provider: RefineProviderKind::OpenAi.as_str(),
+            detail,
+        });
+    }
+
     let top_level_output_text = parsed.get("output_text").and_then(Value::as_str);
     if let Some(text) = top_level_output_text.filter(|s| !s.trim().is_empty()) {
         return Ok(text.trim().to_string());
@@ -868,6 +889,28 @@ pub fn extract_gemini_text(body: &str) -> Result<String, ProviderError> {
             provider: RefineProviderKind::Gemini.as_str(),
             detail: "Gemini response contains no candidates".to_string(),
         })?;
+
+    if let Some(reason) = candidate
+        .get("finishReason")
+        .and_then(Value::as_str)
+        .map(str::trim)
+    {
+        let detail = match reason.to_ascii_uppercase().as_str() {
+            "MAX_TOKENS" => Some("answer truncated at the model's output limit (MAX_TOKENS)"),
+            "SAFETY" => Some("answer blocked by Gemini safety filter (SAFETY)"),
+            "RECITATION" => Some("answer blocked by Gemini recitation filter (RECITATION)"),
+            "PROHIBITED_CONTENT" => {
+                Some("answer blocked by Gemini content filter (PROHIBITED_CONTENT)")
+            }
+            _ => None,
+        };
+        if let Some(detail) = detail {
+            return Err(ProviderError::InvalidResponse {
+                provider: RefineProviderKind::Gemini.as_str(),
+                detail: detail.to_string(),
+            });
+        }
+    }
 
     let Some(parts) = candidate
         .get("content")
@@ -960,6 +1003,70 @@ mod tests {
 
         let shorthand = json!({ "output_text": " Direkt " }).to_string();
         assert_eq!(extract_openai_responses_text(&shorthand).unwrap(), "Direkt");
+    }
+
+    #[test]
+    fn extract_openai_responses_rejects_incomplete_status() {
+        let with_reason = json!({
+            "status": "incomplete",
+            "incomplete_details": { "reason": "max_output_tokens" },
+            "output_text": "Abgeschnitten"
+        })
+        .to_string();
+        let err = extract_openai_responses_text(&with_reason).unwrap_err();
+        assert!(err.to_string().contains("max_output_tokens"), "{err}");
+
+        let without_reason = json!({
+            "status": "incomplete",
+            "output": [{
+                "type": "message",
+                "content": [{ "type": "output_text", "text": "Teiltext" }]
+            }]
+        })
+        .to_string();
+        let err = extract_openai_responses_text(&without_reason).unwrap_err();
+        assert!(err.to_string().contains("incomplete"), "{err}");
+
+        let completed = json!({
+            "status": "completed",
+            "output_text": "Vollständig."
+        })
+        .to_string();
+        assert_eq!(
+            extract_openai_responses_text(&completed).unwrap(),
+            "Vollständig."
+        );
+    }
+
+    #[test]
+    fn extract_gemini_text_rejects_truncated_and_blocked_finish_reasons() {
+        for (reason, has_content) in [
+            ("MAX_TOKENS", true),
+            ("SAFETY", false),
+            ("RECITATION", true),
+            ("PROHIBITED_CONTENT", false),
+        ] {
+            let candidate = if has_content {
+                json!({
+                    "finishReason": reason,
+                    "content": { "parts": [{ "text": "Teilantwort" }] }
+                })
+            } else {
+                json!({ "finishReason": reason })
+            };
+            let body = json!({ "candidates": [candidate] }).to_string();
+            let err = extract_gemini_text(&body).unwrap_err();
+            assert!(err.to_string().contains(reason), "{reason}: {err}");
+        }
+
+        let ok = json!({
+            "candidates": [{
+                "finishReason": "STOP",
+                "content": { "parts": [{ "text": " Fertig. " }] }
+            }]
+        })
+        .to_string();
+        assert_eq!(extract_gemini_text(&ok).unwrap(), "Fertig.");
     }
 
     #[test]

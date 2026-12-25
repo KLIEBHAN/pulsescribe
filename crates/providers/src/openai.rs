@@ -8,7 +8,7 @@ use reqwest::Client;
 
 use crate::http::{
     format_vocabulary_prompt_with_budget, join_base_url, parse_json_text_field,
-    post_multipart_transcription, read_env_non_empty, validate_header_secret,
+    post_multipart_transcription, read_env_non_empty, redact_url_for_debug, validate_header_secret,
     MultipartTranscriptionParams, PromptBudget, WHISPER_PROMPT_MAX_UTF8_BYTES,
 };
 use crate::openai_compatible::MAX_PROMPT_CHARS;
@@ -79,7 +79,7 @@ pub struct OpenAiProvider {
 impl fmt::Debug for OpenAiProvider {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("OpenAiProvider")
-            .field("base_url", &self.base_url)
+            .field("base_url", &redact_url_for_debug(&self.base_url))
             .field("api_key", &"[REDACTED]")
             .finish_non_exhaustive()
     }

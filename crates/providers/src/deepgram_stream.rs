@@ -29,7 +29,9 @@ use tokio_tungstenite::{connect_async_with_config, MaybeTlsStream, WebSocketStre
 use url::Url;
 
 use crate::deepgram::DEEPGRAM_API_KEY_ENV_VAR;
-use crate::http::{read_env_non_empty, redact_url_for_debug, validate_header_secret};
+use crate::http::{
+    read_env_non_empty, redact_url_for_debug, truncate_chars, validate_header_secret,
+};
 use crate::{normalize_auto_language, ProviderError, DEFAULT_DEEPGRAM_MODEL};
 
 pub const DEEPGRAM_WS_URL: &str = "wss://api.deepgram.com/v1/listen";
@@ -381,9 +383,25 @@ impl DeepgramStreamClient {
                 config.timeouts.connect
             ),
         })?
-        .map_err(|err| ProviderError::WebSocket {
-            provider: Self::NAME,
-            detail: err.to_string(),
+        .map_err(|err| match err {
+            WsError::Http(resp) => {
+                let status = resp.status();
+                let raw = resp
+                    .body()
+                    .as_deref()
+                    .map(|bytes| String::from_utf8_lossy(bytes).trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| status.canonical_reason().unwrap_or_default().to_string());
+                ProviderError::ApiStatus {
+                    provider: Self::NAME,
+                    status: status.as_u16(),
+                    body: truncate_chars(&raw, 512),
+                }
+            }
+            other => ProviderError::WebSocket {
+                provider: Self::NAME,
+                detail: other.to_string(),
+            },
         })?;
 
         Ok(ws)
@@ -467,6 +485,9 @@ pub(crate) async fn run_stream_session(
             }
             maybe_msg = ws.next() => {
                 handle_incoming_message(&mut ws, maybe_msg, &mut state, event_tx.as_ref(), config.timeouts.send_media).await;
+                if state.socket_closed {
+                    connection_usable = false;
+                }
             }
         }
     }
@@ -561,6 +582,9 @@ pub(crate) async fn run_stream_session(
             )
             .await;
         }
+        if state.socket_closed {
+            connection_usable = false;
+        }
     }
 
     // 5. Send CloseStream and bound the WebSocket close handshake (ADR-001).
@@ -647,11 +671,31 @@ async fn handle_incoming_message(
     match maybe_msg {
         Some(Ok(Message::Text(text))) => process_deepgram_text_frame(&text, state, event_tx),
         Some(Ok(Message::Ping(_))) => {
-            let _ = tokio::time::timeout(flush_timeout, ws.flush()).await;
+            let outcome = tokio::time::timeout(flush_timeout, ws.flush()).await;
+            handle_ping_flush_outcome(outcome, state, flush_timeout);
         }
         Some(Ok(Message::Binary(_) | Message::Pong(_) | Message::Frame(_))) => {}
         Some(Ok(Message::Close(_))) | None => state.socket_closed = true,
         Some(Err(err)) => record_transport_error(state, err),
+    }
+}
+
+fn handle_ping_flush_outcome(
+    outcome: Result<Result<(), WsError>, tokio::time::error::Elapsed>,
+    state: &mut SessionState,
+    flush_timeout: Duration,
+) {
+    match outcome {
+        Ok(Ok(())) => {}
+        Ok(Err(err)) => record_transport_error(state, err),
+        Err(_) => {
+            // Dropping an in-progress sink flush leaves the socket unsafe for further writes.
+            state.socket_closed = true;
+            tracing::warn!(
+                timeout_ms = flush_timeout.as_millis(),
+                "Deepgram Ping pong-flush timed out; marking socket closed"
+            );
+        }
     }
 }
 
@@ -821,24 +865,30 @@ pub(crate) fn parse_server_error_message(raw: &str) -> Option<String> {
     extract_error_detail(&parsed)
 }
 
+fn non_empty_trimmed(value: Option<&str>) -> Option<&str> {
+    value.map(str::trim).filter(|s| !s.is_empty())
+}
+
 fn extract_error_detail(frame: &DeepgramStreamFrame) -> Option<String> {
     let is_error_type = frame
         .frame_type
         .as_deref()
         .is_some_and(|t| t.eq_ignore_ascii_case("Error"));
-    if !is_error_type && frame.err_msg.is_none() && frame.err_code.is_none() {
+    let code = non_empty_trimmed(frame.err_code.as_deref());
+    let err_msg = non_empty_trimmed(frame.err_msg.as_deref());
+    if !is_error_type && err_msg.is_none() && code.is_none() {
         return None;
     }
-    let detail = frame
-        .err_msg
-        .as_deref()
-        .or(frame.description.as_deref())
-        .or(frame.message.as_deref())
-        .or(frame.err_code.as_deref())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("Deepgram reported a streaming error");
-    Some(detail.to_string())
+    let message = err_msg
+        .or_else(|| non_empty_trimmed(frame.description.as_deref()))
+        .or_else(|| non_empty_trimmed(frame.message.as_deref()));
+    let detail = match (code, message) {
+        (Some(code), Some(msg)) if !msg.eq_ignore_ascii_case(code) => format!("{code}: {msg}"),
+        (Some(code), _) => code.to_string(),
+        (None, Some(msg)) => msg.to_string(),
+        (None, None) => "Deepgram reported a streaming error".to_string(),
+    };
+    Some(detail)
 }
 
 fn emit_event(tx: Option<&mpsc::Sender<DeepgramStreamEvent>>, event: DeepgramStreamEvent) {
@@ -976,5 +1026,56 @@ mod tests {
         assert!(!debug.contains("pw"));
         assert!(!debug.contains("secret=xyz"));
         assert!(debug.contains("[REDACTED]"));
+    }
+
+    #[test]
+    fn parse_server_error_message_preserves_err_code_and_err_msg() {
+        assert_eq!(
+            parse_server_error_message(
+                r#"{"type":"Error","err_code":"INVALID_AUTH","err_msg":"Invalid credentials"}"#
+            )
+            .as_deref(),
+            Some("INVALID_AUTH: Invalid credentials")
+        );
+        assert_eq!(
+            parse_server_error_message(
+                r#"{"type":"Error","err_code":"INVALID_AUTH","err_msg":"   "}"#
+            )
+            .as_deref(),
+            Some("INVALID_AUTH")
+        );
+        assert_eq!(
+            parse_server_error_message(r#"{"type":"Error","message":"Something failed"}"#)
+                .as_deref(),
+            Some("Something failed")
+        );
+        assert_eq!(
+            parse_server_error_message(r#"{"type":"Results","message":"ignored"}"#),
+            None
+        );
+    }
+
+    #[tokio::test]
+    async fn ping_flush_timeout_and_transport_error_mark_socket_closed() {
+        let mut timeout_state = SessionState::default();
+        let elapsed = tokio::time::timeout(
+            Duration::ZERO,
+            std::future::pending::<Result<(), WsError>>(),
+        )
+        .await;
+        handle_ping_flush_outcome(elapsed, &mut timeout_state, Duration::from_millis(50));
+        assert!(timeout_state.socket_closed);
+
+        let mut error_state = SessionState::default();
+        handle_ping_flush_outcome(
+            Ok(Err(WsError::Io(std::io::Error::new(
+                std::io::ErrorKind::BrokenPipe,
+                "broken pipe",
+            )))),
+            &mut error_state,
+            Duration::from_millis(50),
+        );
+        assert!(error_state.socket_closed);
+        assert!(error_state.transport_error.is_some());
     }
 }

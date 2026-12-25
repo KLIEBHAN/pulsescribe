@@ -4185,6 +4185,30 @@ fn write_private_temp_file(bytes: &[u8], ext: &str) -> Result<TempAudioGuard, Au
     )))
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WsErrorKind {
+    Auth,
+    Timeout,
+    Connection,
+}
+
+fn classify_ws_error(detail: &str) -> WsErrorKind {
+    let lower = detail.to_ascii_lowercase();
+    if lower.contains("401")
+        || lower.contains("403")
+        || lower.contains("unauthorized")
+        || lower.contains("forbidden")
+        || lower.contains("invalid_auth")
+        || lower.contains("invalid credentials")
+    {
+        WsErrorKind::Auth
+    } else if lower.contains("timed out") || lower.contains("timeout") {
+        WsErrorKind::Timeout
+    } else {
+        WsErrorKind::Connection
+    }
+}
+
 fn safe_provider_error_summary(err: &ProviderError) -> String {
     match err {
         ProviderError::MissingConfig(msg) => msg.clone(),
@@ -4198,20 +4222,11 @@ fn safe_provider_error_summary(err: &ProviderError) -> String {
         ProviderError::Http(_) => "HTTP request failed".to_owned(),
         ProviderError::WebSocket {
             provider, detail, ..
-        } => {
-            let lower = detail.to_ascii_lowercase();
-            if lower.contains("401")
-                || lower.contains("403")
-                || lower.contains("unauthorized")
-                || lower.contains("forbidden")
-            {
-                format!("{provider} WebSocket authentication failed")
-            } else if lower.contains("timed out") || lower.contains("timeout") {
-                format!("{provider} WebSocket connection timed out")
-            } else {
-                format!("{provider} WebSocket connection failed")
-            }
-        }
+        } => match classify_ws_error(detail) {
+            WsErrorKind::Auth => format!("{provider} WebSocket authentication failed"),
+            WsErrorKind::Timeout => format!("{provider} WebSocket connection timed out"),
+            WsErrorKind::Connection => format!("{provider} WebSocket connection failed"),
+        },
         ProviderError::InvalidResponse { provider, .. } => {
             format!("{provider} returned an invalid response")
         }
@@ -4264,18 +4279,12 @@ fn map_provider_error(err: &ProviderError) -> DaemonStatusError {
             DaemonStatusError::new(DaemonErrorCode::Timeout, Some(summary))
         }
         ProviderError::WebSocket { detail, .. } => {
-            let lower = detail.to_ascii_lowercase();
-            if lower.contains("401")
-                || lower.contains("403")
-                || lower.contains("unauthorized")
-                || lower.contains("forbidden")
-            {
-                DaemonStatusError::new(DaemonErrorCode::MissingApiKey, Some(summary))
-            } else if lower.contains("timed out") || lower.contains("timeout") {
-                DaemonStatusError::new(DaemonErrorCode::Timeout, Some(summary))
-            } else {
-                DaemonStatusError::new(DaemonErrorCode::Connection, Some(summary))
-            }
+            let code = match classify_ws_error(detail) {
+                WsErrorKind::Auth => DaemonErrorCode::MissingApiKey,
+                WsErrorKind::Timeout => DaemonErrorCode::Timeout,
+                WsErrorKind::Connection => DaemonErrorCode::Connection,
+            };
+            DaemonStatusError::new(code, Some(summary))
         }
         ProviderError::Http(_)
         | ProviderError::ApiStatus { .. }
@@ -4435,6 +4444,46 @@ mod tests {
         let url_detail = mapped_url.detail.unwrap_or_default();
         assert!(url_detail.contains("OPENAI_COMPATIBLE_BASE_URL"));
         assert!(!url_detail.contains("url-secret"));
+    }
+
+    #[test]
+    fn deepgram_invalid_auth_websocket_error_maps_to_missing_api_key() {
+        for detail in [
+            "INVALID_AUTH: Invalid credentials",
+            "INVALID_AUTH",
+            "Invalid credentials",
+        ] {
+            let err = ProviderError::WebSocket {
+                provider: "deepgram",
+                detail: detail.to_owned(),
+            };
+            let mapped = map_provider_error(&err);
+            assert_eq!(mapped.code, DaemonErrorCode::MissingApiKey, "{detail}");
+            assert_eq!(
+                mapped.detail.as_deref(),
+                Some("deepgram WebSocket authentication failed")
+            );
+        }
+
+        let timeout = map_provider_error(&ProviderError::WebSocket {
+            provider: "deepgram",
+            detail: "WebSocket connect timed out after 10s".to_owned(),
+        });
+        assert_eq!(timeout.code, DaemonErrorCode::Timeout);
+        assert_eq!(
+            timeout.detail.as_deref(),
+            Some("deepgram WebSocket connection timed out")
+        );
+
+        let conn = map_provider_error(&ProviderError::WebSocket {
+            provider: "deepgram",
+            detail: "connection reset by peer".to_owned(),
+        });
+        assert_eq!(conn.code, DaemonErrorCode::Connection);
+        assert_eq!(
+            conn.detail.as_deref(),
+            Some("deepgram WebSocket connection failed")
+        );
     }
 
     #[test]

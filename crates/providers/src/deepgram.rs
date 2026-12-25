@@ -12,7 +12,7 @@ use url::Url;
 
 use crate::http::{
     audio_mime_for_path, join_base_url, open_streaming_file_body, read_checked_response,
-    read_env_non_empty, validate_header_secret,
+    read_env_non_empty, redact_url_for_debug, validate_header_secret,
 };
 use crate::{
     normalize_auto_language, ProviderError, TranscriptionRequest, DEEPGRAM_API_BASE_URL,
@@ -120,7 +120,7 @@ pub struct DeepgramRestProvider {
 impl fmt::Debug for DeepgramRestProvider {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("DeepgramRestProvider")
-            .field("base_url", &self.base_url)
+            .field("base_url", &redact_url_for_debug(&self.base_url))
             .field("api_key", &"[REDACTED]")
             .finish_non_exhaustive()
     }
