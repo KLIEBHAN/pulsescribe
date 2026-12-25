@@ -3,9 +3,9 @@
 //! Wires `pulsescribe-core` (`.env`, vocabulary, prompts), `pulsescribe-audio` (`--record`),
 //! `pulsescribe-providers` (cloud transcription + LLM refinement), and `arboard` (`--copy`).
 
-pub mod args;
-pub mod clipboard;
-pub mod record;
+mod args;
+mod clipboard;
+mod record;
 
 use std::collections::BTreeMap;
 use std::io::Write;
@@ -22,13 +22,15 @@ use pulsescribe_core::vocabulary::VocabularyStore;
 use pulsescribe_local_asr::{LocalAsrError, LocalAsrManager, LocalAsrRequest};
 use pulsescribe_providers::{
     build_http_client, maybe_refine, CloudProvider, LlmRefineProvider, ProviderError,
-    RefineRequest, TranscriptionRequest,
+    RefineProviderKind, RefineRequest, ResponseFormat, TranscriptionRequest,
 };
 use thiserror::Error;
 
+pub use crate::args::{resolve_cli_options, CliArgs};
+pub use crate::clipboard::maybe_run_clipboard_daemon;
+
 use crate::args::{
-    resolve_cli_options, validate_audio_source, CliArgs, CliContext, CliRefineProvider,
-    CliResponseFormat, ResolvedCliOptions, TranscriptionMode,
+    validate_audio_source, AudioSource, CliContext, ResolvedCliOptions, TranscriptionMode,
 };
 use crate::record::{record_interactive_wav, TempRecordingGuard};
 
@@ -40,9 +42,6 @@ pub enum CliError {
 
     #[error("Datei nicht gefunden: {0}")]
     FileNotFound(PathBuf),
-
-    #[error("{0}")]
-    UnsupportedMode(String),
 
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
@@ -58,12 +57,11 @@ pub enum CliError {
 }
 
 impl CliError {
-    /// Exit status code matching `transcribe.py` conventions (2 for CLI arg errors, 1 for runtime).
+    /// Exit status code (2 for CLI argument errors, 1 for runtime failures).
     pub const fn exit_code(&self) -> i32 {
         match self {
             Self::InvalidArguments(_) => 2,
             Self::FileNotFound(_)
-            | Self::UnsupportedMode(_)
             | Self::Io(_)
             | Self::Audio(_)
             | Self::Provider(_)
@@ -82,7 +80,7 @@ pub async fn run_cli(
     stderr: &mut dyn Write,
 ) -> Result<String, CliError> {
     let started = Instant::now();
-    validate_audio_source(args)?;
+    let source = validate_audio_source(args)?;
     let resolved = resolve_cli_options(args, env_map)?;
 
     tracing::debug!(
@@ -93,9 +91,9 @@ pub async fn run_cli(
         "resolved CLI options"
     );
 
-    let (audio_path, _temp_guard) = resolve_audio_source(args).await?;
+    let (audio_path, temp_guard) = resolve_audio_source(source).await?;
     let transcript =
-        transcribe_and_maybe_refine(audio_path, _temp_guard, args, &resolved, stderr).await?;
+        transcribe_and_maybe_refine(audio_path, temp_guard, args, resolved, stderr).await?;
 
     writeln!(stdout, "{transcript}")?;
     stdout.flush()?;
@@ -120,35 +118,42 @@ pub async fn run_cli(
     Ok(transcript)
 }
 
-async fn resolve_audio_source(
-    args: &CliArgs,
-) -> Result<(PathBuf, Option<TempRecordingGuard>), CliError> {
-    if args.record {
-        let guard = tokio::task::spawn_blocking(record_interactive_wav)
-            .await
-            .map_err(|err| CliError::Io(std::io::Error::other(err.to_string())))??;
-        let path = guard.path().to_path_buf();
-        return Ok((path, Some(guard)));
-    }
+async fn run_blocking<F, T>(f: F) -> Result<T, CliError>
+where
+    F: FnOnce() -> T + Send + 'static,
+    T: Send + 'static,
+{
+    tokio::task::spawn_blocking(f)
+        .await
+        .map_err(|err| CliError::Io(std::io::Error::other(err.to_string())))
+}
 
-    let path = args.audio.clone().ok_or_else(|| {
-        CliError::InvalidArguments("Entweder Audiodatei oder --record verwenden".to_string())
-    })?;
-    if !path.is_file() {
-        return Err(CliError::FileNotFound(path));
+async fn resolve_audio_source(
+    source: AudioSource,
+) -> Result<(PathBuf, Option<TempRecordingGuard>), CliError> {
+    match source {
+        AudioSource::Record => {
+            let guard = run_blocking(record_interactive_wav).await??;
+            let path = guard.path().to_path_buf();
+            Ok((path, Some(guard)))
+        }
+        AudioSource::File(path) => {
+            if !path.is_file() {
+                return Err(CliError::FileNotFound(path));
+            }
+            Ok((path, None))
+        }
     }
-    Ok((path, None))
 }
 
 async fn transcribe_and_maybe_refine(
     audio_path: PathBuf,
     temp_guard: Option<TempRecordingGuard>,
     args: &CliArgs,
-    resolved: &ResolvedCliOptions,
+    resolved: ResolvedCliOptions,
     stderr: &mut dyn Write,
 ) -> Result<String, CliError> {
-    if resolved.mode != TranscriptionMode::Openai && args.response_format != CliResponseFormat::Text
-    {
+    if resolved.mode != TranscriptionMode::Openai && args.response_format != ResponseFormat::Text {
         let _ = writeln!(
             stderr,
             "Hinweis: --format wird im {}-Modus ignoriert",
@@ -161,10 +166,7 @@ async fn transcribe_and_maybe_refine(
         .unwrap_or_default();
 
     let (transcript, existing_http_client) = if resolved.mode == TranscriptionMode::Local {
-        let decode_result =
-            tokio::task::spawn_blocking(move || decode_file_to_mono_16k(&audio_path))
-                .await
-                .map_err(|err| CliError::Io(std::io::Error::other(err.to_string())))?;
+        let decode_result = run_blocking(move || decode_file_to_mono_16k(&audio_path)).await?;
         // Drop temporary recording immediately after decoding into memory.
         drop(temp_guard);
         let samples_16k = decode_result?;
@@ -176,15 +178,13 @@ async fn transcribe_and_maybe_refine(
             ))
         })?;
         let manager = LocalAsrManager::from_config_dir(paths.config_dir());
-        let model = resolved.model.clone();
+        let model = resolved.model;
         let request = LocalAsrRequest::new(samples_16k)
-            .with_language(resolved.language.clone())
+            .with_language(resolved.language)
             .with_keywords(keywords.clone());
 
         let local_text =
-            tokio::task::spawn_blocking(move || manager.transcribe(model.as_deref(), &request))
-                .await
-                .map_err(|err| CliError::Io(std::io::Error::other(err.to_string())))??;
+            run_blocking(move || manager.transcribe(model.as_deref(), &request)).await??;
         (local_text, None)
     } else {
         let http_client = build_http_client()?;
@@ -200,21 +200,19 @@ async fn transcribe_and_maybe_refine(
                 "transcoding audio locally to 16 kHz mono WAV before cloud upload"
             );
             let decode_path = audio_path;
-            let guard = tokio::task::spawn_blocking(move || transcode_to_private_wav(&decode_path))
-                .await
-                .map_err(|err| CliError::Io(std::io::Error::other(err.to_string())))??;
+            let guard = run_blocking(move || transcode_to_private_wav(&decode_path)).await??;
             let path = guard.path().to_path_buf();
             (path, Some(guard))
         };
 
         let mut request = TranscriptionRequest::new(upload_path)
-            .with_response_format(args.response_format.into_provider_format())
+            .with_response_format(args.response_format)
             .with_keywords(keywords.clone());
-        if let Some(model) = &resolved.model {
-            request = request.with_model(model.clone());
+        if let Some(model) = resolved.model {
+            request = request.with_model(model);
         }
-        if let Some(language) = &resolved.language {
-            request = request.with_language(language.clone());
+        if let Some(language) = resolved.language {
+            request = request.with_language(language);
         }
 
         let transcription_result = provider.transcribe(&request).await;
@@ -252,7 +250,7 @@ async fn transcribe_and_maybe_refine(
 
     let refine_provider = match LlmRefineProvider::from_env(
         http_client,
-        resolved.refine_provider.map(CliRefineProvider::as_str),
+        resolved.refine_provider.map(RefineProviderKind::as_str),
         resolved.refine_model.as_deref(),
     ) {
         Ok(provider) => Some(provider),
@@ -267,8 +265,8 @@ async fn transcribe_and_maybe_refine(
     if let Some(context) = args.context.map(CliContext::as_str) {
         refine_req = refine_req.with_context(context);
     }
-    if let Some(model) = &resolved.refine_model {
-        refine_req = refine_req.with_model(model.clone());
+    if let Some(model) = resolved.refine_model {
+        refine_req = refine_req.with_model(model);
     }
 
     Ok(maybe_refine(refine_provider.as_ref(), &refine_req, &prompts, true).await)
@@ -290,9 +288,9 @@ fn transcode_to_private_wav(source_path: &Path) -> Result<TempRecordingGuard, Cl
 
 /// Only OpenAI produces structured output (`json`, `srt`, `vtt`); all other providers ignore
 /// `--format` and return plain text, so refinement stays active for them.
-pub const fn should_skip_refine_for_format(
+const fn should_skip_refine_for_format(
     mode: TranscriptionMode,
-    response_format: CliResponseFormat,
+    response_format: ResponseFormat,
 ) -> bool {
-    matches!(mode, TranscriptionMode::Openai) && !matches!(response_format, CliResponseFormat::Text)
+    matches!(mode, TranscriptionMode::Openai) && !matches!(response_format, ResponseFormat::Text)
 }

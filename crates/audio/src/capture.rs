@@ -1,4 +1,4 @@
-//! Live microphone capture, warm-stream management, and `AudioRecorder` via `cpal`.
+//! Live microphone capture and `AudioRecorder` via `cpal`.
 
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -13,43 +13,24 @@ use cpal::{
 };
 
 use crate::device::{
-    build_stream_config, platform_audio_blocksize, preferred_device_from_env, resolve_input_device,
+    build_stream_config, preferred_device_from_env, resolve_input_device, windows_audio_blocksize,
     InputDeviceInfo, ResolvedInputDevice,
 };
-use crate::ring::{audio_ring_channel, AtomicU32Ref, AudioRingReader, AudioRingWriter};
+use crate::ring::{audio_ring_channel, AudioRingReader, AudioRingWriter};
 use crate::wav::write_wav_i16;
-use crate::{AudioBuffer, AudioError, DEFAULT_BLOCKSIZE};
+use crate::{AudioBuffer, AudioError};
 
 const DEFAULT_RING_BUFFER_SECONDS: f32 = 5.0;
-const MAX_RING_BUFFER_SECONDS: f32 = 60.0;
 const MIN_RING_CAPACITY_SAMPLES: usize = 1024;
-const MAX_RING_CAPACITY_SAMPLES: usize = 12_000_000; // ~96 MiB cap (8 B per tagged sample)
+const MAX_RING_CAPACITY_SAMPLES: usize = 12_000_000; // ~48 MiB cap (4 B per f32 sample)
 const MAX_INITIAL_RECORDING_CAPACITY: usize = 480_000; // 10 s at 48 kHz; grows dynamically
 const DRAIN_POLL_INTERVAL: Duration = Duration::from_millis(10);
 
 /// Configuration for opening a live `CaptureStream` or `AudioRecorder`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct CaptureConfig {
     /// Exact preferred input device name (falls back to OS default if unavailable).
     pub device_name: Option<String>,
-    /// Lock-free ring buffer capacity in seconds (default: `5.0`, max: `60.0`).
-    pub buffer_seconds: f32,
-    /// Optional requested capture block size in frames; `None` uses the platform default
-    /// (20 ms low-latency hint on Windows, driver default elsewhere).
-    pub blocksize: Option<u32>,
-    /// Whether samples are immediately buffered upon opening (`false` for warm-stream idle mode).
-    pub initially_armed: bool,
-}
-
-impl Default for CaptureConfig {
-    fn default() -> Self {
-        Self {
-            device_name: None,
-            buffer_seconds: DEFAULT_RING_BUFFER_SECONDS,
-            blocksize: None,
-            initially_armed: true,
-        }
-    }
 }
 
 impl CaptureConfig {
@@ -57,69 +38,23 @@ impl CaptureConfig {
     pub fn from_env() -> Self {
         Self {
             device_name: preferred_device_from_env(),
-            ..Self::default()
-        }
-    }
-
-    /// Build a warm-stream configuration (open and running, disarmed until `arm()` is called).
-    pub fn warm_stream_from_env() -> Self {
-        Self {
-            initially_armed: false,
-            ..Self::from_env()
-        }
-    }
-
-    fn validate(&self) -> Result<(), AudioError> {
-        if !self.buffer_seconds.is_finite()
-            || self.buffer_seconds <= 0.0
-            || self.buffer_seconds > MAX_RING_BUFFER_SECONDS
-        {
-            return Err(AudioError::InvalidParameter(format!(
-                "buffer_seconds must be within (0, {MAX_RING_BUFFER_SECONDS}], got {}",
-                self.buffer_seconds
-            )));
-        }
-        if self.blocksize == Some(0) {
-            return Err(AudioError::InvalidParameter(
-                "blocksize must be greater than 0".to_string(),
-            ));
-        }
-        Ok(())
-    }
-
-    fn ring_capacity_samples(&self, sample_rate: u32) -> usize {
-        let scaled = (f64::from(sample_rate) * f64::from(self.buffer_seconds)).ceil();
-        let bounded = scaled.clamp(
-            MIN_RING_CAPACITY_SAMPLES as f64,
-            MAX_RING_CAPACITY_SAMPLES as f64,
-        );
-        bounded as usize
-    }
-
-    fn requested_blocksize_for(&self, sample_rate: u32) -> Option<u32> {
-        if let Some(explicit) = self.blocksize {
-            return Some(explicit);
-        }
-        if cfg!(target_os = "windows") {
-            Some(platform_audio_blocksize(
-                sample_rate,
-                DEFAULT_BLOCKSIZE as u32,
-            ))
-        } else {
-            None
         }
     }
 }
 
+fn ring_capacity_samples(sample_rate: u32) -> usize {
+    let scaled = (f64::from(sample_rate) * f64::from(DEFAULT_RING_BUFFER_SECONDS)).ceil();
+    scaled.clamp(
+        MIN_RING_CAPACITY_SAMPLES as f64,
+        MAX_RING_CAPACITY_SAMPLES as f64,
+    ) as usize
+}
+
 /// Active `cpal` input stream connected to a lock-free mono `AudioRingReader`.
-///
-/// Supports both immediate recording (`initially_armed: true`) and always-on warm streams
-/// (`initially_armed: false`, toggled via `arm()` / `disarm()`).
 pub struct CaptureStream {
     stream: Stream,
     device: InputDeviceInfo,
     sample_rate: u32,
-    channels: u16,
     reader: AudioRingReader,
     stream_error: Arc<Mutex<Option<String>>>,
     xrun_count: Arc<AtomicU64>,
@@ -128,11 +63,10 @@ pub struct CaptureStream {
 impl CaptureStream {
     /// Open and start a live microphone capture stream with one automatic device reprobe on failure.
     pub fn open(config: CaptureConfig) -> Result<Self, AudioError> {
-        config.validate()?;
         let auto_device = config.device_name.is_none();
         let resolved = resolve_input_device(config.device_name.as_deref())?;
 
-        match open_stream_for_device(&resolved, &config) {
+        match open_stream_for_device(&resolved) {
             Ok(stream) => Ok(stream),
             Err(first_err) if auto_device => {
                 let Ok(refreshed) = resolve_input_device(None) else {
@@ -146,7 +80,7 @@ impl CaptureStream {
                     refreshed = %refreshed.info.name,
                     "input stream open failed; retrying after device reprobe"
                 );
-                open_stream_for_device(&refreshed, &config)
+                open_stream_for_device(&refreshed)
             }
             Err(err) => Err(err),
         }
@@ -161,41 +95,18 @@ impl CaptureStream {
         self.sample_rate
     }
 
-    /// Native hardware input channel count (samples drained from `reader_mut()` are always mono).
-    pub fn native_channels(&self) -> u16 {
-        self.channels
-    }
-
     /// Access the lock-free consumer to drain captured mono `f32` samples.
     pub fn reader_mut(&mut self) -> &mut AudioRingReader {
         &mut self.reader
     }
 
-    /// Clear any stale audio and start buffering samples immediately (warm-stream start).
-    pub fn arm(&mut self) {
-        self.reader.clear_and_arm();
-    }
-
-    /// Stop buffering incoming samples while keeping the hardware stream warm.
+    /// Stop buffering incoming samples so a final tail drain does not race with incoming audio.
     pub fn disarm(&mut self) {
         self.reader.disarm();
     }
 
-    pub fn is_armed(&self) -> bool {
-        self.reader.is_armed()
-    }
-
     pub fn latest_rms(&self) -> f32 {
         self.reader.latest_rms()
-    }
-
-    pub fn dropped_samples(&self) -> u64 {
-        self.reader.dropped_samples()
-    }
-
-    /// Number of recoverable buffer overruns/underruns (`ErrorKind::Xrun`) reported by `cpal`.
-    pub fn xrun_count(&self) -> u64 {
-        self.xrun_count.load(Ordering::Relaxed)
     }
 
     /// Return and clear the first fatal runtime stream error reported by `cpal`, if any.
@@ -210,7 +121,6 @@ impl CaptureStream {
     fn split(self) -> (StreamHandle, AudioRingReader) {
         let handle = StreamHandle {
             stream: self.stream,
-            device: self.device,
             sample_rate: self.sample_rate,
             stream_error: self.stream_error,
             xrun_count: self.xrun_count,
@@ -221,7 +131,6 @@ impl CaptureStream {
 
 struct StreamHandle {
     stream: Stream,
-    device: InputDeviceInfo,
     sample_rate: u32,
     stream_error: Arc<Mutex<Option<String>>>,
     xrun_count: Arc<AtomicU64>,
@@ -248,16 +157,14 @@ fn same_resolved_target(a: &InputDeviceInfo, b: &InputDeviceInfo) -> bool {
         && a.default_channels == b.default_channels
 }
 
-fn open_stream_for_device(
-    resolved: &ResolvedInputDevice,
-    config: &CaptureConfig,
-) -> Result<CaptureStream, AudioError> {
+fn open_stream_for_device(resolved: &ResolvedInputDevice) -> Result<CaptureStream, AudioError> {
     let sample_rate = resolved.config.sample_rate();
     let sample_format = resolved.config.sample_format();
-    let requested_blocksize = config.requested_blocksize_for(sample_rate);
+    let requested_blocksize =
+        cfg!(target_os = "windows").then(|| windows_audio_blocksize(sample_rate));
     let stream_cfg = build_stream_config(&resolved.config, requested_blocksize);
 
-    match build_and_play(resolved, stream_cfg, sample_format, config) {
+    match build_and_play(resolved, stream_cfg, sample_format) {
         Ok(capture) => Ok(capture),
         Err(err) if stream_cfg.buffer_size != BufferSize::Default => {
             tracing::debug!(
@@ -269,7 +176,7 @@ fn open_stream_for_device(
                 buffer_size: BufferSize::Default,
                 ..stream_cfg
             };
-            build_and_play(resolved, fallback_cfg, sample_format, config)
+            build_and_play(resolved, fallback_cfg, sample_format)
         }
         Err(err) => Err(err),
     }
@@ -279,12 +186,11 @@ fn build_and_play(
     resolved: &ResolvedInputDevice,
     stream_cfg: StreamConfig,
     sample_format: SampleFormat,
-    config: &CaptureConfig,
 ) -> Result<CaptureStream, AudioError> {
     let sample_rate = stream_cfg.sample_rate;
     let channels = stream_cfg.channels;
-    let capacity = config.ring_capacity_samples(sample_rate);
-    let (writer, reader) = audio_ring_channel(capacity, channels, config.initially_armed)?;
+    let capacity = ring_capacity_samples(sample_rate);
+    let (writer, reader) = audio_ring_channel(capacity, channels)?;
     let stream_error = Arc::new(Mutex::new(None));
     let xrun_count = Arc::new(AtomicU64::new(0));
 
@@ -301,13 +207,7 @@ fn build_and_play(
     }
 
     let stream = match sample_format {
-        SampleFormat::F32 => build_f32_input_stream(
-            &resolved.device,
-            stream_cfg,
-            writer,
-            Arc::clone(&stream_error),
-            Arc::clone(&xrun_count),
-        ),
+        SampleFormat::F32 => build_converted!(f32),
         SampleFormat::I16 => build_converted!(i16),
         SampleFormat::I32 => build_converted!(i32),
         SampleFormat::U16 => build_converted!(u16),
@@ -336,7 +236,6 @@ fn build_and_play(
         sample_rate,
         channels,
         ?sample_format,
-        armed = config.initially_armed,
         "audio input stream started"
     );
 
@@ -344,28 +243,10 @@ fn build_and_play(
         stream,
         device: resolved.info.clone(),
         sample_rate,
-        channels,
         reader,
         stream_error,
         xrun_count,
     })
-}
-
-fn build_f32_input_stream(
-    device: &cpal::Device,
-    config: StreamConfig,
-    mut writer: AudioRingWriter,
-    stream_error: Arc<Mutex<Option<String>>>,
-    xrun_count: Arc<AtomicU64>,
-) -> Result<Stream, cpal::Error> {
-    device.build_input_stream(
-        config,
-        move |data: &[f32], _: &cpal::InputCallbackInfo| {
-            writer.push_interleaved_f32(data);
-        },
-        make_error_callback(stream_error, xrun_count),
-        None,
-    )
 }
 
 fn build_converted_input_stream<T>(
@@ -480,11 +361,10 @@ fn run_drain_loop(
 struct ActiveRecording {
     handle: StreamHandle,
     stop_signal: Arc<StopSignal>,
-    rms_ref: Arc<AtomicU32Ref>,
-    drain_thread: Option<JoinHandle<(Vec<f32>, u64)>>,
+    drain_thread: JoinHandle<(Vec<f32>, u64)>,
 }
 
-/// High-level microphone recorder mirroring `audio/recording.py::AudioRecorder`.
+/// High-level microphone recorder backed by `CaptureStream`.
 ///
 /// Captures mono `f32` audio on a lock-free ring buffer drained by a dedicated thread so
 /// arbitrarily long recordings never overflow the real-time callback buffer.
@@ -515,16 +395,13 @@ impl AudioRecorder {
             ));
         }
 
-        let mut cfg = self.config.clone();
-        cfg.initially_armed = true;
-        let capture = CaptureStream::open(cfg)?;
+        let capture = CaptureStream::open(self.config.clone())?;
         let device = capture.device().clone();
         let initial_cap = (capture.sample_rate() as usize)
             .saturating_mul(10)
             .min(MAX_INITIAL_RECORDING_CAPACITY);
 
         let (handle, reader) = capture.split();
-        let rms_ref = reader.shared_rms_handle();
         let stop_signal = Arc::new(StopSignal::new());
         let thread_stop = Arc::clone(&stop_signal);
 
@@ -542,33 +419,14 @@ impl AudioRecorder {
         self.active = Some(ActiveRecording {
             handle,
             stop_signal,
-            rms_ref,
-            drain_thread: Some(drain_thread),
+            drain_thread,
         });
         Ok(device)
     }
 
-    /// Returns `true` while a recording session is active.
-    pub fn is_recording(&self) -> bool {
-        self.active.is_some()
-    }
-
-    /// Return the currently active input device, if recording.
-    pub fn active_device(&self) -> Option<&InputDeviceInfo> {
-        self.active.as_ref().map(|a| &a.handle.device)
-    }
-
-    /// Live RMS level (`0.0..=1.0`) from the active audio callback, or `0.0` when idle.
-    pub fn latest_rms(&self) -> f32 {
-        self.active
-            .as_ref()
-            .map(|a| a.rms_ref.latest_rms())
-            .unwrap_or(0.0)
-    }
-
     /// Stop recording, drain all remaining samples, and return a validated mono `AudioBuffer`.
     pub fn stop(&mut self) -> Result<AudioBuffer, AudioError> {
-        let mut active = self
+        let active = self
             .active
             .take()
             .ok_or_else(|| AudioError::Capture("no active recording".to_string()))?;
@@ -579,8 +437,6 @@ impl AudioRecorder {
 
         let (samples, dropped) = active
             .drain_thread
-            .take()
-            .ok_or_else(|| AudioError::Capture("drain thread missing".to_string()))?
             .join()
             .map_err(|_| AudioError::Capture("audio drain thread panicked".to_string()))?;
 
@@ -616,12 +472,10 @@ impl AudioRecorder {
 
 impl Drop for AudioRecorder {
     fn drop(&mut self) {
-        if let Some(mut active) = self.active.take() {
+        if let Some(active) = self.active.take() {
             let _ = active.handle.stop();
             active.stop_signal.signal();
-            if let Some(thread) = active.drain_thread.take() {
-                let _ = thread.join();
-            }
+            let _ = active.drain_thread.join();
         }
     }
 }
@@ -631,39 +485,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn capture_config_validation_rejects_invalid_buffer_seconds() {
-        for bad in [0.0_f32, -1.0, f32::NAN, f32::INFINITY, 61.0] {
-            let cfg = CaptureConfig {
-                buffer_seconds: bad,
-                ..CaptureConfig::default()
-            };
-            assert!(matches!(
-                cfg.validate(),
-                Err(AudioError::InvalidParameter(_))
-            ));
-        }
-
-        let bad_blocksize = CaptureConfig {
-            blocksize: Some(0),
-            ..CaptureConfig::default()
-        };
-        assert!(matches!(
-            bad_blocksize.validate(),
-            Err(AudioError::InvalidParameter(_))
-        ));
-
-        let valid = CaptureConfig::default();
-        assert!(valid.validate().is_ok());
-        assert_eq!(valid.ring_capacity_samples(100), MIN_RING_CAPACITY_SAMPLES);
-        assert_eq!(
-            valid.ring_capacity_samples(u32::MAX),
-            MAX_RING_CAPACITY_SAMPLES
-        );
+    fn ring_capacity_clamps_to_bounds() {
+        assert_eq!(ring_capacity_samples(100), MIN_RING_CAPACITY_SAMPLES);
+        assert_eq!(ring_capacity_samples(48_000), 240_000);
+        assert_eq!(ring_capacity_samples(u32::MAX), MAX_RING_CAPACITY_SAMPLES);
     }
 
     #[test]
     fn drain_loop_collects_all_samples_and_exits_promptly_on_stop() {
-        let (mut writer, reader) = audio_ring_channel(4096, 1, true).unwrap();
+        let (mut writer, reader) = audio_ring_channel(4096, 1).unwrap();
         let stop = Arc::new(StopSignal::new());
         let drain_stop = Arc::clone(&stop);
 
@@ -671,7 +501,7 @@ mod tests {
 
         let expected: Vec<f32> = (0..2048).map(|i| i as f32 * 0.0001).collect();
         for chunk in expected.chunks(64) {
-            writer.push_interleaved_f32(chunk);
+            writer.push_interleaved_converted(chunk, |s| s);
         }
         drop(writer);
         stop.signal();

@@ -8,7 +8,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use pulsescribe_audio::{
-    decode_bytes, write_wav_i16, TARGET_CHANNELS, TARGET_SAMPLE_RATE, TEMP_RECORDING_FILENAME,
+    encode_ogg_opus_16k_mono, read_wav, write_wav_i16, TARGET_CHANNELS, TARGET_SAMPLE_RATE,
+    TEMP_RECORDING_FILENAME,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -239,57 +240,6 @@ fn extract_multipart_file_part(req: &CapturedRequest) -> (String, &[u8]) {
     panic!("multipart body missing file part");
 }
 
-fn build_minimal_ogg_opus_bytes() -> Vec<u8> {
-    fn ogg_crc(data: &[u8]) -> u32 {
-        let mut crc: u32 = 0;
-        for &byte in data {
-            crc ^= u32::from(byte) << 24;
-            for _ in 0..8 {
-                crc = if (crc & 0x8000_0000) != 0 {
-                    (crc << 1) ^ 0x04c1_1db7
-                } else {
-                    crc << 1
-                };
-            }
-        }
-        crc
-    }
-    fn page(header_type: u8, granule: u64, seq: u32, packets: &[&[u8]]) -> Vec<u8> {
-        let segs: Vec<u8> = packets.iter().map(|p| p.len() as u8).collect();
-        let mut out =
-            Vec::with_capacity(27 + segs.len() + packets.iter().map(|p| p.len()).sum::<usize>());
-        out.extend_from_slice(b"OggS");
-        out.push(0);
-        out.push(header_type);
-        out.extend_from_slice(&granule.to_le_bytes());
-        out.extend_from_slice(&0x1122_3344u32.to_le_bytes());
-        out.extend_from_slice(&seq.to_le_bytes());
-        out.extend_from_slice(&0u32.to_le_bytes());
-        out.push(segs.len() as u8);
-        out.extend_from_slice(&segs);
-        for pkt in packets {
-            out.extend_from_slice(pkt);
-        }
-        let crc = ogg_crc(&out);
-        out[22..26].copy_from_slice(&crc.to_le_bytes());
-        out
-    }
-    let opus_head: [u8; 19] = [
-        b'O', b'p', b'u', b's', b'H', b'e', b'a', b'd', 1, 1, 0, 0, 0x80, 0xBB, 0, 0, 0, 0, 0,
-    ];
-    let mut opus_tags = b"OpusTags".to_vec();
-    opus_tags.extend_from_slice(&4u32.to_le_bytes());
-    opus_tags.extend_from_slice(b"test");
-    opus_tags.extend_from_slice(&0u32.to_le_bytes());
-    let pkt: [u8; 3] = [0xF8, 0xFF, 0xFE];
-    let packets: [&[u8]; 5] = [&pkt; 5];
-    let mut out = Vec::new();
-    out.extend_from_slice(&page(0x02, 0, 0, &[&opus_head]));
-    out.extend_from_slice(&page(0x00, 0, 1, &[&opus_tags]));
-    out.extend_from_slice(&page(0x04, 960 * 5, 2, &packets));
-    out
-}
-
 #[test]
 fn argument_validation_rejects_missing_conflicting_and_nonexistent_audio() {
     let tmp = TempDir::new("args");
@@ -376,7 +326,8 @@ async fn end_to_end_dotenv_mode_transcribes_wav_and_writes_only_transcript_to_st
 async fn openai_compatible_transcodes_opus_to_16khz_wav_before_upload() {
     let tmp = TempDir::new("opus_transcode");
     let opus_path = tmp.path.join("voice.opus");
-    std::fs::write(&opus_path, build_minimal_ogg_opus_bytes()).unwrap();
+    let ogg_opus = encode_ogg_opus_16k_mono(&vec![0.0_f32; 1_600]).unwrap();
+    std::fs::write(&opus_path, ogg_opus).unwrap();
 
     let (base_url, req_rx) = spawn_mock_json_server(r#"{"text":"Transkribiert aus Opus."}"#).await;
 
@@ -417,7 +368,9 @@ async fn openai_compatible_transcodes_opus_to_16khz_wav_before_upload() {
         "expected transcoded WAV part headers, got: {file_headers}"
     );
     assert!(wav_bytes.starts_with(b"RIFF") && &wav_bytes[8..12] == b"WAVE");
-    let decoded = decode_bytes(wav_bytes.to_vec(), Some("wav")).unwrap();
+    let uploaded_wav = tmp.path.join("uploaded.wav");
+    std::fs::write(&uploaded_wav, wav_bytes).unwrap();
+    let decoded = read_wav(&uploaded_wav).unwrap();
     assert_eq!(decoded.sample_rate(), TARGET_SAMPLE_RATE);
     assert_eq!(decoded.channels(), TARGET_CHANNELS);
     assert!(!decoded.samples().is_empty());

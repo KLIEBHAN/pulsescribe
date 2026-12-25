@@ -217,8 +217,6 @@ impl AudioSourceFactory for CpalAudioSourceFactory {
     fn open(&self, device_name: Option<&str>) -> Result<Box<dyn AudioSource>, AudioError> {
         let config = CaptureConfig {
             device_name: device_name.map(ToOwned::to_owned),
-            initially_armed: true,
-            ..CaptureConfig::default()
         };
         let stream = CaptureStream::open(config)?;
         Ok(Box::new(CpalAudioSource(stream)))

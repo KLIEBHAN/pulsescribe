@@ -2,6 +2,7 @@
 //! (OPUS, OGG/Vorbis, MP3/MP2/MP1, M4A/MP4/AAC/ALAC, WAV, FLAC, WebM/MKV, AIFF, CAF).
 
 use std::fs::File;
+#[cfg(test)]
 use std::io::Cursor;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -20,7 +21,9 @@ use symphonia_opus::OpusDecoder;
 
 use crate::level::downmix_to_mono_into;
 use crate::resample::MonoResampler;
-use crate::{AudioBuffer, AudioError, TARGET_SAMPLE_RATE};
+#[cfg(test)]
+use crate::AudioBuffer;
+use crate::{AudioError, TARGET_SAMPLE_RATE};
 
 /// Maximum decoded 16 kHz mono sample count accepted by bounded file decoding (~2 hours, ~440 MiB).
 pub const MAX_DECODED_AUDIO_SAMPLES_16K: usize = (TARGET_SAMPLE_RATE as usize) * 60 * 120;
@@ -30,12 +33,6 @@ pub const SUPPORTED_AUDIO_EXTENSIONS: &[&str] = &[
     "opus", "ogg", "oga", "mp3", "mp2", "mp1", "m4a", "mp4", "aac", "wav", "flac", "webm", "mkv",
     "aiff", "aif", "caf",
 ];
-
-/// Return `true` when `ext` (with or without a leading `.`) is a supported audio file extension.
-pub fn is_supported_audio_extension(ext: &str) -> bool {
-    let normalized = ext.trim().trim_start_matches('.').to_ascii_lowercase();
-    SUPPORTED_AUDIO_EXTENSIONS.contains(&normalized.as_str())
-}
 
 fn codec_registry() -> &'static CodecRegistry {
     static REGISTRY: OnceLock<CodecRegistry> = OnceLock::new();
@@ -47,16 +44,9 @@ fn codec_registry() -> &'static CodecRegistry {
     })
 }
 
-/// Decode an audio file on disk (OPUS, MP3, M4A/AAC/ALAC, OGG/Vorbis, WAV, FLAC, WebM, AIFF, CAF)
-/// into interleaved `f32` PCM.
-pub fn decode_file(path: &Path) -> Result<AudioBuffer, AudioError> {
-    let file = File::open(path)?;
-    let ext = path.extension().and_then(|e| e.to_str());
-    decode_media_source(Box::new(file), ext)
-}
-
 /// Decode an in-memory audio container into interleaved `f32` PCM.
-pub fn decode_bytes(
+#[cfg(test)]
+pub(crate) fn decode_bytes(
     bytes: Vec<u8>,
     extension_hint: Option<&str>,
 ) -> Result<AudioBuffer, AudioError> {
@@ -86,7 +76,8 @@ pub fn decode_file_to_mono_16k_cancellable(
 
 /// Stream-decode an in-memory audio container directly into 16 kHz mono `f32` samples with
 /// cooperative cancellation and a hard output sample budget.
-pub fn decode_bytes_to_mono_16k_cancellable(
+#[cfg(test)]
+fn decode_bytes_to_mono_16k_cancellable(
     bytes: Vec<u8>,
     extension_hint: Option<&str>,
     cancel_flag: &AtomicBool,
@@ -144,6 +135,7 @@ fn probe_media_source(
         .map_err(|err| AudioError::Decode(format!("failed to probe audio container: {err}")))
 }
 
+#[cfg(test)]
 fn decode_media_source(
     source: Box<dyn MediaSource>,
     extension_hint: Option<&str>,
@@ -153,8 +145,7 @@ fn decode_media_source(
 
     let mut samples = Vec::new();
     let mut packet_buf = Vec::new();
-    let mut sample_rate: Option<u32> = None;
-    let mut channels: Option<u16> = None;
+    let mut format_spec: Option<(u32, u16)> = None;
 
     loop {
         let packet = match format.next_packet() {
@@ -216,18 +207,14 @@ fn decode_media_source(
             )));
         }
 
-        match (sample_rate, channels) {
-            (None, None) => {
-                sample_rate = Some(pkt_rate);
-                channels = Some(pkt_channels);
-            }
-            (Some(r), Some(c)) if r == pkt_rate && c == pkt_channels => {}
-            (Some(r), Some(c)) => {
+        match format_spec {
+            None => format_spec = Some((pkt_rate, pkt_channels)),
+            Some((r, c)) if r == pkt_rate && c == pkt_channels => {}
+            Some((r, c)) => {
                 return Err(AudioError::Decode(format!(
                     "mid-stream format change ({r} Hz/{c} ch -> {pkt_rate} Hz/{pkt_channels} ch) is not supported"
                 )));
             }
-            _ => unreachable!(),
         }
 
         packet_buf.clear();
@@ -235,7 +222,7 @@ fn decode_media_source(
         samples.extend_from_slice(&packet_buf);
     }
 
-    let (Some(sample_rate), Some(channels)) = (sample_rate, channels) else {
+    let Some((sample_rate, channels)) = format_spec else {
         return Err(AudioError::EmptyAudio);
     };
     if samples.is_empty() {
@@ -390,6 +377,7 @@ mod tests {
     use std::f32::consts::TAU;
 
     use super::*;
+    use crate::ogg_opus::ogg_crc;
     use crate::wav::encode_wav_i16_bytes;
     use crate::TARGET_SAMPLE_RATE;
 
@@ -412,16 +400,21 @@ mod tests {
         assert_eq!(decoded.frame_count(), frames);
         assert!((decoded.duration_secs() - 0.5).abs() < 1e-6);
 
-        let mono_16k = decoded.into_mono_16k().unwrap();
+        let never_cancel = AtomicBool::new(false);
+        let mono_16k = decode_bytes_to_mono_16k_cancellable(
+            wav_bytes.clone(),
+            None,
+            &never_cancel,
+            MAX_DECODED_AUDIO_SAMPLES_16K,
+        )
+        .unwrap();
         assert_eq!(mono_16k.len(), TARGET_SAMPLE_RATE as usize / 2);
 
-        let level = crate::compute_level_f32(&mono_16k[500..7500]);
+        let rms = crate::rms_f32(&mono_16k[500..7500]);
         let expected_rms = 0.6 * std::f32::consts::FRAC_1_SQRT_2;
         assert!(
-            (level.rms - expected_rms).abs() < 1e-2,
-            "unexpected decoded RMS: {} vs {}",
-            level.rms,
-            expected_rms
+            (rms - expected_rms).abs() < 1e-2,
+            "unexpected decoded RMS: {rms} vs {expected_rms}"
         );
 
         let path = std::env::temp_dir().join(format!(
@@ -432,29 +425,6 @@ mod tests {
         let from_file = decode_file_to_mono_16k(&path).unwrap();
         let _ = std::fs::remove_file(&path);
         assert_eq!(from_file, mono_16k);
-    }
-
-    #[test]
-    fn supported_extension_check_is_case_insensitive_and_includes_opus() {
-        assert!(is_supported_audio_extension("opus"));
-        assert!(is_supported_audio_extension(".OPUS"));
-        assert!(!is_supported_audio_extension("txt"));
-        assert!(!is_supported_audio_extension(""));
-    }
-
-    fn ogg_crc(data: &[u8]) -> u32 {
-        let mut crc: u32 = 0;
-        for &byte in data {
-            crc ^= u32::from(byte) << 24;
-            for _ in 0..8 {
-                if (crc & 0x8000_0000) != 0 {
-                    crc = (crc << 1) ^ 0x04c1_1db7;
-                } else {
-                    crc <<= 1;
-                }
-            }
-        }
-        crc
     }
 
     fn build_ogg_page(
@@ -609,17 +579,14 @@ mod tests {
         let _guard = TempFileGuard(path.clone());
         std::fs::write(&path, &ogg_no_eos).unwrap();
 
-        let from_file = decode_file(&path).unwrap();
-        assert_eq!(from_file.sample_rate(), 48_000);
-        assert_eq!(from_file.channels(), 1);
-        assert_eq!(from_file.frame_count(), 960 * 15);
-
         let from_file_16k = decode_file_to_mono_16k(&path).unwrap();
         // 15 * 20 ms = 300 ms at 16 kHz = 4800 samples.
         assert!((from_file_16k.len() as isize - 4800).abs() <= 64);
 
         // Also verify container sniffing without an extension hint.
         let sniffed = decode_bytes(ogg_no_eos, None).unwrap();
+        assert_eq!(sniffed.sample_rate(), 48_000);
+        assert_eq!(sniffed.channels(), 1);
         assert_eq!(sniffed.frame_count(), 960 * 15);
     }
 

@@ -27,7 +27,7 @@ pub fn maybe_run_clipboard_daemon() -> Option<ExitCode> {
 
 /// Copy UTF-8 text (including umlauts and multi-line transcripts) into the system clipboard.
 #[cfg(not(target_os = "linux"))]
-pub fn copy_to_clipboard(text: &str) -> Result<(), String> {
+pub(crate) fn copy_to_clipboard(text: &str) -> Result<(), String> {
     let mut clipboard = arboard::Clipboard::new().map_err(|err| err.to_string())?;
     clipboard
         .set_text(text.to_owned())
@@ -36,7 +36,7 @@ pub fn copy_to_clipboard(text: &str) -> Result<(), String> {
 
 /// Copy UTF-8 text on Linux via a detached helper process so clipboard contents survive CLI exit.
 #[cfg(target_os = "linux")]
-pub fn copy_to_clipboard(text: &str) -> Result<(), String> {
+pub(crate) fn copy_to_clipboard(text: &str) -> Result<(), String> {
     use std::io::{BufRead, BufReader, Read, Write};
     use std::process::{Command, Stdio};
 

@@ -17,14 +17,14 @@ const MAX_TEMP_DIR_ATTEMPTS: usize = 64;
 ///
 /// Created before writing audio so failed WAV writes or interrupted status output always attempt
 /// cleanup without ever placing microphone recordings in a world-readable shared directory.
-pub struct TempRecordingGuard {
+pub(crate) struct TempRecordingGuard {
     dir: PathBuf,
     wav_path: PathBuf,
 }
 
 impl TempRecordingGuard {
     /// Atomically create an owner-only temporary directory and reserve its WAV file path.
-    pub fn create_private() -> io::Result<Self> {
+    pub(crate) fn create_private() -> io::Result<Self> {
         let base = std::env::temp_dir();
         let pid = std::process::id();
 
@@ -51,7 +51,7 @@ impl TempRecordingGuard {
         ))
     }
 
-    pub fn path(&self) -> &Path {
+    pub(crate) fn path(&self) -> &Path {
         &self.wav_path
     }
 }
@@ -86,7 +86,7 @@ impl Drop for TempRecordingGuard {
 
 /// Prompt on stderr (Enter starts, Enter stops), capture microphone audio, and write a temp WAV
 /// inside an owner-only temporary directory.
-pub fn record_interactive_wav() -> Result<TempRecordingGuard, CliError> {
+pub(crate) fn record_interactive_wav() -> Result<TempRecordingGuard, CliError> {
     let mut stderr = io::stderr();
     let stdin = io::stdin();
 

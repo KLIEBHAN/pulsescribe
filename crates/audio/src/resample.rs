@@ -36,11 +36,6 @@ fn build_mono_resampler(
     to_rate: u32,
     chunk_size: usize,
 ) -> Result<Box<dyn Resampler<f32>>, AudioError> {
-    if from_rate == 0 || to_rate == 0 {
-        return Err(AudioError::InvalidParameter(format!(
-            "sample rates must be > 0 (got {from_rate} -> {to_rate})"
-        )));
-    }
     let from = from_rate as usize;
     let to = to_rate as usize;
     let max_min_block = from.max(to) / gcd(from, to);
@@ -73,11 +68,8 @@ fn build_mono_resampler(
 /// Resample a complete mono `f32` buffer from `from_rate` Hz to `to_rate` Hz.
 ///
 /// Startup delay is trimmed automatically and output length matches the exact resampled duration.
-pub fn resample_mono(
-    samples: &[f32],
-    from_rate: u32,
-    to_rate: u32,
-) -> Result<Vec<f32>, AudioError> {
+#[cfg(test)]
+fn resample_mono(samples: &[f32], from_rate: u32, to_rate: u32) -> Result<Vec<f32>, AudioError> {
     if from_rate == 0 || to_rate == 0 {
         return Err(AudioError::InvalidParameter(format!(
             "sample rates must be > 0 (got {from_rate} -> {to_rate})"
@@ -163,14 +155,6 @@ impl MonoResampler {
         })
     }
 
-    pub fn from_rate(&self) -> u32 {
-        self.from_rate
-    }
-
-    pub fn to_rate(&self) -> u32 {
-        self.to_rate
-    }
-
     /// Feed an arbitrary-length chunk of mono input samples and append resampled output to `out`.
     pub fn push(&mut self, input: &[f32], out: &mut Vec<f32>) -> Result<(), AudioError> {
         if input.is_empty() {
@@ -243,30 +227,32 @@ impl MonoResampler {
                 Some(expected_total),
                 out,
             );
-            self.pending.clear();
-            self.pending_offset = 0;
         }
 
-        let silence = vec![0.0_f32; resampler.input_frames_max()];
-        while self.total_output_frames < expected_total {
-            let needed = resampler.input_frames_next();
-            let (_, produced) = process_mono_chunk(
-                resampler.as_mut(),
-                &silence[..needed],
-                &mut self.scratch_out,
-                Some(0),
-            )?;
-            if produced == 0 {
-                break;
-            }
+        if self.total_output_frames < expected_total {
+            self.pending.clear();
+            self.pending_offset = 0;
+            self.pending.resize(resampler.input_frames_max(), 0.0);
+            while self.total_output_frames < expected_total {
+                let needed = resampler.input_frames_next();
+                let (_, produced) = process_mono_chunk(
+                    resampler.as_mut(),
+                    &self.pending[..needed],
+                    &mut self.scratch_out,
+                    Some(0),
+                )?;
+                if produced == 0 {
+                    break;
+                }
 
-            emit_trimmed(
-                &self.scratch_out[..produced],
-                &mut self.delay_remaining,
-                &mut self.total_output_frames,
-                Some(expected_total),
-                out,
-            );
+                emit_trimmed(
+                    &self.scratch_out[..produced],
+                    &mut self.delay_remaining,
+                    &mut self.total_output_frames,
+                    Some(expected_total),
+                    out,
+                );
+            }
         }
 
         self.reset();
@@ -368,13 +354,11 @@ mod tests {
 
             // Check RMS and single-tone spectral energy in the steady-state middle segment.
             let seg = &out[1000..15_000];
-            let level = crate::compute_level_f32(seg);
+            let rms = crate::rms_f32(seg);
             let expected_rms = 0.8 * std::f32::consts::FRAC_1_SQRT_2;
             assert!(
-                (level.rms - expected_rms).abs() < 2e-3,
-                "RMS drift after {from_rate} -> 16000 resample: {} vs {}",
-                level.rms,
-                expected_rms
+                (rms - expected_rms).abs() < 2e-3,
+                "RMS drift after {from_rate} -> 16000 resample: {rms} vs {expected_rms}"
             );
 
             // Project onto 440 Hz sin/cos basis (phase-invariant amplitude check; odd FFT sizes
