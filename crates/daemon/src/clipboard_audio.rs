@@ -172,17 +172,15 @@ pub fn cleanup_orphaned_clipboard_audio_files(dir: &Path, preserve_path: Option<
     removed
 }
 
+#[cfg(windows)]
 fn is_retryable_remove_error(err: &std::io::Error) -> bool {
-    if err.kind() == std::io::ErrorKind::PermissionDenied {
-        return true;
-    }
-    #[cfg(windows)]
-    {
-        if matches!(err.raw_os_error(), Some(32 | 33)) {
-            return true;
-        }
-    }
-    false
+    err.kind() == std::io::ErrorKind::PermissionDenied
+        || matches!(err.raw_os_error(), Some(32 | 33))
+}
+
+#[cfg(not(windows))]
+fn is_retryable_remove_error(err: &std::io::Error) -> bool {
+    err.kind() == std::io::ErrorKind::PermissionDenied
 }
 
 #[cfg(test)]
