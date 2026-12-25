@@ -15,7 +15,8 @@ use thiserror::Error;
 
 use crate::atomic_io::write_text_atomic_restricted;
 use crate::env::{
-    apply_env_updates_to_lines, parse_bool, read_env_file_values, render_env_lines, EnvError,
+    apply_env_updates_to_lines, parse_bool, parse_env_str, read_env_file_values, render_env_lines,
+    EnvError,
 };
 use crate::onboarding::{OnboardingChoice, OnboardingStep};
 use crate::paths::{build_file_signature, is_owner_only_file_mode, AppPaths, FileSignature};
@@ -66,10 +67,8 @@ type CachedMap<T> = Option<(FileSignature, T)>;
 #[derive(Debug)]
 pub struct PreferencesStore {
     paths: AppPaths,
-    env_cache: Mutex<CachedMap<BTreeMap<String, String>>>,
-    prefs_cache: Mutex<CachedMap<Map<String, Value>>>,
-    env_write_lock: Mutex<()>,
-    prefs_write_lock: Mutex<()>,
+    env_state: Mutex<CachedMap<BTreeMap<String, String>>>,
+    prefs_state: Mutex<CachedMap<Map<String, Value>>>,
 }
 
 impl PreferencesStore {
@@ -77,10 +76,8 @@ impl PreferencesStore {
     pub fn new(config_dir: impl Into<PathBuf>) -> Self {
         Self {
             paths: AppPaths::new(config_dir),
-            env_cache: Mutex::new(None),
-            prefs_cache: Mutex::new(None),
-            env_write_lock: Mutex::new(()),
-            prefs_write_lock: Mutex::new(()),
+            env_state: Mutex::new(None),
+            prefs_state: Mutex::new(None),
         }
     }
 
@@ -88,10 +85,8 @@ impl PreferencesStore {
     pub fn default_user() -> Option<Self> {
         AppPaths::default_user().map(|paths| Self {
             paths,
-            env_cache: Mutex::new(None),
-            prefs_cache: Mutex::new(None),
-            env_write_lock: Mutex::new(()),
-            prefs_write_lock: Mutex::new(()),
+            env_state: Mutex::new(None),
+            prefs_state: Mutex::new(None),
         })
     }
 
@@ -102,18 +97,23 @@ impl PreferencesStore {
     /// Read `~/.pulsescribe/preferences.json`, falling back to an empty object on
     /// missing, malformed, or non-object files.
     pub fn load_preferences(&self) -> Map<String, Value> {
+        let mut cache = self.prefs_state.lock().unwrap_or_else(|e| e.into_inner());
+        self.load_preferences_locked(&mut cache)
+    }
+
+    fn load_preferences_locked(
+        &self,
+        cache: &mut CachedMap<Map<String, Value>>,
+    ) -> Map<String, Value> {
         let prefs_path = self.paths.preferences_file();
         let Ok(sig) = build_file_signature(&prefs_path) else {
-            self.invalidate_preferences_cache();
+            *cache = None;
             return Map::new();
         };
 
-        {
-            let guard = self.prefs_cache.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some((cached_sig, cached)) = guard.as_ref() {
-                if *cached_sig == sig {
-                    return cached.clone();
-                }
+        if let Some((cached_sig, cached)) = cache.as_ref() {
+            if *cached_sig == sig {
+                return cached.clone();
             }
         }
 
@@ -123,49 +123,46 @@ impl PreferencesStore {
             .and_then(|val| val.as_object().cloned())
             .unwrap_or_default();
 
-        let mut guard = self.prefs_cache.lock().unwrap_or_else(|e| e.into_inner());
-        *guard = Some((sig, loaded.clone()));
+        *cache = Some((sig, loaded.clone()));
         loaded
     }
 
     /// Persist `preferences.json` atomically as pretty-printed JSON with owner-only
     /// (`0600` on Unix) permissions.
     pub fn save_preferences(&self, prefs: &Map<String, Value>) -> Result<(), PreferencesError> {
-        let _write_guard = self
-            .prefs_write_lock
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        self.save_preferences_locked(prefs)
+        let mut cache = self.prefs_state.lock().unwrap_or_else(|e| e.into_inner());
+        self.save_preferences_locked(&mut cache, prefs)
     }
 
-    fn save_preferences_locked(&self, prefs: &Map<String, Value>) -> Result<(), PreferencesError> {
+    fn save_preferences_locked(
+        &self,
+        cache: &mut CachedMap<Map<String, Value>>,
+        prefs: &Map<String, Value>,
+    ) -> Result<(), PreferencesError> {
         self.paths.ensure_config_dir()?;
         let serialized = serde_json::to_string_pretty(prefs)?;
-        write_text_atomic_restricted(&self.paths.preferences_file(), &serialized)?;
-        self.invalidate_preferences_cache();
+        let prefs_path = self.paths.preferences_file();
+        write_text_atomic_restricted(&prefs_path, &serialized)?;
+        *cache = build_file_signature(&prefs_path)
+            .ok()
+            .map(|sig| (sig, prefs.clone()));
         Ok(())
     }
 
-    fn mutate_preferences(
-        &self,
-        mutator: impl FnOnce(&mut Map<String, Value>),
-    ) -> Result<(), PreferencesError> {
-        let _write_guard = self
-            .prefs_write_lock
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        let mut prefs = self.load_preferences();
-        mutator(&mut prefs);
-        self.save_preferences_locked(&prefs)
+    /// Atomically load, mutate, and persist `preferences.json` under the store's lock.
+    pub fn mutate_preferences<F>(&self, mutate: F) -> Result<(), PreferencesError>
+    where
+        F: FnOnce(&mut Map<String, Value>),
+    {
+        let mut cache = self.prefs_state.lock().unwrap_or_else(|e| e.into_inner());
+        let mut prefs = self.load_preferences_locked(&mut cache);
+        mutate(&mut prefs);
+        self.save_preferences_locked(&mut cache, &prefs)
     }
 
+    #[cfg(test)]
     fn invalidate_preferences_cache(&self) {
-        let mut guard = self.prefs_cache.lock().unwrap_or_else(|e| e.into_inner());
-        *guard = None;
-    }
-
-    fn invalidate_env_cache(&self) {
-        let mut guard = self.env_cache.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = self.prefs_state.lock().unwrap_or_else(|e| e.into_inner());
         *guard = None;
     }
 
@@ -255,24 +252,21 @@ impl PreferencesStore {
 
     /// Read `~/.pulsescribe/.env` keeping the first assignment for duplicate keys.
     pub fn read_env_file(&self) -> BTreeMap<String, String> {
+        let mut cache = self.env_state.lock().unwrap_or_else(|e| e.into_inner());
         let env_path = self.paths.env_file();
         let Ok(sig) = build_file_signature(&env_path) else {
-            self.invalidate_env_cache();
+            *cache = None;
             return BTreeMap::new();
         };
 
-        {
-            let guard = self.env_cache.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some((cached_sig, cached)) = guard.as_ref() {
-                if *cached_sig == sig {
-                    return cached.clone();
-                }
+        if let Some((cached_sig, cached)) = cache.as_ref() {
+            if *cached_sig == sig {
+                return cached.clone();
             }
         }
 
         let loaded = read_env_file_values(&env_path, true);
-        let mut guard = self.env_cache.lock().unwrap_or_else(|e| e.into_inner());
-        *guard = Some((sig, loaded.clone()));
+        *cache = Some((sig, loaded.clone()));
         loaded
     }
 
@@ -347,10 +341,7 @@ impl PreferencesStore {
         updates: &[(String, Option<String>)],
         preserve_following_duplicates: bool,
     ) -> Result<bool, PreferencesError> {
-        let _write_guard = self
-            .env_write_lock
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let mut cache = self.env_state.lock().unwrap_or_else(|e| e.into_inner());
 
         let env_path = self.paths.env_file();
         let (existing_exists, existing_owner_only, existing_lines): (bool, bool, Vec<String>) =
@@ -375,17 +366,25 @@ impl PreferencesStore {
         if !changed {
             if existing_exists {
                 self.paths.ensure_config_dir()?;
+                let rendered = render_env_lines(&new_lines);
                 if !existing_owner_only {
-                    write_text_atomic_restricted(&env_path, &render_env_lines(&new_lines))?;
+                    write_text_atomic_restricted(&env_path, &rendered)?;
                 }
+                *cache = build_file_signature(&env_path)
+                    .ok()
+                    .map(|sig| (sig, parse_env_str(&rendered, true)));
+            } else {
+                *cache = None;
             }
-            self.invalidate_env_cache();
             return Ok(false);
         }
 
         self.paths.ensure_config_dir()?;
-        write_text_atomic_restricted(&env_path, &render_env_lines(&new_lines))?;
-        self.invalidate_env_cache();
+        let rendered = render_env_lines(&new_lines);
+        write_text_atomic_restricted(&env_path, &rendered)?;
+        *cache = build_file_signature(&env_path)
+            .ok()
+            .map(|sig| (sig, parse_env_str(&rendered, true)));
         Ok(true)
     }
 }
@@ -536,12 +535,20 @@ mod tests {
         let t1 = thread::spawn(move || {
             for _ in 0..20 {
                 s1.set_onboarding_seen(true).unwrap();
+                s1.mutate_preferences(|prefs| {
+                    prefs.insert("ui_theme".to_string(), Value::String("dark".to_string()));
+                })
+                .unwrap();
                 s1.save_env_setting("PULSESCRIBE_MODE", "local").unwrap();
             }
         });
         let t2 = thread::spawn(move || {
             for _ in 0..20 {
                 s2.set_show_welcome_on_startup(false).unwrap();
+                s2.mutate_preferences(|prefs| {
+                    prefs.insert("ui_language".to_string(), Value::String("de".to_string()));
+                })
+                .unwrap();
                 s2.remove_env_setting("REMOVED_KEY").unwrap();
             }
         });
@@ -550,6 +557,12 @@ mod tests {
 
         assert!(store.has_seen_onboarding());
         assert!(!store.get_show_welcome_on_startup());
+        let loaded = store.load_preferences();
+        assert_eq!(loaded.get("ui_theme").and_then(Value::as_str), Some("dark"));
+        assert_eq!(
+            loaded.get("ui_language").and_then(Value::as_str),
+            Some("de")
+        );
         assert_eq!(
             store.get_env_setting("PULSESCRIBE_MODE").as_deref(),
             Some("local")
