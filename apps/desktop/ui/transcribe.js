@@ -76,7 +76,7 @@ function applyContext(ctx) {
   root.dataset.theme = ctx.theme || "system";
   root.dataset.accent = ctx.accent || "blue";
   setUiLanguagePref(ctx.ui_language || "system", ctx.resolved_ui_language || null);
-  applyStaticTranslations(document);
+  applyStaticTranslations();
   document.title = `PulseScribe — ${t("file.windowTitle")}`;
 
   const providerLabel = providerShortLabel(ctx.mode || "local");
@@ -304,7 +304,7 @@ function wireNativeDragAndDrop() {
     return;
   }
 
-  // Fallback for browser preview verification and Tauri event bridge.
+  // Fallback to Tauri's drag-and-drop event bridge.
   listen("tauri://drag-enter", () => setDragging(true));
   listen("tauri://drag-leave", () => setDragging(false));
   listen("tauri://drag-drop", (event) => {
@@ -312,22 +312,6 @@ function wireNativeDragAndDrop() {
     const first = event?.payload?.paths?.[0];
     if (first) {
       void startTranscription(first);
-    }
-  });
-
-  window.addEventListener("dragover", (e) => {
-    e.preventDefault();
-    setDragging(true);
-  });
-  window.addEventListener("dragleave", (e) => {
-    if (!e.relatedTarget) setDragging(false);
-  });
-  window.addEventListener("drop", (e) => {
-    e.preventDefault();
-    setDragging(false);
-    const file = e.dataTransfer?.files?.[0];
-    if (file?.name) {
-      void startTranscription(file.name);
     }
   });
 }
