@@ -25,6 +25,9 @@ objc2-foundation.workspace = true
 [target.'cfg(target_os = "windows")'.dependencies]
 windows.workspace = true
 
+[dev-dependencies]
+tempfile.workspace = true
+
 [target.'cfg(target_os = "windows")'.dev-dependencies]
 windows = { workspace = true, features = ["Win32_Security"] }
 

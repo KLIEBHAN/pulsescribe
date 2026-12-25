@@ -28,6 +28,9 @@ whisper-rs = { workspace = true, optional = true, features = ["tracing_backend"]
 [target.'cfg(target_os = "macos")'.dependencies]
 whisper-rs = { workspace = true, optional = true, features = ["metal", "tracing_backend"] }
 
+[dev-dependencies]
+tempfile.workspace = true
+
 [lints.rust]
 unsafe_code = "deny"
 

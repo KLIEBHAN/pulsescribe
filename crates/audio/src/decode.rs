@@ -417,13 +417,10 @@ mod tests {
             "unexpected decoded RMS: {rms} vs {expected_rms}"
         );
 
-        let path = std::env::temp_dir().join(format!(
-            "pulsescribe_audio_decode_test_{}.wav",
-            std::process::id()
-        ));
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("decode_test.wav");
         std::fs::write(&path, &wav_bytes).unwrap();
         let from_file = decode_file_to_mono_16k(&path).unwrap();
-        let _ = std::fs::remove_file(&path);
         assert_eq!(from_file, mono_16k);
     }
 
@@ -563,20 +560,10 @@ mod tests {
 
     #[test]
     fn decodes_multipage_ogg_file_without_eos_flag_from_disk() {
-        struct TempFileGuard(std::path::PathBuf);
-        impl Drop for TempFileGuard {
-            fn drop(&mut self) {
-                let _ = std::fs::remove_file(&self.0);
-            }
-        }
-
         // Three sequential audio pages (4 + 6 + 5 = 15 frames = 300 ms), none marked EOS (0x04).
         let ogg_no_eos = build_ogg_opus_stream(0x5555_5555, &[4, 6, 5], false);
-        let path = std::env::temp_dir().join(format!(
-            "pulsescribe_ogg_no_eos_test_{}.ogg",
-            std::process::id()
-        ));
-        let _guard = TempFileGuard(path.clone());
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ogg_no_eos.ogg");
         std::fs::write(&path, &ogg_no_eos).unwrap();
 
         let from_file_16k = decode_file_to_mono_16k(&path).unwrap();

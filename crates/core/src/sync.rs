@@ -6,17 +6,17 @@
 use std::sync::{Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 /// Acquire a [`Mutex`] guard, recovering the inner value if the lock was poisoned.
-pub fn lock_unpoisoned<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+pub fn lock_unpoisoned<T: ?Sized>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Acquire a shared [`RwLock`] read guard, recovering the inner value if the lock was poisoned.
-pub fn read_unpoisoned<T>(lock: &RwLock<T>) -> RwLockReadGuard<'_, T> {
+pub fn read_unpoisoned<T: ?Sized>(lock: &RwLock<T>) -> RwLockReadGuard<'_, T> {
     lock.read().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Acquire an exclusive [`RwLock`] write guard, recovering the inner value if the lock was poisoned.
-pub fn write_unpoisoned<T>(lock: &RwLock<T>) -> RwLockWriteGuard<'_, T> {
+pub fn write_unpoisoned<T: ?Sized>(lock: &RwLock<T>) -> RwLockWriteGuard<'_, T> {
     lock.write().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -61,5 +61,16 @@ mod tests {
             *guard = 201;
         }
         assert_eq!(*read_unpoisoned(&rwlock), 201);
+    }
+
+    #[test]
+    fn helpers_accept_unsized_trait_objects() {
+        let mutex: Arc<Mutex<dyn std::fmt::Display + Send>> = Arc::new(Mutex::new("hello"));
+        assert_eq!(lock_unpoisoned(mutex.as_ref()).to_string(), "hello");
+
+        let rwlock: Arc<RwLock<dyn std::fmt::Display + Send + Sync>> =
+            Arc::new(RwLock::new("world"));
+        assert_eq!(read_unpoisoned(rwlock.as_ref()).to_string(), "world");
+        assert_eq!(write_unpoisoned(rwlock.as_ref()).to_string(), "world");
     }
 }

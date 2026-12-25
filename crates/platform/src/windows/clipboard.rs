@@ -454,7 +454,10 @@ mod tests {
         assert_ne!(resolve_paste_vk().0, 0);
 
         // Verify CF_HDROP file copy succeeds, does not expose CF_UNICODETEXT, and advances sequence.
-        let temp_file = std::env::temp_dir().join("pulsescribe-win-file-clipboard-test.wav");
+        let temp_dir = tempfile::tempdir().unwrap();
+        let temp_file = temp_dir
+            .path()
+            .join("pulsescribe-win-file-clipboard-test.wav");
         let file_token = clipboard
             .write_file(&temp_file)
             .expect("Windows CF_HDROP file write should succeed");

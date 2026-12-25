@@ -335,34 +335,6 @@ pub(crate) fn verify_all_files_present(
 mod tests {
     use super::*;
     use crate::catalog::resolve_model_spec;
-    use std::sync::atomic::{AtomicU64, Ordering};
-    use std::time::{SystemTime, UNIX_EPOCH};
-
-    static CACHE_TEST_SEQ: AtomicU64 = AtomicU64::new(0);
-
-    struct TempDir(PathBuf);
-
-    impl TempDir {
-        fn new(tag: &str) -> Self {
-            let seq = CACHE_TEST_SEQ.fetch_add(1, Ordering::Relaxed);
-            let nanos = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap()
-                .as_nanos();
-            let path = std::env::temp_dir().join(format!(
-                "pulsescribe-local-cache-{tag}-{}-{nanos}-{seq}",
-                std::process::id()
-            ));
-            fs::create_dir_all(&path).unwrap();
-            Self(path)
-        }
-    }
-
-    impl Drop for TempDir {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
-    }
 
     fn write_dummy_files(root: &Path, files: &[&str], bytes: &[u8]) {
         for &file in files {
@@ -376,9 +348,9 @@ mod tests {
 
     #[test]
     fn finds_managed_cache_and_reuses_python_hf_hub_snapshots() {
-        let dir = TempDir::new("hf-reuse");
-        let managed_root = dir.0.join("managed");
-        let hf_root = dir.0.join("hf_hub");
+        let dir = tempfile::tempdir().unwrap();
+        let managed_root = dir.path().join("managed");
+        let hf_root = dir.path().join("hf_hub");
         let cache = ModelCache::new(&managed_root, Some(hf_root.clone()));
 
         let canary = resolve_model_spec(Some("canary-1b-v2")).unwrap();
@@ -410,9 +382,9 @@ mod tests {
 
     #[test]
     fn resolves_branch_ref_snapshots_for_whisper_ggml() {
-        let dir = TempDir::new("whisper-ref");
-        let hf_root = dir.0.join("hf_hub");
-        let cache = ModelCache::new(dir.0.join("managed"), Some(hf_root.clone()));
+        let dir = tempfile::tempdir().unwrap();
+        let hf_root = dir.path().join("hf_hub");
+        let cache = ModelCache::new(dir.path().join("managed"), Some(hf_root.clone()));
         let turbo = resolve_model_spec(Some("turbo")).unwrap();
 
         let repo_dir = hf_root.join("models--ggerganov--whisper.cpp");
@@ -433,8 +405,8 @@ mod tests {
 
     #[test]
     fn remove_managed_rejects_unsafe_ids_and_does_not_recurse_into_symlinks() {
-        let dir = TempDir::new("remove-safe");
-        let managed = dir.0.join("managed");
+        let dir = tempfile::tempdir().unwrap();
+        let managed = dir.path().join("managed");
         fs::create_dir_all(&managed).unwrap();
         let cache = ModelCache::new(&managed, None);
 
@@ -446,7 +418,7 @@ mod tests {
 
         #[cfg(unix)]
         {
-            let external = dir.0.join("external_target");
+            let external = dir.path().join("external_target");
             fs::create_dir_all(&external).unwrap();
             let sentinel = external.join("keep.txt");
             fs::write(&sentinel, b"do not delete").unwrap();
@@ -469,7 +441,7 @@ mod tests {
             ] {
                 fs::write(qwen_dir.join(flat), b"weights").unwrap();
             }
-            let ext_tok = dir.0.join("external_tokenizer");
+            let ext_tok = dir.path().join("external_tokenizer");
             fs::create_dir_all(&ext_tok).unwrap();
             for f in ["merges.txt", "tokenizer_config.json", "vocab.json"] {
                 fs::write(ext_tok.join(f), b"tok").unwrap();
@@ -481,8 +453,8 @@ mod tests {
 
     #[test]
     fn revision_marker_detects_stale_parakeet_ultra_while_preserving_legacy_models() {
-        let dir = TempDir::new("revision-marker");
-        let cache = ModelCache::new(dir.0.join("managed"), None);
+        let dir = tempfile::tempdir().unwrap();
+        let cache = ModelCache::new(dir.path().join("managed"), None);
 
         // `parakeet-ultra` requires a matching `.pulsescribe-revision` marker so older
         // installs without a marker (or from another backend revision) refresh automatically.

@@ -3205,6 +3205,7 @@ dependencies = [
  "rubato",
  "symphonia",
  "symphonia-opus",
+ "tempfile",
  "thiserror 2.0.21",
  "tracing",
 ]
@@ -3219,6 +3220,7 @@ dependencies = [
  "pulsescribe-core",
  "pulsescribe-local-asr",
  "pulsescribe-providers",
+ "tempfile",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
@@ -3232,6 +3234,7 @@ dependencies = [
  "chrono",
  "serde",
  "serde_json",
+ "tempfile",
  "thiserror 2.0.21",
  "toml 0.8.23",
 ]
@@ -3252,6 +3255,7 @@ dependencies = [
  "reqwest",
  "serde",
  "serde_json",
+ "tempfile",
  "thiserror 2.0.21",
  "tokio",
  "tokio-tungstenite",
@@ -3278,6 +3282,7 @@ dependencies = [
  "tauri",
  "tauri-build",
  "tauri-plugin-dialog",
+ "tempfile",
  "tokio",
  "tracing",
  "tracing-subscriber",
@@ -3293,6 +3298,7 @@ dependencies = [
  "pulsescribe-core",
  "reqwest",
  "serde",
+ "tempfile",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
@@ -3329,6 +3335,7 @@ dependencies = [
  "objc2-foundation",
  "pulsescribe-core",
  "serde",
+ "tempfile",
  "thiserror 2.0.21",
  "tracing",
  "windows 0.62.2",
@@ -3341,9 +3348,11 @@ dependencies = [
  "bytes",
  "futures-util",
  "pulsescribe-core",
+ "pulsescribe-providers",
  "reqwest",
  "serde",
  "serde_json",
+ "tempfile",
  "thiserror 2.0.21",
  "tokio",
  "tokio-tungstenite",
@@ -4911,6 +4920,19 @@ dependencies = [
  "dunce",
  "embed-resource",
  "toml 1.2.2+spec-1.1.0",
+]
+
+[[package]]
+name = "tempfile"
+version = "3.27.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
+dependencies = [
+ "fastrand",
+ "getrandom 0.4.3",
+ "once_cell",
+ "rustix",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

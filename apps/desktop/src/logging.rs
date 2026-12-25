@@ -207,22 +207,16 @@ pub fn init_desktop_logging(config_dir: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::{SystemTime, UNIX_EPOCH};
 
-    fn temp_log_path(tag: &str) -> PathBuf {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        std::env::temp_dir()
-            .join(format!("ps-log-{tag}-{}-{nanos}", std::process::id()))
-            .join("logs")
-            .join("pulsescribe.log")
+    fn temp_log_path() -> (tempfile::TempDir, PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("logs").join("pulsescribe.log");
+        (dir, path)
     }
 
     #[test]
     fn rotating_log_writer_creates_restricted_file_and_rotates_at_cap() {
-        let log_path = temp_log_path("rotate");
+        let (_dir, log_path) = temp_log_path();
         let backup_path = PathBuf::from(format!("{}.1", log_path.display()));
         let writer = RotatingLogWriter::open(log_path.clone(), 1024).unwrap();
 
@@ -249,13 +243,11 @@ mod tests {
         }
         assert_eq!(fs::read(&backup_path).unwrap().len(), 700);
         assert_eq!(fs::read(&log_path).unwrap().len(), 500);
-
-        let _ = fs::remove_dir_all(log_path.parent().unwrap().parent().unwrap());
     }
 
     #[test]
     fn rotating_log_writer_preserves_active_log_when_rename_fails() {
-        let log_path = temp_log_path("obstructed");
+        let (_dir, log_path) = temp_log_path();
         let backup_path = PathBuf::from(format!("{}.1", log_path.display()));
         let writer = RotatingLogWriter::open(log_path.clone(), 1024).unwrap();
 
@@ -276,13 +268,11 @@ mod tests {
         assert_eq!(contents.len(), 1200);
         assert!(contents.starts_with(&[b'a'; 16]));
         assert!(contents.ends_with(&[b'b'; 16]));
-
-        let _ = fs::remove_dir_all(log_path.parent().unwrap().parent().unwrap());
     }
 
     #[test]
     fn rotating_log_writer_skips_rotate_during_cooldown_and_recovers_after_expiry() {
-        let log_path = temp_log_path("cooldown");
+        let (_dir, log_path) = temp_log_path();
         let backup_path = PathBuf::from(format!("{}.1", log_path.display()));
         let writer = RotatingLogWriter::open(log_path.clone(), 1024).unwrap();
 
@@ -334,8 +324,6 @@ mod tests {
         }
         assert_eq!(fs::read(&backup_path).unwrap().len(), 2000);
         assert_eq!(fs::read(&log_path).unwrap().len(), 300);
-
-        let _ = fs::remove_dir_all(log_path.parent().unwrap().parent().unwrap());
     }
 
     #[cfg(unix)]
@@ -345,7 +333,7 @@ mod tests {
 
         let mode_of = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
 
-        let log_path = temp_log_path("tighten");
+        let (_dir, log_path) = temp_log_path();
         let logs_dir = log_path.parent().unwrap();
         let backup_path = PathBuf::from(format!("{}.1", log_path.display()));
         fs::create_dir_all(logs_dir).unwrap();
@@ -369,7 +357,5 @@ mod tests {
         }
         assert_eq!(mode_of(&backup_path), 0o600);
         assert_eq!(mode_of(&log_path), 0o600);
-
-        let _ = fs::remove_dir_all(logs_dir.parent().unwrap());
     }
 }
