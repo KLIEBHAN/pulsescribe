@@ -1,290 +1,42 @@
 //! End-to-end integration tests for cloud REST transcription providers against a local
 //! in-process HTTP/1.1 mock server (no external mock crates required).
 
-use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
+use pulsescribe_providers::test_support::{
+    spawn_http_mock, spawn_http_sequence_mock, MockHttpResponse,
+};
 use pulsescribe_providers::{
     build_http_client, list_server_models, DeepgramRestProvider, GroqProvider,
     OpenAiCompatibleProvider, OpenAiProvider, ProviderError, ResponseFormat, TranscriptionRequest,
 };
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::oneshot;
+use tempfile::TempDir;
 
-static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
-
-struct TempAudioFile {
-    path: PathBuf,
-}
-
-impl TempAudioFile {
-    fn new(ext: &str, bytes: &[u8]) -> Self {
-        let id = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "pulsescribe_provider_test_{}_{}.{}",
-            std::process::id(),
-            id,
-            ext
-        ));
-        std::fs::write(&path, bytes).unwrap();
-        Self { path }
-    }
-}
-
-impl Drop for TempAudioFile {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.path);
-    }
-}
-
-#[derive(Debug)]
-struct CapturedRequest {
-    method: String,
-    target: String,
-    headers: HashMap<String, String>,
-    body: Vec<u8>,
-}
-
-struct MockResponse {
-    status: u16,
-    content_type: &'static str,
-    body: String,
-}
-
-impl MockResponse {
-    fn ok_json(body: impl Into<String>) -> Self {
-        Self {
-            status: 200,
-            content_type: "application/json",
-            body: body.into(),
-        }
-    }
-
-    fn ok_text(body: impl Into<String>) -> Self {
-        Self {
-            status: 200,
-            content_type: "text/plain; charset=utf-8",
-            body: body.into(),
-        }
-    }
-
-    fn error(status: u16, body: impl Into<String>) -> Self {
-        Self {
-            status,
-            content_type: "application/json",
-            body: body.into(),
-        }
-    }
-}
-
-async fn spawn_mock_server(response: MockResponse) -> (String, oneshot::Receiver<CapturedRequest>) {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let (tx, rx) = oneshot::channel();
-
-    tokio::spawn(async move {
-        let (mut socket, _) = listener.accept().await.unwrap();
-        let captured = read_http_request(&mut socket).await;
-        let _ = tx.send(captured);
-
-        let payload = response.body.as_bytes();
-        let reply = format!(
-            "HTTP/1.1 {} OK\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-            response.status,
-            response.content_type,
-            payload.len()
-        );
-        let _ = socket.write_all(reply.as_bytes()).await;
-        let _ = socket.write_all(payload).await;
-        let _ = socket.flush().await;
-        let _ = socket.shutdown().await;
-        let mut drain = [0_u8; 64];
-        let _ = tokio::time::timeout(Duration::from_millis(500), async {
-            while matches!(socket.read(&mut drain).await, Ok(n) if n > 0) {}
-        })
-        .await;
-    });
-
-    (format!("http://{addr}/v1"), rx)
-}
-
-async fn spawn_mock_sequence_server(
-    responses: Vec<MockResponse>,
-) -> (
-    String,
-    std::sync::Arc<std::sync::Mutex<Vec<CapturedRequest>>>,
-    tokio::task::JoinHandle<()>,
-) {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let captured = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-    let captured_task = std::sync::Arc::clone(&captured);
-
-    let handle = tokio::spawn(async move {
-        for response in responses {
-            let Ok((mut socket, _)) = listener.accept().await else {
-                break;
-            };
-            let req = read_http_request(&mut socket).await;
-            captured_task.lock().unwrap().push(req);
-
-            let payload = response.body.as_bytes();
-            let reply = format!(
-                "HTTP/1.1 {} OK\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                response.status,
-                response.content_type,
-                payload.len()
-            );
-            let _ = socket.write_all(reply.as_bytes()).await;
-            let _ = socket.write_all(payload).await;
-            let _ = socket.flush().await;
-            let _ = socket.shutdown().await;
-            let mut drain = [0_u8; 64];
-            let _ = tokio::time::timeout(Duration::from_millis(500), async {
-                while matches!(socket.read(&mut drain).await, Ok(n) if n > 0) {}
-            })
-            .await;
-        }
-    });
-
-    (format!("http://{addr}/v1"), captured, handle)
-}
-
-async fn read_http_request(socket: &mut TcpStream) -> CapturedRequest {
-    let mut raw = Vec::new();
-    let mut buf = [0_u8; 4096];
-    let header_end = loop {
-        let n = socket.read(&mut buf).await.unwrap();
-        assert!(n > 0, "connection closed before headers completed");
-        raw.extend_from_slice(&buf[..n]);
-        if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
-            break pos;
-        }
-    };
-
-    let header_text = String::from_utf8(raw[..header_end].to_vec()).unwrap();
-    let mut lines = header_text.split("\r\n");
-    let request_line = lines.next().unwrap();
-    let mut parts = request_line.split_whitespace();
-    let method = parts.next().unwrap().to_string();
-    let target = parts.next().unwrap().to_string();
-
-    let mut headers = HashMap::new();
-    for line in lines {
-        if let Some((k, v)) = line.split_once(':') {
-            headers.insert(k.trim().to_ascii_lowercase(), v.trim().to_string());
-        }
-    }
-
-    let mut body = raw[header_end + 4..].to_vec();
-    let is_chunked = headers
-        .get("transfer-encoding")
-        .is_some_and(|v| v.to_ascii_lowercase().contains("chunked"));
-
-    if is_chunked {
-        body = read_chunked_body(socket, body).await;
-    } else if let Some(len) = headers
-        .get("content-length")
-        .and_then(|v| v.parse::<usize>().ok())
-    {
-        while body.len() < len {
-            let n = socket.read(&mut buf).await.unwrap();
-            if n == 0 {
-                break;
-            }
-            body.extend_from_slice(&buf[..n]);
-        }
-        body.truncate(len);
-    }
-
-    CapturedRequest {
-        method,
-        target,
-        headers,
-        body,
-    }
-}
-
-async fn read_chunked_body(socket: &mut TcpStream, mut buffered: Vec<u8>) -> Vec<u8> {
-    let mut decoded = Vec::new();
-    let mut buf = [0_u8; 4096];
-    let mut cursor = 0_usize;
-
-    loop {
-        let line_end = loop {
-            if let Some(rel) = buffered[cursor..].windows(2).position(|w| w == b"\r\n") {
-                break cursor + rel;
-            }
-            let n = socket.read(&mut buf).await.unwrap();
-            assert!(n > 0, "unexpected EOF in chunked body");
-            buffered.extend_from_slice(&buf[..n]);
-        };
-
-        let size_str = std::str::from_utf8(&buffered[cursor..line_end])
-            .unwrap()
-            .split(';')
-            .next()
-            .unwrap()
-            .trim();
-        let chunk_size = usize::from_str_radix(size_str, 16).unwrap();
-        cursor = line_end + 2;
-
-        if chunk_size == 0 {
-            // Consume optional trailer header lines and the final empty CRLF (RFC 9112 §7.1).
-            loop {
-                let trailer_end = loop {
-                    if let Some(rel) = buffered[cursor..].windows(2).position(|w| w == b"\r\n") {
-                        break cursor + rel;
-                    }
-                    let n = socket.read(&mut buf).await.unwrap();
-                    assert!(n > 0, "unexpected EOF reading chunked trailer");
-                    buffered.extend_from_slice(&buf[..n]);
-                };
-                let is_empty_line = trailer_end == cursor;
-                cursor = trailer_end + 2;
-                if is_empty_line {
-                    break;
-                }
-            }
-            break;
-        }
-
-        let needed = cursor + chunk_size + 2;
-        while buffered.len() < needed {
-            let n = socket.read(&mut buf).await.unwrap();
-            assert!(n > 0, "unexpected EOF reading chunk payload");
-            buffered.extend_from_slice(&buf[..n]);
-        }
-        decoded.extend_from_slice(&buffered[cursor..cursor + chunk_size]);
-        cursor += chunk_size + 2;
-    }
-
-    decoded
+fn write_temp_audio(ext: &str, bytes: &[u8]) -> (TempDir, PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(format!("sample.{ext}"));
+    std::fs::write(&path, bytes).unwrap();
+    (dir, path)
 }
 
 #[tokio::test]
 async fn openai_gpt4o_requests_json_and_extracts_plain_text() {
     let (base_url, req_rx) =
-        spawn_mock_server(MockResponse::ok_json(r#"{"text":"Hallo aus OpenAI"}"#)).await;
-    let audio = TempAudioFile::new("wav", b"RIFF-fake-wav-bytes");
+        spawn_http_mock(MockHttpResponse::ok_json(r#"{"text":"Hallo aus OpenAI"}"#)).await;
+    let (_dir, audio_path) = write_temp_audio("wav", b"RIFF-fake-wav-bytes");
     let client = build_http_client().unwrap();
     let provider = OpenAiProvider::with_base_url(client, base_url, "sk-test-123").unwrap();
 
-    let request = TranscriptionRequest::new(&audio.path).with_language("de");
+    let request = TranscriptionRequest::new(&audio_path).with_language("de");
     let transcript = provider.transcribe(&request).await.unwrap();
     assert_eq!(transcript, "Hallo aus OpenAI");
 
     let captured = req_rx.await.unwrap();
     assert_eq!(captured.method, "POST");
     assert_eq!(captured.target, "/v1/audio/transcriptions");
-    assert_eq!(
-        captured.headers.get("authorization").map(String::as_str),
-        Some("Bearer sk-test-123")
-    );
-    let body_text = String::from_utf8_lossy(&captured.body);
+    assert_eq!(captured.header("authorization"), Some("Bearer sk-test-123"));
+    let body_text = captured.body_text();
     assert!(body_text.contains("name=\"response_format\"\r\n\r\njson"));
     assert!(body_text.contains("name=\"language\"\r\n\r\nde"));
     assert!(!body_text.contains("name=\"prompt\""));
@@ -293,7 +45,7 @@ async fn openai_gpt4o_requests_json_and_extracts_plain_text() {
 
 #[tokio::test]
 async fn openai_and_groq_forward_vocabulary_prompt_and_respect_diarize_exclusion() {
-    let audio = TempAudioFile::new("wav", b"RIFF-vocab");
+    let (_dir, audio_path) = write_temp_audio("wav", b"RIFF-vocab");
     let client = build_http_client().unwrap();
     let keywords = vec![
         "PulseScribe".to_string(),
@@ -304,28 +56,28 @@ async fn openai_and_groq_forward_vocabulary_prompt_and_respect_diarize_exclusion
 
     // OpenAI gpt-4o-transcribe receives comma-separated prompt.
     let (openai_url, openai_rx) =
-        spawn_mock_server(MockResponse::ok_json(r#"{"text":"PulseScribe"}"#)).await;
+        spawn_http_mock(MockHttpResponse::ok_json(r#"{"text":"PulseScribe"}"#)).await;
     let openai = OpenAiProvider::with_base_url(client.clone(), openai_url, "sk-test").unwrap();
     openai
-        .transcribe(&TranscriptionRequest::new(&audio.path).with_keywords(keywords.clone()))
+        .transcribe(&TranscriptionRequest::new(&audio_path).with_keywords(keywords.clone()))
         .await
         .unwrap();
-    let openai_body = String::from_utf8_lossy(&openai_rx.await.unwrap().body).into_owned();
+    let openai_body = openai_rx.await.unwrap().body_text();
     assert!(openai_body.contains("name=\"prompt\"\r\n\r\nPulseScribe, TATEX GmbH, Kliebhan"));
 
     // OpenAI gpt-4o-transcribe-diarize does not accept prompt; field must be omitted.
     let (diarize_url, diarize_rx) =
-        spawn_mock_server(MockResponse::ok_json(r#"{"text":"Dialog"}"#)).await;
+        spawn_http_mock(MockHttpResponse::ok_json(r#"{"text":"Dialog"}"#)).await;
     let diarize = OpenAiProvider::with_base_url(client.clone(), diarize_url, "sk-test").unwrap();
     diarize
         .transcribe(
-            &TranscriptionRequest::new(&audio.path)
+            &TranscriptionRequest::new(&audio_path)
                 .with_model("gpt-4o-transcribe-diarize")
                 .with_keywords(keywords.clone()),
         )
         .await
         .unwrap();
-    let diarize_body = String::from_utf8_lossy(&diarize_rx.await.unwrap().body).into_owned();
+    let diarize_body = diarize_rx.await.unwrap().body_text();
     assert!(!diarize_body.contains("name=\"prompt\""));
 
     // Dense SKU acronyms (would exceed 224 Whisper tokens under a 500-char cap) and multibyte CJK
@@ -345,29 +97,29 @@ async fn openai_and_groq_forward_vocabulary_prompt_and_respect_diarize_exclusion
     };
 
     // OpenAI whisper-1 caps prompt to <= 224 UTF-8 bytes (provably <= 224 Whisper BPE tokens).
-    let (whisper_url, whisper_rx) = spawn_mock_server(MockResponse::ok_text("Whisper ok")).await;
+    let (whisper_url, whisper_rx) = spawn_http_mock(MockHttpResponse::ok_text("Whisper ok")).await;
     let whisper = OpenAiProvider::with_base_url(client.clone(), whisper_url, "sk-test").unwrap();
     whisper
         .transcribe(
-            &TranscriptionRequest::new(&audio.path)
+            &TranscriptionRequest::new(&audio_path)
                 .with_model("whisper-1")
                 .with_keywords(sku_terms),
         )
         .await
         .unwrap();
-    let whisper_body = String::from_utf8_lossy(&whisper_rx.await.unwrap().body).into_owned();
+    let whisper_body = whisper_rx.await.unwrap().body_text();
     let whisper_prompt = extract_prompt(&whisper_body);
     assert!(whisper_prompt.starts_with("SKU00-QX00, SKU01-QX01"));
     assert!(whisper_prompt.len() <= pulsescribe_providers::groq::GROQ_PROMPT_MAX_BYTES);
     assert!(whisper_prompt.split(", ").count() < 40);
 
     // Groq Whisper enforces the same 224-UTF-8-byte bound for multibyte CJK vocabulary.
-    let (groq_url, groq_rx) = spawn_mock_server(MockResponse::ok_text("Groq ok")).await;
+    let (groq_url, groq_rx) = spawn_http_mock(MockHttpResponse::ok_text("Groq ok")).await;
     let groq = GroqProvider::with_base_url(client, groq_url, "gsk-test").unwrap();
-    groq.transcribe(&TranscriptionRequest::new(&audio.path).with_keywords(cjk_terms))
+    groq.transcribe(&TranscriptionRequest::new(&audio_path).with_keywords(cjk_terms))
         .await
         .unwrap();
-    let groq_body = String::from_utf8_lossy(&groq_rx.await.unwrap().body).into_owned();
+    let groq_body = groq_rx.await.unwrap().body_text();
     let sent_prompt = extract_prompt(&groq_body);
     assert!(sent_prompt.starts_with("日本語用語00, 日本語用語01"));
     assert!(sent_prompt.len() <= pulsescribe_providers::groq::GROQ_PROMPT_MAX_BYTES);
@@ -377,12 +129,12 @@ async fn openai_and_groq_forward_vocabulary_prompt_and_respect_diarize_exclusion
 #[tokio::test]
 async fn openai_whisper1_passes_srt_through_and_omits_auto_language() {
     let srt_payload = "1\n00:00:00,000 --> 00:00:01,500\nHallo Welt\n";
-    let (base_url, req_rx) = spawn_mock_server(MockResponse::ok_text(srt_payload)).await;
-    let audio = TempAudioFile::new("mp3", b"ID3-fake-mp3");
+    let (base_url, req_rx) = spawn_http_mock(MockHttpResponse::ok_text(srt_payload)).await;
+    let (_dir, audio_path) = write_temp_audio("mp3", b"ID3-fake-mp3");
     let client = build_http_client().unwrap();
     let provider = OpenAiProvider::with_base_url(client.clone(), base_url, "sk-test").unwrap();
 
-    let req = TranscriptionRequest::new(&audio.path)
+    let req = TranscriptionRequest::new(&audio_path)
         .with_model("whisper-1")
         .with_language("auto")
         .with_response_format(ResponseFormat::Srt);
@@ -390,7 +142,7 @@ async fn openai_whisper1_passes_srt_through_and_omits_auto_language() {
     assert_eq!(out, srt_payload);
 
     let captured = req_rx.await.unwrap();
-    let body_text = String::from_utf8_lossy(&captured.body);
+    let body_text = captured.body_text();
     assert!(body_text.contains("name=\"response_format\"\r\n\r\nsrt"));
     assert!(!body_text.contains("name=\"language\""));
 }
@@ -399,13 +151,13 @@ async fn openai_whisper1_passes_srt_through_and_omits_auto_language() {
 async fn deepgram_rest_streams_raw_audio_with_token_auth_and_keyterms() {
     let dg_json =
         r#"{"results":{"channels":[{"alternatives":[{"transcript":"PulseScribe läuft"}]}]}}"#;
-    let (base_url, req_rx) = spawn_mock_server(MockResponse::ok_json(dg_json)).await;
+    let (base_url, req_rx) = spawn_http_mock(MockHttpResponse::ok_json(dg_json)).await;
     let payload = b"deepgram-raw-wav-stream";
-    let audio = TempAudioFile::new("wav", payload);
+    let (_dir, audio_path) = write_temp_audio("wav", payload);
     let client = build_http_client().unwrap();
     let provider = DeepgramRestProvider::with_base_url(client, base_url, "dg-token-xyz").unwrap();
 
-    let req = TranscriptionRequest::new(&audio.path)
+    let req = TranscriptionRequest::new(&audio_path)
         .with_language("auto")
         .with_keywords(vec!["PulseScribe".to_string(), "Rust".to_string()]);
     let transcript = provider.transcribe(&req).await.unwrap();
@@ -417,22 +169,18 @@ async fn deepgram_rest_streams_raw_audio_with_token_auth_and_keyterms() {
     assert!(captured.target.contains("detect_language=true"));
     assert!(captured.target.contains("keyterm=PulseScribe"));
     assert!(captured.target.contains("keyterm=Rust"));
-    assert_eq!(
-        captured.headers.get("authorization").map(String::as_str),
-        Some("Token dg-token-xyz")
-    );
-    assert_eq!(
-        captured.headers.get("content-type").map(String::as_str),
-        Some("audio/wav")
-    );
+    assert_eq!(captured.header("authorization"), Some("Token dg-token-xyz"));
+    assert_eq!(captured.header("content-type"), Some("audio/wav"));
     assert_eq!(captured.body, payload);
 }
 
 #[tokio::test]
 async fn openai_compatible_transcribes_with_placeholder_key_and_lists_deduped_models() {
-    let (base_url, req_rx) =
-        spawn_mock_server(MockResponse::ok_json(r#"{"text":"Lokal vom LAN-Server"}"#)).await;
-    let audio = TempAudioFile::new("flac", b"fLaC-fake");
+    let (base_url, req_rx) = spawn_http_mock(MockHttpResponse::ok_json(
+        r#"{"text":"Lokal vom LAN-Server"}"#,
+    ))
+    .await;
+    let (_dir, audio_path) = write_temp_audio("flac", b"fLaC-fake");
     let client = build_http_client().unwrap();
     let provider = OpenAiCompatibleProvider::new(
         client.clone(),
@@ -443,23 +191,22 @@ async fn openai_compatible_transcribes_with_placeholder_key_and_lists_deduped_mo
     .unwrap();
 
     let transcript = provider
-        .transcribe(&TranscriptionRequest::new(&audio.path))
+        .transcribe(&TranscriptionRequest::new(&audio_path))
         .await
         .unwrap();
     assert_eq!(transcript, "Lokal vom LAN-Server");
 
     let captured = req_rx.await.unwrap();
-    assert_eq!(
-        captured.headers.get("authorization").map(String::as_str),
-        Some("Bearer not-needed")
-    );
-    let body_text = String::from_utf8_lossy(&captured.body);
+    assert_eq!(captured.header("authorization"), Some("Bearer not-needed"));
+    let body_text = captured.body_text();
     assert!(body_text.contains("name=\"model\"\r\n\r\nfaster-whisper-large-v3"));
     assert!(body_text.contains("name=\"response_format\"\r\n\r\njson"));
     assert!(!body_text.contains("name=\"prompt\""));
 
-    let (prompt_url, prompt_rx) =
-        spawn_mock_server(MockResponse::ok_json(r#"{"text":"PulseScribe und TATEX"}"#)).await;
+    let (prompt_url, prompt_rx) = spawn_http_mock(MockHttpResponse::ok_json(
+        r#"{"text":"PulseScribe und TATEX"}"#,
+    ))
+    .await;
     let prompt_provider = OpenAiCompatibleProvider::new(
         client.clone(),
         prompt_url,
@@ -468,7 +215,7 @@ async fn openai_compatible_transcribes_with_placeholder_key_and_lists_deduped_mo
     )
     .unwrap();
     let prompt_transcript = prompt_provider
-        .transcribe(&TranscriptionRequest::new(&audio.path).with_keywords(vec![
+        .transcribe(&TranscriptionRequest::new(&audio_path).with_keywords(vec![
             "PulseScribe".to_string(),
             "pulsescribe".to_string(),
             "TATEX GmbH".to_string(),
@@ -478,11 +225,11 @@ async fn openai_compatible_transcribes_with_placeholder_key_and_lists_deduped_mo
         .unwrap();
     assert_eq!(prompt_transcript, "PulseScribe und TATEX");
     let prompt_captured = prompt_rx.await.unwrap();
-    let prompt_body = String::from_utf8_lossy(&prompt_captured.body);
+    let prompt_body = prompt_captured.body_text();
     assert!(prompt_body.contains("name=\"model\"\r\n\r\nqwen3-asr-0.6b"));
     assert!(prompt_body.contains("name=\"prompt\"\r\n\r\nPulseScribe, TATEX GmbH, Kliebhan"));
 
-    let (models_url, models_rx) = spawn_mock_server(MockResponse::ok_json(
+    let (models_url, models_rx) = spawn_http_mock(MockHttpResponse::ok_json(
         r#"{"data":[{"id":"whisper-1"},{"id":"parakeet-v3"},{"id":"whisper-1"},{"id":""}]}"#,
     ))
     .await;
@@ -498,17 +245,14 @@ async fn openai_compatible_transcribes_with_placeholder_key_and_lists_deduped_mo
     let models_req = models_rx.await.unwrap();
     assert_eq!(models_req.method, "GET");
     assert_eq!(models_req.target, "/v1/models");
-    assert_eq!(
-        models_req.headers.get("authorization").map(String::as_str),
-        Some("Bearer lan-key")
-    );
+    assert_eq!(models_req.header("authorization"), Some("Bearer lan-key"));
 
     // Tolerate custom servers that return JSON body without application/json Content-Type.
     let (plain_json_url, _) =
-        spawn_mock_server(MockResponse::ok_text(r#"{"text":"Ohne JSON-Header"}"#)).await;
+        spawn_http_mock(MockHttpResponse::ok_text(r#"{"text":"Ohne JSON-Header"}"#)).await;
     let plain_provider = OpenAiCompatibleProvider::new(client, plain_json_url, None, None).unwrap();
     let plain_transcript = plain_provider
-        .transcribe(&TranscriptionRequest::new(&audio.path))
+        .transcribe(&TranscriptionRequest::new(&audio_path))
         .await
         .unwrap();
     assert_eq!(plain_transcript, "Ohne JSON-Header");
@@ -516,17 +260,17 @@ async fn openai_compatible_transcribes_with_placeholder_key_and_lists_deduped_mo
 
 #[tokio::test]
 async fn api_error_status_returns_typed_error() {
-    let (err_url, _) = spawn_mock_server(MockResponse::error(
+    let (err_url, _) = spawn_http_mock(MockHttpResponse::error(
         401,
         r#"{"error":{"message":"Invalid API key"}}"#,
     ))
     .await;
-    let audio = TempAudioFile::new("wav", b"data");
+    let (_dir, audio_path) = write_temp_audio("wav", b"data");
     let client = build_http_client().unwrap();
     let provider = GroqProvider::with_base_url(client.clone(), err_url, "bad-key").unwrap();
 
     let err = provider
-        .transcribe(&TranscriptionRequest::new(&audio.path))
+        .transcribe(&TranscriptionRequest::new(&audio_path))
         .await
         .unwrap_err();
     assert!(matches!(
@@ -542,11 +286,11 @@ async fn api_error_status_returns_typed_error() {
 #[tokio::test]
 async fn openai_compatible_retries_http_503_until_success_and_reuploads_audio() {
     let payload = b"RIFF-retry-audio-payload";
-    let audio = TempAudioFile::new("wav", payload);
-    let (base_url, captured, handle) = spawn_mock_sequence_server(vec![
-        MockResponse::error(503, r#"{"error":{"message":"Whisper is busy"}}"#),
-        MockResponse::error(503, r#"{"error":{"message":"Whisper is busy"}}"#),
-        MockResponse::ok_json(r#"{"text":"Erfolg nach Retry"}"#),
+    let (_dir, audio_path) = write_temp_audio("wav", payload);
+    let (base_url, captured, handle) = spawn_http_sequence_mock(vec![
+        MockHttpResponse::error(503, r#"{"error":{"message":"Whisper is busy"}}"#),
+        MockHttpResponse::error(503, r#"{"error":{"message":"Whisper is busy"}}"#),
+        MockHttpResponse::ok_json(r#"{"text":"Erfolg nach Retry"}"#),
     ])
     .await;
 
@@ -557,7 +301,7 @@ async fn openai_compatible_retries_http_503_until_success_and_reuploads_audio() 
             .with_retry_delays(vec![Duration::from_millis(5), Duration::from_millis(5)]);
 
     let transcript = provider
-        .transcribe(&TranscriptionRequest::new(&audio.path))
+        .transcribe(&TranscriptionRequest::new(&audio_path))
         .await
         .unwrap();
     let _ = handle.await;
@@ -568,7 +312,7 @@ async fn openai_compatible_retries_http_503_until_success_and_reuploads_audio() 
     for req in requests.iter() {
         assert_eq!(req.method, "POST");
         assert_eq!(req.target, "/v1/audio/transcriptions");
-        let body = String::from_utf8_lossy(&req.body);
+        let body = req.body_text();
         assert!(body.contains("RIFF-retry-audio-payload"));
         assert!(body.contains("name=\"model\"\r\n\r\nparakeet-ultra"));
     }
@@ -576,12 +320,12 @@ async fn openai_compatible_retries_http_503_until_success_and_reuploads_audio() 
 
 #[tokio::test]
 async fn openai_compatible_stops_retrying_http_503_after_bounded_attempts() {
-    let audio = TempAudioFile::new("wav", b"RIFF-busy");
-    let (base_url, captured, handle) = spawn_mock_sequence_server(vec![
-        MockResponse::error(503, r#"{"error":{"message":"busy 1"}}"#),
-        MockResponse::error(503, r#"{"error":{"message":"busy 2"}}"#),
-        MockResponse::error(503, r#"{"error":{"message":"busy 3"}}"#),
-        MockResponse::ok_json(r#"{"text":"should not be reached"}"#),
+    let (_dir, audio_path) = write_temp_audio("wav", b"RIFF-busy");
+    let (base_url, captured, handle) = spawn_http_sequence_mock(vec![
+        MockHttpResponse::error(503, r#"{"error":{"message":"busy 1"}}"#),
+        MockHttpResponse::error(503, r#"{"error":{"message":"busy 2"}}"#),
+        MockHttpResponse::error(503, r#"{"error":{"message":"busy 3"}}"#),
+        MockHttpResponse::ok_json(r#"{"text":"should not be reached"}"#),
     ])
     .await;
 
@@ -591,7 +335,7 @@ async fn openai_compatible_stops_retrying_http_503_after_bounded_attempts() {
         .with_retry_delays(vec![Duration::from_millis(5), Duration::from_millis(5)]);
 
     let err = provider
-        .transcribe(&TranscriptionRequest::new(&audio.path))
+        .transcribe(&TranscriptionRequest::new(&audio_path))
         .await
         .unwrap_err();
     handle.abort();
@@ -609,13 +353,13 @@ async fn openai_compatible_stops_retrying_http_503_after_bounded_attempts() {
 
 #[tokio::test]
 async fn openai_compatible_does_not_retry_non_503_errors() {
-    let audio = TempAudioFile::new("wav", b"RIFF-err");
+    let (_dir, audio_path) = write_temp_audio("wav", b"RIFF-err");
     let client = build_http_client().unwrap();
 
     for status in [401_u16, 422, 500] {
-        let (base_url, captured, handle) = spawn_mock_sequence_server(vec![
-            MockResponse::error(status, r#"{"error":{"message":"hard failure"}}"#),
-            MockResponse::ok_json(r#"{"text":"should not retry"}"#),
+        let (base_url, captured, handle) = spawn_http_sequence_mock(vec![
+            MockHttpResponse::error(status, r#"{"error":{"message":"hard failure"}}"#),
+            MockHttpResponse::ok_json(r#"{"text":"should not retry"}"#),
         ])
         .await;
 
@@ -624,7 +368,7 @@ async fn openai_compatible_does_not_retry_non_503_errors() {
             .with_retry_delays(vec![Duration::from_millis(5), Duration::from_millis(5)]);
 
         let err = provider
-            .transcribe(&TranscriptionRequest::new(&audio.path))
+            .transcribe(&TranscriptionRequest::new(&audio_path))
             .await
             .unwrap_err();
         handle.abort();
