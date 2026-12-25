@@ -7,6 +7,7 @@
 
 use std::ffi::{c_char, c_float, c_void, CStr, CString};
 use std::path::Path;
+#[cfg(target_os = "macos")]
 use std::ptr;
 use std::sync::{Arc, Mutex};
 
