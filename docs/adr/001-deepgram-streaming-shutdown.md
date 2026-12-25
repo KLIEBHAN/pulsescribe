@@ -1,6 +1,7 @@
 # ADR-001: Deepgram Streaming Shutdown Optimierung
 
 **Status:** Accepted
+**Hinweis (Rust-Port):** Der ursprüngliche Python-SDK-Kontext ist historisch; die aktuelle Rust-Implementierung nutzt denselben Finalize-/CloseStream-Ablauf mit begrenztem `close_timeout` in `crates/providers/src/deepgram_stream.rs`.
 **Datum:** 2024-12-08
 **Kontext:** Performance-Optimierung der Streaming-Pipeline
 
