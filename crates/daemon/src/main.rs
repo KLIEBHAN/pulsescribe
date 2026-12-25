@@ -30,11 +30,7 @@ struct DaemonCliArgs {
     #[arg(short, long)]
     debug: bool,
 
-    /// Disable file-based IPC (`ipc_command.json` / `ipc_response.json`).
-    #[arg(long)]
-    no_ipc: bool,
-
-    /// Disable automatic `.env` / `.reload` hot-reload polling.
+    /// Disable automatic `.env` hot-reload polling.
     #[arg(long)]
     no_reload: bool,
 
@@ -77,7 +73,6 @@ fn main() -> ExitCode {
 
     match runtime.block_on(run_daemon(
         config_dir,
-        !args.no_ipc,
         !args.no_reload,
         !args.no_clipboard_restore,
         args.exit_on_stdin_eof,
@@ -92,7 +87,6 @@ fn main() -> ExitCode {
 
 async fn run_daemon(
     config_dir: PathBuf,
-    enable_ipc: bool,
     enable_reload_watcher: bool,
     restore_clipboard: bool,
     exit_on_stdin_eof: bool,
@@ -109,7 +103,6 @@ async fn run_daemon(
     backend.sync_deepgram_warm_state(&config).await;
 
     let options = DaemonRuntimeOptions {
-        enable_ipc,
         enable_reload_watcher,
         ..DaemonRuntimeOptions::default()
     };

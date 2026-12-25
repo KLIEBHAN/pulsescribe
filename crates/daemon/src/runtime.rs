@@ -1,5 +1,5 @@
 //! Async dictation daemon runtime actor wiring [`DaemonStateMachine`], platform adapters,
-//! file-based IPC, history persistence, hot-reload polling, and a pluggable [`DictationBackend`].
+//! history persistence, hot-reload polling, and a pluggable [`DictationBackend`].
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -26,11 +26,10 @@ use crate::clipboard_audio::{
 };
 use crate::config::{DaemonConfig, RecordingMode, ReloadTracker};
 use crate::events::{DaemonEvent, DaemonEventBus};
-use crate::ipc::{IpcCommandKind, IpcPaths, IpcServer, IpcStatus, IPC_POLL_INTERVAL};
 use crate::platform_bundle::DaemonPlatform;
 use crate::state_machine::{AudioFallback, DaemonAction, DaemonStateMachine};
 
-/// Default interval for polling `~/.pulsescribe/.env` and `.reload` signal changes.
+/// Default interval for polling `~/.pulsescribe/.env` changes.
 pub const DEFAULT_RELOAD_POLL_INTERVAL: Duration = Duration::from_secs(1);
 
 /// Default interval for checking whether a temporary audio file is still on the OS clipboard.
@@ -128,8 +127,6 @@ pub trait DictationBackend: Send + Sync {
 /// Optional timing and feature switches for [`DaemonRuntime::spawn`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DaemonRuntimeOptions {
-    pub enable_ipc: bool,
-    pub ipc_poll_interval: Duration,
     pub enable_reload_watcher: bool,
     pub reload_poll_interval: Duration,
     pub clipboard_watch_interval: Duration,
@@ -139,8 +136,6 @@ pub struct DaemonRuntimeOptions {
 impl Default for DaemonRuntimeOptions {
     fn default() -> Self {
         Self {
-            enable_ipc: true,
-            ipc_poll_interval: IPC_POLL_INTERVAL,
             enable_reload_watcher: true,
             reload_poll_interval: DEFAULT_RELOAD_POLL_INTERVAL,
             clipboard_watch_interval: DEFAULT_CLIPBOARD_WATCH_INTERVAL,
@@ -186,13 +181,6 @@ struct TrackedClipboardAudio {
     change_token: Option<u64>,
 }
 
-struct PendingIpcResponse {
-    cmd_id: String,
-    status: IpcStatus,
-    transcript: String,
-    error: Option<String>,
-}
-
 struct PendingHistoryEntry {
     text: String,
     mode: Option<String>,
@@ -215,10 +203,6 @@ enum RuntimeCommand {
     ReloadConfig,
     RecordLastTranscript(String),
     CopyLastTranscript(oneshot::Sender<&'static str>),
-    IpcCommand {
-        cmd_id: String,
-        kind: IpcCommandKind,
-    },
     DeliveryFinished {
         run_id: u64,
         text: String,
@@ -366,7 +350,7 @@ impl DaemonHandle {
     }
 
     /// Request graceful shutdown and wait until the runtime finishes draining pending history,
-    /// delivery, IPC, reload, sound, and hotkey cleanup tasks.
+    /// delivery, reload, sound, and hotkey cleanup tasks.
     pub async fn shutdown(&self) {
         let (tx, rx) = oneshot::channel();
         if self.cmd_tx.send(RuntimeCommand::Shutdown(Some(tx))).is_ok() {
@@ -404,26 +388,6 @@ impl DaemonRuntime {
             state_rx,
             config_rx,
             history: Arc::clone(&history),
-        };
-
-        let ipc_paths = IpcPaths::from_app_paths(store.paths());
-        let (ipc_shutdown_tx, ipc_shutdown_rx) = watch::channel(false);
-        let ipc_task = if options.enable_ipc {
-            let ipc_cmd_tx = cmd_tx.clone();
-            let server = IpcServer::new(ipc_paths.clone());
-            Some(
-                server
-                    .spawn_polling_task(
-                        options.ipc_poll_interval,
-                        ipc_shutdown_rx,
-                        move |cmd_id, kind| {
-                            let _ = ipc_cmd_tx.send(RuntimeCommand::IpcCommand { cmd_id, kind });
-                        },
-                    )
-                    .await,
-            )
-        } else {
-            None
         };
 
         let (reload_shutdown_tx, mut reload_shutdown_rx) = watch::channel(false);
@@ -478,32 +442,6 @@ impl DaemonRuntime {
         } else {
             None
         };
-
-        // Serialized FIFO IPC response writer (preserves write order and drains before shutdown).
-        let (ipc_resp_tx, mut ipc_resp_rx) = mpsc::unbounded_channel::<PendingIpcResponse>();
-        let writer_paths = ipc_paths.clone();
-        let ipc_writer_task = tokio::spawn(async move {
-            while let Some(resp) = ipc_resp_rx.recv().await {
-                let paths = writer_paths.clone();
-                let _ = tokio::task::spawn_blocking(move || {
-                    let server = IpcServer::new(paths);
-                    if let Err(err) = server.send_response(
-                        &resp.cmd_id,
-                        resp.status,
-                        &resp.transcript,
-                        resp.error.as_deref(),
-                    ) {
-                        tracing::warn!(
-                            id = %resp.cmd_id,
-                            status = resp.status.as_str(),
-                            error = %err,
-                            "failed to write IPC response"
-                        );
-                    }
-                })
-                .await;
-            }
-        });
 
         // Serialized FIFO history writer (preserves chronological JSONL order and drains on shutdown).
         let history_app_detector = Arc::clone(&platform.app_detector);
@@ -560,10 +498,6 @@ impl DaemonRuntime {
             pipeline_tx,
             state_tx,
             config_tx,
-            ipc_resp_tx: Some(ipc_resp_tx),
-            ipc_writer_task: Some(ipc_writer_task),
-            ipc_shutdown_tx,
-            ipc_task,
             history_tx: Some(history_tx),
             history_writer_task: Some(history_writer_task),
             sound_tx: Some(sound_tx),
@@ -620,10 +554,6 @@ struct DaemonActor {
     pipeline_tx: mpsc::UnboundedSender<(u64, PipelineEvent)>,
     state_tx: watch::Sender<AppState>,
     config_tx: watch::Sender<DaemonConfig>,
-    ipc_resp_tx: Option<mpsc::UnboundedSender<PendingIpcResponse>>,
-    ipc_writer_task: Option<JoinHandle<()>>,
-    ipc_shutdown_tx: watch::Sender<bool>,
-    ipc_task: Option<JoinHandle<()>>,
     history_tx: Option<mpsc::UnboundedSender<PendingHistoryEntry>>,
     history_writer_task: Option<JoinHandle<()>>,
     sound_tx: Option<mpsc::UnboundedSender<SoundName>>,
@@ -691,7 +621,7 @@ impl DaemonActor {
             RuntimeCommand::Hotkey(event) => self.state_machine.on_hotkey(event, None),
             RuntimeCommand::StartRecording => self.state_machine.on_start_recording(None),
             RuntimeCommand::StopRecording => self.state_machine.on_stop_recording(),
-            RuntimeCommand::StartTest => self.state_machine.on_start_test(None),
+            RuntimeCommand::StartTest => self.state_machine.on_start_test(),
             RuntimeCommand::Cancel => self.state_machine.on_cancel(),
             RuntimeCommand::SetTestHotkeyMode(enabled) => {
                 self.state_machine.set_test_hotkey_mode(enabled);
@@ -742,9 +672,6 @@ impl DaemonActor {
                 });
                 self.track_delivery_task(handle);
                 Vec::new()
-            }
-            RuntimeCommand::IpcCommand { cmd_id, kind } => {
-                self.state_machine.on_ipc_command(cmd_id, kind)
             }
             RuntimeCommand::DeliveryFinished {
                 run_id,
@@ -1207,21 +1134,6 @@ impl DaemonActor {
                         });
                     }
                 }
-                DaemonAction::SendIpcResponse {
-                    cmd_id,
-                    status,
-                    transcript,
-                    error,
-                } => {
-                    if let Some(tx) = &self.ipc_resp_tx {
-                        let _ = tx.send(PendingIpcResponse {
-                            cmd_id,
-                            status,
-                            transcript,
-                            error,
-                        });
-                    }
-                }
                 DaemonAction::ScheduleWatchdog {
                     run_id,
                     token,
@@ -1508,17 +1420,6 @@ impl DaemonActor {
         }
         self.sound_tx.take();
         if let Some(task) = self.sound_task.take() {
-            let _ = task.await;
-        }
-
-        // Drain pending FIFO IPC response writes BEFORE stopping the IPC polling task so an
-        // in-flight write can never recreate `ipc_response.json` after shutdown cleanup removes it.
-        self.ipc_resp_tx.take();
-        if let Some(task) = self.ipc_writer_task.take() {
-            let _ = task.await;
-        }
-        let _ = self.ipc_shutdown_tx.send(true);
-        if let Some(task) = self.ipc_task.take() {
             let _ = task.await;
         }
         if let Some(mut reg) = self.hotkey_registration.take() {

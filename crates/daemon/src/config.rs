@@ -5,8 +5,6 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
-use std::fs;
-use std::io;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -27,9 +25,6 @@ pub const DEFAULT_WINDOWS_TOGGLE_HOTKEY: &str = "ctrl+alt+r";
 
 /// Default Windows hold-to-record hotkey when no hotkey env vars are configured.
 pub const DEFAULT_WINDOWS_HOLD_HOTKEY: &str = "ctrl+win";
-
-/// Signal file touched by external settings/onboarding UIs to request a config reload.
-pub const RELOAD_SIGNAL_FILENAME: &str = ".reload";
 
 /// Default hold duration before `Done` resets back to `Idle` (`_DONE_DISPLAY_HOLD_SEC`).
 pub const DEFAULT_DONE_DISPLAY_HOLD: Duration = Duration::from_millis(600);
@@ -468,13 +463,12 @@ impl DaemonConfig {
     }
 }
 
-/// Lightweight file-signature & `.reload`-signal detector for settings hot-reload.
+/// Lightweight `.env` file-signature detector for settings hot-reload.
 ///
 /// Requires no OS filesystem-watcher dependency and works identically on macOS, Windows, and Linux.
 #[derive(Debug, Clone)]
 pub struct ReloadTracker {
     env_file: PathBuf,
-    reload_signal_file: PathBuf,
     last_env_signature: Option<FileSignature>,
 }
 
@@ -483,44 +477,22 @@ impl ReloadTracker {
     /// baseline so the initial state is not reported as a spurious change.
     pub fn new(paths: &AppPaths) -> Self {
         let env_file = paths.env_file();
-        let reload_signal_file = paths.config_dir().join(RELOAD_SIGNAL_FILENAME);
         let last_env_signature = build_file_signature(&env_file).ok();
         Self {
             env_file,
-            reload_signal_file,
             last_env_signature,
         }
     }
 
-    /// Check whether `.reload` exists or `.env` changed since the previous poll.
-    ///
-    /// Consumes `.reload` best-effort when present.
+    /// Check whether `.env` changed since the previous poll.
     pub fn poll_changed(&mut self) -> bool {
-        let mut changed = false;
-
-        match fs::remove_file(&self.reload_signal_file) {
-            Ok(()) => changed = true,
-            Err(err) if err.kind() == io::ErrorKind::NotFound => {}
-            Err(err) => {
-                tracing::debug!(
-                    path = %self.reload_signal_file.display(),
-                    error = %err,
-                    "deferring reload signal consumption after remove error"
-                );
-            }
-        }
-
         let current_sig = build_file_signature(&self.env_file).ok();
         if current_sig != self.last_env_signature {
             self.last_env_signature = current_sig;
-            changed = true;
+            true
+        } else {
+            false
         }
-
-        changed
-    }
-
-    pub fn reload_signal_file(&self) -> &PathBuf {
-        &self.reload_signal_file
     }
 }
 
@@ -598,6 +570,7 @@ fn resolve_hotkeys_for_platform(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -665,17 +638,12 @@ mod tests {
     }
 
     #[test]
-    fn reload_tracker_detects_signal_file_and_env_edits() {
+    fn reload_tracker_detects_env_edits() {
         let dir = unique_temp_dir("reload");
         let paths = AppPaths::new(&dir);
         fs::write(paths.env_file(), "PULSESCRIBE_MODE=deepgram\n").unwrap();
 
         let mut tracker = ReloadTracker::new(&paths);
-        assert!(!tracker.poll_changed());
-
-        fs::write(tracker.reload_signal_file(), "1").unwrap();
-        assert!(tracker.poll_changed());
-        assert!(!tracker.reload_signal_file().exists());
         assert!(!tracker.poll_changed());
 
         fs::write(

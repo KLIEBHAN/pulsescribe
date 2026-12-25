@@ -595,7 +595,7 @@ pub fn run() -> i32 {
                 }
                 backend.shutdown().await;
             });
-            // Keep the single-instance lock until daemon, IPC, and hotkey shutdown completes so a
+            // Keep the single-instance lock until daemon and hotkey shutdown completes so a
             // quick relaunch cannot collide with resources still being released.
             drop(instance_guard.take());
         }
@@ -675,12 +675,6 @@ async fn run_event_bridge(
                         backend.sync_deepgram_warm_state(&reloaded).await;
                         emit_to_main_if_open(&app, DAEMON_EVENT, &event);
                         emit_to_transcribe_if_open(&app, TRANSCRIBE_CONTEXT_CHANGED_EVENT, &());
-                    }
-                    DaemonEvent::OpenSettingsRequested => {
-                        let handle = app.clone();
-                        let _ = app.run_on_main_thread(move || {
-                            let _ = open_or_focus_window(&handle, "general");
-                        });
                     }
                     DaemonEvent::AudioLevel { .. }
                     | DaemonEvent::InterimText { .. }

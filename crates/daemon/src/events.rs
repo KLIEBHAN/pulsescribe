@@ -1,4 +1,4 @@
-//! Typed daemon event stream shared by tray, native overlay, Tauri WebView, and IPC.
+//! Typed daemon event stream shared by tray, native overlay, and Tauri WebView.
 
 use pulsescribe_core::{AppState, DaemonStatusError, DeliveryOutcome};
 use serde::{Deserialize, Serialize};
@@ -37,8 +37,6 @@ pub enum DaemonEvent {
     /// Completed onboarding/wizard test dictation result (never auto-pasted).
     TestTranscript {
         run_id: u64,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        ipc_cmd_id: Option<String>,
         text: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         error: Option<String>,
@@ -47,8 +45,6 @@ pub enum DaemonEvent {
     ConfigReloaded,
     /// The Fn key changed while the settings record a hotkey (macOS WebViews do not report it).
     CapturedFnKey { pressed: bool },
-    /// An external process (e.g., onboarding wizard via IPC) asked to open Settings.
-    OpenSettingsRequested,
 }
 
 impl DaemonEvent {

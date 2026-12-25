@@ -55,7 +55,7 @@ PULSESCRIBE_REFINE_API_KEY=...  # optional; Server für `openai_compatible`-Refi
 
 ### Unix-Dateiberechtigungen & Empfehlungen
 
-Von PulseScribe angelegte bzw. aktualisierte Verzeichnisse (`~/.pulsescribe/` und `~/.pulsescribe/logs/`) erhalten Benutzer-exklusive Rechte (`0700` unter Unix), und alle verwalteten Nutzerdateien (`.env`, `preferences.json`, `prompts.toml`, `history.jsonl`, `vocabulary.json`, `logs/pulsescribe.log`, `diagnostics-*.json` und Daemon-IPC-Dateien) werden atomar bzw. mit restriktiven Rechten (`0600` unter Unix) angelegt (bestehende Verzeichnisse und Dateien mit offeneren Rechten werden beim nächsten Schreibvorgang verengt).
+Von PulseScribe angelegte bzw. aktualisierte Verzeichnisse (`~/.pulsescribe/` und `~/.pulsescribe/logs/`) erhalten Benutzer-exklusive Rechte (`0700` unter Unix), und alle verwalteten Nutzerdateien (`.env`, `preferences.json`, `prompts.toml`, `history.jsonl`, `vocabulary.json`, `logs/pulsescribe.log` und `diagnostics-*.json`) werden atomar bzw. mit restriktiven Rechten (`0600` unter Unix) angelegt (bestehende Verzeichnisse und Dateien mit offeneren Rechten werden beim nächsten Schreibvorgang verengt).
 
 1. **Manuell angelegte `.env`-Dateien absichern:** Wenn du `~/.pulsescribe/.env` selbst anlegst, setze Benutzer-exklusive Rechte:
    ```bash

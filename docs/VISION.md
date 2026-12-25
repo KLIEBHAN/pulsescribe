@@ -89,7 +89,7 @@ pulsescribe/
 │   ├── providers/          # Deepgram (WS/REST), OpenAI, Groq, OpenAI-Compatible, LLM-Refine
 │   ├── local-asr/          # Lokale Modelle (whisper-rs, sherpa-onnx, macOS CoreML/Swift-Bridge)
 │   ├── platform/           # Native OS-Adapter (macOS & Windows: Hotkeys, Clipboard, Sound, App-Erkennung)
-│   ├── daemon/             # Deterministische State-Machine, LiveDictationBackend, IPC
+│   ├── daemon/             # Deterministische State-Machine, LiveDictationBackend
 │   ├── overlay/            # Natives 60-FPS-Overlay (macOS NSPanel/CALayer, Windows Direct2D/DirectWrite)
 │   └── cli/                # `pulsescribe` CLI-Binary (Datei- & Mikrofon-Transkription)
 └── apps/
