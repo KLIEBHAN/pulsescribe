@@ -200,6 +200,7 @@ enum RuntimeCommand {
     SetTestHotkeyMode(bool),
     StartHotkeyCapture(oneshot::Sender<HotkeyCaptureStart>),
     StopHotkeyCapture,
+    EnsureHotkeysRegistered,
     SetLoading(Option<String>),
     FinishLoading,
     ReloadConfig,
@@ -315,6 +316,12 @@ impl DaemonHandle {
     /// Register the configured hotkeys again after [`Self::start_hotkey_capture`].
     pub fn stop_hotkey_capture(&self) {
         let _ = self.cmd_tx.send(RuntimeCommand::StopHotkeyCapture);
+    }
+
+    /// Retry global hotkey registration if configured hotkeys are not completely registered
+    /// (for example after macOS Input Monitoring permission is granted).
+    pub fn ensure_hotkeys_registered(&self) {
+        let _ = self.cmd_tx.send(RuntimeCommand::EnsureHotkeysRegistered);
     }
 
     /// Enter or update `AppState::Loading` (e.g., while downloading/loading a local ASR model).
@@ -651,6 +658,12 @@ impl DaemonActor {
             }
             RuntimeCommand::StopHotkeyCapture => {
                 if std::mem::take(&mut self.capturing_hotkey) {
+                    self.register_hotkeys().await;
+                }
+                Vec::new()
+            }
+            RuntimeCommand::EnsureHotkeysRegistered => {
+                if !self.capturing_hotkey && self.needs_hotkey_registration() {
                     self.register_hotkeys().await;
                 }
                 Vec::new()
@@ -1202,6 +1215,14 @@ impl DaemonActor {
         });
     }
 
+    fn needs_hotkey_registration(&self) -> bool {
+        !self.config.hotkeys.is_empty()
+            && !self
+                .hotkey_registration
+                .as_ref()
+                .is_some_and(|reg| reg.is_complete())
+    }
+
     async fn apply_reloaded_config(&mut self, new_cfg: DaemonConfig) {
         let hotkeys_changed = new_cfg.hotkeys != self.config.hotkeys;
         self.state_machine.update_timings(new_cfg.timings);
@@ -1210,7 +1231,7 @@ impl DaemonActor {
         self.config = new_cfg.clone();
         let _ = self.config_tx.send(new_cfg);
 
-        if hotkeys_changed {
+        if hotkeys_changed || (!self.capturing_hotkey && self.needs_hotkey_registration()) {
             self.register_hotkeys().await;
         }
         self.event_bus.publish(DaemonEvent::ConfigReloaded);
@@ -1437,5 +1458,199 @@ impl DaemonActor {
             })
             .await;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pulsescribe_platform::{
+        DefaultPermissionsChecker, HotkeyBackend, NoopAppDetector, NoopSoundPlayer, PermissionKind,
+        PlatformError, PlatformKind,
+    };
+    use std::sync::atomic::AtomicUsize;
+
+    #[derive(Default)]
+    struct NoopClipboard;
+
+    impl TranscriptClipboardBackend for NoopClipboard {
+        fn paste_transcript(&mut self, _text: &str) -> bool {
+            true
+        }
+
+        fn copy_transcript(&mut self, _text: &str) -> bool {
+            true
+        }
+    }
+
+    struct NoopBackend;
+
+    impl DictationBackend for NoopBackend {
+        fn start_session(
+            &self,
+            _run_id: u64,
+            _config: DaemonConfig,
+            _is_test: bool,
+            _app_detector: Arc<dyn AppDetector>,
+            _event_tx: mpsc::UnboundedSender<(u64, PipelineEvent)>,
+        ) -> ActiveSession {
+            ActiveSession::default()
+        }
+    }
+
+    #[derive(Clone, Copy)]
+    enum StubRegisterMode {
+        FailInputMonitoring,
+        Partial,
+        Complete,
+    }
+
+    struct StubRegistration {
+        complete: bool,
+    }
+
+    impl HotkeyRegistration for StubRegistration {
+        fn unregister(&mut self) -> Result<(), PlatformError> {
+            Ok(())
+        }
+
+        fn is_complete(&self) -> bool {
+            self.complete
+        }
+    }
+
+    struct RetryingHotkeyBackend {
+        mode: Mutex<StubRegisterMode>,
+        attempts: AtomicUsize,
+    }
+
+    impl RetryingHotkeyBackend {
+        fn new(mode: StubRegisterMode) -> Self {
+            Self {
+                mode: Mutex::new(mode),
+                attempts: AtomicUsize::new(0),
+            }
+        }
+
+        fn set_mode(&self, mode: StubRegisterMode) {
+            *lock_unpoisoned(&self.mode) = mode;
+        }
+
+        fn attempts(&self) -> usize {
+            self.attempts.load(Ordering::Acquire)
+        }
+    }
+
+    impl HotkeyBackend for RetryingHotkeyBackend {
+        fn register(
+            &self,
+            _binding: &HotkeyBinding,
+            _on_event: HotkeyCallback,
+        ) -> Result<Box<dyn HotkeyRegistration>, PlatformError> {
+            self.attempts.fetch_add(1, Ordering::AcqRel);
+            match *lock_unpoisoned(&self.mode) {
+                StubRegisterMode::FailInputMonitoring => Err(PlatformError::PermissionDenied(
+                    PermissionKind::InputMonitoring,
+                )),
+                StubRegisterMode::Partial => Ok(Box::new(StubRegistration { complete: false })),
+                StubRegisterMode::Complete => Ok(Box::new(StubRegistration { complete: true })),
+            }
+        }
+    }
+
+    async fn spawn_test_runtime(
+        hotkeys: Arc<RetryingHotkeyBackend>,
+    ) -> (DaemonRuntime, tempfile::TempDir) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(PreferencesStore::new(dir.path()));
+        let config = DaemonConfig::from_store_reload(&store);
+        assert!(
+            !config.hotkeys.is_empty(),
+            "default config should configure at least one hotkey"
+        );
+        let platform = DaemonPlatform {
+            app_detector: Arc::new(NoopAppDetector),
+            sound: Arc::new(NoopSoundPlayer),
+            hotkeys,
+            permissions: Arc::new(DefaultPermissionsChecker),
+            clipboard: Arc::new(Mutex::new(NoopClipboard)),
+            platform_kind: PlatformKind::MacOs,
+        };
+        let runtime = DaemonRuntime::spawn(
+            store,
+            config,
+            platform,
+            Arc::new(NoopBackend),
+            DaemonRuntimeOptions {
+                enable_reload_watcher: false,
+                ..DaemonRuntimeOptions::default()
+            },
+        )
+        .await;
+        (runtime, dir)
+    }
+
+    #[tokio::test]
+    async fn ensure_hotkeys_registered_retries_partial_registration_until_complete() {
+        let hotkeys = Arc::new(RetryingHotkeyBackend::new(StubRegisterMode::Partial));
+        let (runtime, _dir) = spawn_test_runtime(Arc::clone(&hotkeys)).await;
+        let handle = runtime.handle();
+        assert_eq!(hotkeys.attempts(), 1);
+
+        // Partial registration retries when `ensure_hotkeys_registered` is called.
+        hotkeys.set_mode(StubRegisterMode::Complete);
+        handle.ensure_hotkeys_registered();
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while hotkeys.attempts() < 2 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("partial registration should retry");
+
+        // Once complete, further calls must be no-ops.
+        handle.ensure_hotkeys_registered();
+        let _ = handle.copy_last_transcript().await;
+        assert_eq!(hotkeys.attempts(), 2);
+
+        runtime.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn reload_config_retries_failed_registration_even_when_hotkeys_unchanged() {
+        let hotkeys = Arc::new(RetryingHotkeyBackend::new(
+            StubRegisterMode::FailInputMonitoring,
+        ));
+        let (runtime, _dir) = spawn_test_runtime(Arc::clone(&hotkeys)).await;
+        let handle = runtime.handle();
+        let mut events = handle.subscribe();
+        assert_eq!(hotkeys.attempts(), 1);
+
+        // Unchanged config reload still retries because prior registration failed (`None`).
+        hotkeys.set_mode(StubRegisterMode::Complete);
+        handle.reload_config();
+        tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                if matches!(events.recv().await, Ok(DaemonEvent::ConfigReloaded)) {
+                    break;
+                }
+            }
+        })
+        .await
+        .expect("ConfigReloaded event should arrive");
+        assert_eq!(hotkeys.attempts(), 2);
+
+        // While capturing hotkeys (even if fn-capture registration failed -> `None`),
+        // `ensure_hotkeys_registered` must not disturb capture.
+        hotkeys.set_mode(StubRegisterMode::FailInputMonitoring);
+        let capture = handle.start_hotkey_capture().await;
+        assert_eq!(capture, HotkeyCaptureStart::ReadyWithoutFn);
+        assert_eq!(hotkeys.attempts(), 3);
+        hotkeys.set_mode(StubRegisterMode::Complete);
+        handle.ensure_hotkeys_registered();
+        let _ = handle.copy_last_transcript().await;
+        assert_eq!(hotkeys.attempts(), 3);
+
+        runtime.shutdown().await;
     }
 }

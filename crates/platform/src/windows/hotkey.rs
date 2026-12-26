@@ -60,6 +60,10 @@ enum WindowsKey {
 }
 
 impl WindowsKey {
+    const fn is_modifier(self) -> bool {
+        matches!(self, Self::Ctrl | Self::Alt | Self::Shift | Self::Win)
+    }
+
     fn from_raw_vk(vk: u16) -> Self {
         match vk {
             v if v == VK_CONTROL.0 || v == VK_LCONTROL.0 || v == VK_RCONTROL.0 => Self::Ctrl,
@@ -275,6 +279,17 @@ impl HotkeyRule {
             hold_active: false,
         })
     }
+
+    fn matches_active(&self, active: &HashSet<WindowsKey>) -> bool {
+        if !self.keys.is_subset(active) {
+            return false;
+        }
+        // Require exact modifier match so extra held modifiers (e.g. Shift in Ctrl+Alt+Shift+R)
+        // never trigger a narrower shortcut (e.g. `ctrl+alt+r` or `f19`).
+        active
+            .iter()
+            .all(|key| !key.is_modifier() || self.keys.contains(key))
+    }
 }
 
 /// Pure, testable state machine for Windows toggle and hold hotkeys.
@@ -419,16 +434,21 @@ impl WindowsHotkeyMatcher {
         // releases cannot trigger shortcuts on a subsequent unrelated keydown.
         let mut events = self.reconcile_tracked_keys(Some(vk), &mut query_state);
         let first_press = self.pressed_vks.insert(vk);
+        let normalized = WindowsKey::from_raw_vk(vk);
+        let active = self.active_keys();
         // Windows already knows a key that was pressed before the hook was installed. Its release
-        // has to get through, or the key would stay down for other programs.
-        if first_press && self.is_single_key_hotkey(vk) && query_state(vk) != Some(true) {
+        // has to get through, or the key would stay down for other programs. Never swallow a
+        // single-key hotkey when any modifier is held (e.g. `Ctrl+F19` or `Shift+CapsLock`).
+        if first_press
+            && self.is_single_key_hotkey(vk)
+            && !active.iter().any(|key| key.is_modifier())
+            && query_state(vk) != Some(true)
+        {
             self.swallowed_vks.insert(vk);
         }
 
-        let normalized = WindowsKey::from_raw_vk(vk);
-        let active = self.active_keys();
         for rule in &mut self.rules {
-            if !rule.keys.contains(&normalized) || !rule.keys.is_subset(&active) {
+            if !rule.keys.contains(&normalized) || !rule.matches_active(&active) {
                 continue;
             }
             if rule.triggered_in_cycle {
@@ -955,6 +975,130 @@ mod tests {
                 Some((events, false))
             );
         }
+    }
+
+    #[test]
+    fn matcher_requires_exact_modifiers_and_does_not_swallow_modified_single_keys() {
+        let f19 = 0x82;
+        let capslock = 0x14;
+        let all_down = |_| Some(true);
+
+        // `ctrl+alt+r` must not trigger on `Ctrl+Alt+Shift+R`, and `ctrl+win` must not trigger on
+        // `Ctrl+Shift+Win`.
+        let binding = HotkeyBinding::new(Some("ctrl+alt+r".into()), Some("ctrl+win".into()));
+        let mut matcher = WindowsHotkeyMatcher::from_binding(&binding).unwrap();
+
+        assert!(matcher.on_key_down(VK_LCONTROL.0, all_down).is_empty());
+        assert!(matcher.on_key_down(VK_LMENU.0, all_down).is_empty());
+        assert!(matcher.on_key_down(VK_LSHIFT.0, all_down).is_empty());
+        assert!(matcher.on_key_down(b'R' as u16, all_down).is_empty());
+        assert!(matcher.on_key_up(b'R' as u16).is_empty());
+        assert!(matcher.on_key_up(VK_LMENU.0).is_empty());
+
+        // Ctrl+Shift+Win must not trigger `ctrl+win`.
+        assert!(matcher.on_key_down(VK_LWIN.0, all_down).is_empty());
+        assert!(!matcher.has_active_hold());
+        assert!(matcher.on_key_up(VK_LWIN.0).is_empty());
+        assert!(matcher.on_key_up(VK_LSHIFT.0).is_empty());
+
+        // Exact Ctrl+Win triggers hold.
+        assert_eq!(
+            matcher.on_key_down(VK_LWIN.0, all_down),
+            vec![HotkeyEvent::HoldDown {
+                source: HotkeySource::WindowsHook
+            }]
+        );
+        assert_eq!(
+            matcher.on_key_up(VK_LWIN.0),
+            vec![HotkeyEvent::HoldUp {
+                source: HotkeySource::WindowsHook
+            }]
+        );
+        assert!(matcher.on_key_up(VK_LCONTROL.0).is_empty());
+
+        // `ctrl+r` must not trigger on `Ctrl+Shift+R`.
+        let ctrl_r = HotkeyBinding::new(Some("ctrl+r".into()), None);
+        let mut ctrl_r_matcher = WindowsHotkeyMatcher::from_binding(&ctrl_r).unwrap();
+        assert!(ctrl_r_matcher
+            .on_key_down(VK_LCONTROL.0, all_down)
+            .is_empty());
+        assert!(ctrl_r_matcher.on_key_down(VK_LSHIFT.0, all_down).is_empty());
+        assert!(ctrl_r_matcher.on_key_down(b'R' as u16, all_down).is_empty());
+        assert!(ctrl_r_matcher.on_key_up(b'R' as u16).is_empty());
+        assert!(ctrl_r_matcher.on_key_up(VK_LSHIFT.0).is_empty());
+        assert_eq!(
+            ctrl_r_matcher.on_key_down(b'R' as u16, all_down),
+            vec![HotkeyEvent::Toggle]
+        );
+
+        // Modified single-key hotkeys (`Ctrl+F19`, `Shift+CapsLock`) must neither trigger nor be
+        // swallowed from other apps.
+        let single_keys = HotkeyBinding::new(Some("capslock".into()), Some("f19".into()));
+        let mut single_matcher = WindowsHotkeyMatcher::from_binding(&single_keys).unwrap();
+        let ctrl_down = |vk: u16| Some(vk == VK_LCONTROL.0);
+        assert_eq!(
+            single_matcher.on_key_message(WM_KEYDOWN, VK_LCONTROL.0, ctrl_down),
+            Some((vec![], false))
+        );
+        assert_eq!(
+            single_matcher.on_key_message(WM_KEYDOWN, f19, ctrl_down),
+            Some((vec![], false))
+        );
+        assert_eq!(
+            single_matcher.on_key_message(WM_KEYUP, f19, ctrl_down),
+            Some((vec![], false))
+        );
+        assert_eq!(
+            single_matcher.on_key_message(WM_KEYUP, VK_LCONTROL.0, ctrl_down),
+            Some((vec![], false))
+        );
+
+        let shift_down = |vk: u16| Some(vk == VK_LSHIFT.0);
+        assert_eq!(
+            single_matcher.on_key_message(WM_KEYDOWN, VK_LSHIFT.0, shift_down),
+            Some((vec![], false))
+        );
+        assert_eq!(
+            single_matcher.on_key_message(WM_KEYDOWN, capslock, shift_down),
+            Some((vec![], false))
+        );
+        assert_eq!(
+            single_matcher.on_key_message(WM_KEYUP, capslock, shift_down),
+            Some((vec![], false))
+        );
+        assert_eq!(
+            single_matcher.on_key_message(WM_KEYUP, VK_LSHIFT.0, shift_down),
+            Some((vec![], false))
+        );
+
+        // Plain `CapsLock` and `F19` still trigger and swallow.
+        let none_down = |_| Some(false);
+        assert_eq!(
+            single_matcher.on_key_message(WM_KEYDOWN, capslock, none_down),
+            Some((vec![HotkeyEvent::Toggle], true))
+        );
+        assert_eq!(
+            single_matcher.on_key_message(WM_KEYUP, capslock, none_down),
+            Some((vec![], true))
+        );
+        assert_eq!(
+            single_matcher.on_key_message(WM_KEYDOWN, f19, none_down),
+            Some((
+                vec![HotkeyEvent::HoldDown {
+                    source: HotkeySource::WindowsHook
+                }],
+                true
+            ))
+        );
+        assert_eq!(
+            single_matcher.on_key_message(WM_KEYUP, f19, none_down),
+            Some((
+                vec![HotkeyEvent::HoldUp {
+                    source: HotkeySource::WindowsHook
+                }],
+                true
+            ))
+        );
     }
 
     #[test]

@@ -217,6 +217,8 @@ impl ClipboardPastePolicy {
 struct RestoreState {
     generation: u64,
     shutdown: bool,
+    /// `(expected_transcript, original_clipboard)` while a delayed restore is still pending.
+    pending_restore: Option<(String, String)>,
 }
 
 /// Orchestrates copy, paste, and generation-guarded clipboard restoration behind
@@ -239,8 +241,9 @@ impl<C: ClipboardBackend + 'static, P: PasteKeySender> TranscriptPasteAdapter<C,
     }
 
     fn restore_now(&self, generation: u64, expected_current: &str, previous: &str) {
-        let guard = lock_unpoisoned(&self.restore_state.0);
+        let mut guard = lock_unpoisoned(&self.restore_state.0);
         if !guard.shutdown && guard.generation == generation {
+            guard.pending_restore = None;
             restore_if_unchanged(self.clipboard.as_ref(), expected_current, previous);
         }
     }
@@ -250,6 +253,7 @@ impl<C: ClipboardBackend + 'static, P: PasteKeySender> Drop for TranscriptPasteA
     fn drop(&mut self) {
         let mut guard = lock_unpoisoned(&self.restore_state.0);
         guard.shutdown = true;
+        guard.pending_restore = None;
         self.restore_state.1.notify_all();
     }
 }
@@ -285,7 +289,15 @@ impl<C: ClipboardBackend + 'static, P: PasteKeySender> TranscriptClipboardBacken
         let (previous_text, restore_generation) = {
             let mut guard = lock_unpoisoned(&self.restore_state.0);
             let previous = if self.policy.restore_clipboard {
-                self.clipboard.read_text().ok().flatten()
+                let current = self.clipboard.read_text().ok().flatten();
+                match (&current, &guard.pending_restore) {
+                    (Some(cur), Some((expected_transcript, original_clipboard)))
+                        if cur == expected_transcript =>
+                    {
+                        Some(original_clipboard.clone())
+                    }
+                    _ => current,
+                }
             } else {
                 None
             };
@@ -294,6 +306,10 @@ impl<C: ClipboardBackend + 'static, P: PasteKeySender> TranscriptClipboardBacken
                 return false;
             }
             guard.generation = guard.generation.wrapping_add(1);
+            guard.pending_restore = previous
+                .as_ref()
+                .filter(|prev| prev.as_str() != text)
+                .map(|orig| (text.to_owned(), orig.clone()));
             self.restore_state.1.notify_all();
             (previous, guard.generation)
         };
@@ -319,17 +335,22 @@ impl<C: ClipboardBackend + 'static, P: PasteKeySender> TranscriptClipboardBacken
                     .spawn(move || {
                         let (lock, cvar) = &*restore_state;
                         let guard = lock_unpoisoned(lock);
-                        let (guard, _) = cvar
+                        let (mut guard, _) = cvar
                             .wait_timeout_while(guard, delay, |state| {
                                 !state.shutdown && state.generation == restore_generation
                             })
                             .unwrap_or_else(|err| err.into_inner());
                         if !guard.shutdown && guard.generation == restore_generation {
+                            guard.pending_restore = None;
                             restore_if_unchanged(clipboard.as_ref(), &expected, &previous);
                         }
                     });
                 if let Err(err) = spawn_result {
                     tracing::warn!(error = %err, "failed to spawn clipboard restore thread");
+                    let mut guard = lock_unpoisoned(&self.restore_state.0);
+                    if guard.generation == restore_generation {
+                        guard.pending_restore = None;
+                    }
                 }
             }
         }
@@ -342,6 +363,7 @@ impl<C: ClipboardBackend + 'static, P: PasteKeySender> TranscriptClipboardBacken
         match self.clipboard.write_text(text) {
             Ok(()) => {
                 guard.generation = guard.generation.wrapping_add(1);
+                guard.pending_restore = None;
                 self.restore_state.1.notify_all();
                 true
             }
@@ -358,6 +380,7 @@ impl<C: ClipboardBackend + 'static, P: PasteKeySender> TranscriptClipboardBacken
             Ok(token) => {
                 // Cancel any pending delayed text-clipboard restore so it never overwrites the file.
                 guard.generation = guard.generation.wrapping_add(1);
+                guard.pending_restore = None;
                 self.restore_state.1.notify_all();
                 Ok(token.map(|t| t.0))
             }
@@ -491,6 +514,48 @@ mod tests {
         assert!(delayed_adapter.copy_transcript("same"));
         thread::sleep(Duration::from_millis(80));
         assert_eq!(lock_unpoisoned(&clipboard.text).as_deref(), Some("same"));
+    }
+
+    #[test]
+    fn rapid_back_to_back_pastes_restore_original_pre_dictation_clipboard() {
+        let clipboard = Arc::new(StubClipboard::with_text("pre-dictation"));
+        let mut adapter = TranscriptPasteAdapter::new(
+            Arc::clone(&clipboard),
+            StubPasteKeys(Ok(())),
+            ClipboardPastePolicy {
+                restore_clipboard: true,
+                restore_delay: Duration::from_millis(80),
+            },
+        );
+
+        assert!(adapter.paste_transcript("first dictation"));
+        assert_eq!(
+            lock_unpoisoned(&clipboard.text).as_deref(),
+            Some("first dictation")
+        );
+
+        // Second dictation arrives before the first restore delay finishes.
+        assert!(adapter.paste_transcript("second dictation"));
+        assert_eq!(
+            lock_unpoisoned(&clipboard.text).as_deref(),
+            Some("second dictation")
+        );
+
+        thread::sleep(Duration::from_millis(140));
+        assert_eq!(
+            lock_unpoisoned(&clipboard.text).as_deref(),
+            Some("pre-dictation")
+        );
+
+        // If the user copies something else between two rapid dictations, restore the user's copy.
+        assert!(adapter.paste_transcript("third dictation"));
+        clipboard.write_text("user-copied").unwrap();
+        assert!(adapter.paste_transcript("fourth dictation"));
+        thread::sleep(Duration::from_millis(140));
+        assert_eq!(
+            lock_unpoisoned(&clipboard.text).as_deref(),
+            Some("user-copied")
+        );
     }
 
     #[test]

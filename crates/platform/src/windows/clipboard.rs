@@ -5,7 +5,7 @@ use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::ptr;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL, HWND};
@@ -17,8 +17,9 @@ use windows::Win32::System::Memory::{
     GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock, GMEM_MOVEABLE,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyboardLayout, SendInput, VkKeyScanExW, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT,
-    KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP, VIRTUAL_KEY, VK_CONTROL, VK_V,
+    GetAsyncKeyState, GetKeyboardLayout, SendInput, VkKeyScanExW, INPUT, INPUT_0, INPUT_KEYBOARD,
+    KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP, VIRTUAL_KEY, VK_CONTROL, VK_LCONTROL, VK_LMENU,
+    VK_LSHIFT, VK_LWIN, VK_RCONTROL, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_V,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DestroyWindow, GetForegroundWindow, GetWindowThreadProcessId, HWND_MESSAGE,
@@ -33,6 +34,18 @@ const CF_UNICODETEXT: u32 = 13;
 const CF_HDROP: u32 = 15;
 const CLIPBOARD_OPEN_RETRIES: usize = 5;
 const CLIPBOARD_OPEN_RETRY_DELAY: Duration = Duration::from_millis(50);
+const PASTE_MODIFIER_VKS: [VIRTUAL_KEY; 8] = [
+    VK_LCONTROL,
+    VK_RCONTROL,
+    VK_LMENU,
+    VK_RMENU,
+    VK_LSHIFT,
+    VK_RSHIFT,
+    VK_LWIN,
+    VK_RWIN,
+];
+const MODIFIER_RELEASE_WAIT_TIMEOUT: Duration = Duration::from_millis(150);
+const MODIFIER_RELEASE_POLL_INTERVAL: Duration = Duration::from_millis(10);
 const STATIC_WINDOW_CLASS_UTF16: &[u16] = &[
     b'S' as u16,
     b'T' as u16,
@@ -346,15 +359,90 @@ pub(super) fn keyboard_input(vk: VIRTUAL_KEY, flags: KEYBD_EVENT_FLAGS) -> INPUT
     }
 }
 
-/// Returns the keys left logically down if `SendInput` only injected a prefix of
-/// `[Ctrl down, V down, V up, Ctrl up]`.
-fn pending_keyups_after_partial_send(sent: usize, vk_v: VIRTUAL_KEY) -> Vec<VIRTUAL_KEY> {
-    match sent {
-        1 => vec![VK_CONTROL],
-        2 => vec![vk_v, VK_CONTROL],
-        3 => vec![VK_CONTROL],
-        _ => Vec::new(),
+fn is_ctrl_vk(vk: VIRTUAL_KEY) -> bool {
+    vk == VK_CONTROL || vk == VK_LCONTROL || vk == VK_RCONTROL
+}
+
+fn is_vk_physically_down(vk: VIRTUAL_KEY) -> bool {
+    #[allow(unsafe_code)]
+    // SAFETY: `GetAsyncKeyState` is a pure thread-safe Win32 query.
+    let state = unsafe { GetAsyncKeyState(i32::from(vk.0)) };
+    (state as u16 & 0x8000) != 0
+}
+
+fn currently_held_modifiers() -> Vec<VIRTUAL_KEY> {
+    PASTE_MODIFIER_VKS
+        .into_iter()
+        .filter(|&vk| is_vk_physically_down(vk))
+        .collect()
+}
+
+/// Waits briefly for physical hotkey modifiers to be released before injecting `Ctrl+V` so rapid
+/// stop -> auto-paste transitions do not collide with still-held `Alt`/`Shift`/`Win` keys.
+fn wait_for_modifiers_released() -> Vec<VIRTUAL_KEY> {
+    let deadline = Instant::now() + MODIFIER_RELEASE_WAIT_TIMEOUT;
+    loop {
+        let held = currently_held_modifiers();
+        if held.is_empty() {
+            return held;
+        }
+        let now = Instant::now();
+        if now >= deadline {
+            return held;
+        }
+        let remaining = deadline.saturating_duration_since(now);
+        thread::sleep(MODIFIER_RELEASE_POLL_INTERVAL.min(remaining));
     }
+}
+
+/// Builds the `SendInput` sequence for `Ctrl+V`, accounting for any modifier keys still physically
+/// held after the release wait:
+/// - Non-Ctrl modifiers (`Alt`/`Shift`/`Win`) are released before pressing `V` so the target app
+///   receives `Ctrl+V` instead of `Ctrl+Alt+V` or `Ctrl+Win+V`.
+/// - If `Ctrl` itself is already physically held, omit synthetic `Ctrl` down/up so releasing
+///   `SendInput` never desynchronizes the user's held `Ctrl` key.
+fn build_paste_inputs(vk_v: VIRTUAL_KEY, held_modifiers: &[VIRTUAL_KEY]) -> Vec<INPUT> {
+    let ctrl_already_held = held_modifiers.iter().any(|&vk| is_ctrl_vk(vk));
+    let mut inputs = Vec::with_capacity(held_modifiers.len() + 4);
+    let mut released_non_ctrl = Vec::new();
+    for &vk in held_modifiers {
+        if !is_ctrl_vk(vk) && !released_non_ctrl.contains(&vk) {
+            released_non_ctrl.push(vk);
+            inputs.push(keyboard_input(vk, KEYEVENTF_KEYUP));
+        }
+    }
+    if !ctrl_already_held {
+        inputs.push(keyboard_input(VK_CONTROL, KEYBD_EVENT_FLAGS(0)));
+    }
+    inputs.push(keyboard_input(vk_v, KEYBD_EVENT_FLAGS(0)));
+    inputs.push(keyboard_input(vk_v, KEYEVENTF_KEYUP));
+    if !ctrl_already_held {
+        inputs.push(keyboard_input(VK_CONTROL, KEYEVENTF_KEYUP));
+    }
+    inputs
+}
+
+/// Returns the keys left logically down (in reverse press order) if `SendInput` only injected
+/// the first `sent` events of `inputs`.
+fn pending_keyups_after_partial_send(inputs: &[INPUT], sent: usize) -> Vec<VIRTUAL_KEY> {
+    let mut pressed = Vec::new();
+    for input in inputs.iter().take(sent) {
+        if input.r#type != INPUT_KEYBOARD {
+            continue;
+        }
+        #[allow(unsafe_code)]
+        // SAFETY: `input.r#type == INPUT_KEYBOARD` guarantees the `ki` union field is active.
+        let ki = unsafe { input.Anonymous.ki };
+        if ki.dwFlags.contains(KEYEVENTF_KEYUP) {
+            if let Some(pos) = pressed.iter().rposition(|&vk| vk == ki.wVk) {
+                pressed.remove(pos);
+            }
+        } else {
+            pressed.push(ki.wVk);
+        }
+    }
+    pressed.reverse();
+    pressed
 }
 
 /// Emits `Ctrl+V` atomically on Windows via `SendInput`.
@@ -363,20 +451,16 @@ pub struct WindowsPasteKeySender;
 
 impl PasteKeySender for WindowsPasteKeySender {
     fn send_paste_shortcut(&self) -> Result<(), PlatformError> {
+        let held_modifiers = wait_for_modifiers_released();
         let vk_v = resolve_paste_vk();
-        let inputs = [
-            keyboard_input(VK_CONTROL, KEYBD_EVENT_FLAGS(0)),
-            keyboard_input(vk_v, KEYBD_EVENT_FLAGS(0)),
-            keyboard_input(vk_v, KEYEVENTF_KEYUP),
-            keyboard_input(VK_CONTROL, KEYEVENTF_KEYUP),
-        ];
+        let inputs = build_paste_inputs(vk_v, &held_modifiers);
         #[allow(unsafe_code)]
         // SAFETY: `inputs` is a valid contiguous slice of `INPUT` structs sized by `size_of::<INPUT>()`.
         let sent = unsafe { SendInput(&inputs, std::mem::size_of::<INPUT>() as i32) };
         if sent as usize == inputs.len() {
             Ok(())
         } else {
-            let pending_ups = pending_keyups_after_partial_send(sent as usize, vk_v);
+            let pending_ups = pending_keyups_after_partial_send(&inputs, sent as usize);
             if !pending_ups.is_empty() {
                 let cleanup: Vec<INPUT> = pending_ups
                     .into_iter()
@@ -413,16 +497,95 @@ mod tests {
         }
     }
 
+    fn unpack_inputs(inputs: &[INPUT]) -> Vec<(VIRTUAL_KEY, bool)> {
+        inputs
+            .iter()
+            .map(|input| {
+                assert_eq!(input.r#type, INPUT_KEYBOARD);
+                #[allow(unsafe_code)]
+                // SAFETY: Asserted `INPUT_KEYBOARD` immediately above.
+                let ki = unsafe { input.Anonymous.ki };
+                assert_eq!(ki.dwExtraInfo, OWN_INPUT_TAG);
+                (ki.wVk, ki.dwFlags.contains(KEYEVENTF_KEYUP))
+            })
+            .collect()
+    }
+
     #[test]
-    fn pending_keyups_tracks_only_pressed_keys_from_partial_send() {
-        assert!(pending_keyups_after_partial_send(0, VK_V).is_empty());
-        assert_eq!(pending_keyups_after_partial_send(1, VK_V), vec![VK_CONTROL]);
+    fn build_paste_inputs_handles_clean_ctrl_and_non_ctrl_held_modifiers() {
+        // 1. All modifiers up: standard Ctrl down, V down, V up, Ctrl up.
+        let clean = build_paste_inputs(VK_V, &[]);
         assert_eq!(
-            pending_keyups_after_partial_send(2, VK_V),
+            unpack_inputs(&clean),
+            vec![
+                (VK_CONTROL, false),
+                (VK_V, false),
+                (VK_V, true),
+                (VK_CONTROL, true),
+            ]
+        );
+        assert!(pending_keyups_after_partial_send(&clean, 0).is_empty());
+        assert_eq!(
+            pending_keyups_after_partial_send(&clean, 1),
+            vec![VK_CONTROL]
+        );
+        assert_eq!(
+            pending_keyups_after_partial_send(&clean, 2),
             vec![VK_V, VK_CONTROL]
         );
-        assert_eq!(pending_keyups_after_partial_send(3, VK_V), vec![VK_CONTROL]);
-        assert!(pending_keyups_after_partial_send(4, VK_V).is_empty());
+        assert_eq!(
+            pending_keyups_after_partial_send(&clean, 3),
+            vec![VK_CONTROL]
+        );
+        assert!(pending_keyups_after_partial_send(&clean, 4).is_empty());
+
+        // 2. Ctrl still physically held: send only V down/up so physical Ctrl stays synchronized.
+        let ctrl_held = build_paste_inputs(VK_V, &[VK_LCONTROL]);
+        assert_eq!(unpack_inputs(&ctrl_held), vec![(VK_V, false), (VK_V, true)]);
+        assert!(pending_keyups_after_partial_send(&ctrl_held, 0).is_empty());
+        assert_eq!(pending_keyups_after_partial_send(&ctrl_held, 1), vec![VK_V]);
+        assert!(pending_keyups_after_partial_send(&ctrl_held, 2).is_empty());
+
+        // 3. Alt/Win still held without Ctrl: release them before Ctrl+V.
+        let alt_win_held = build_paste_inputs(VK_V, &[VK_LMENU, VK_LWIN]);
+        assert_eq!(
+            unpack_inputs(&alt_win_held),
+            vec![
+                (VK_LMENU, true),
+                (VK_LWIN, true),
+                (VK_CONTROL, false),
+                (VK_V, false),
+                (VK_V, true),
+                (VK_CONTROL, true),
+            ]
+        );
+        assert!(pending_keyups_after_partial_send(&alt_win_held, 2).is_empty());
+        assert_eq!(
+            pending_keyups_after_partial_send(&alt_win_held, 3),
+            vec![VK_CONTROL]
+        );
+        assert_eq!(
+            pending_keyups_after_partial_send(&alt_win_held, 4),
+            vec![VK_V, VK_CONTROL]
+        );
+        assert_eq!(
+            pending_keyups_after_partial_send(&alt_win_held, 5),
+            vec![VK_CONTROL]
+        );
+        assert!(pending_keyups_after_partial_send(&alt_win_held, 6).is_empty());
+
+        // 4. Ctrl + Win still held (e.g. rapid `ctrl+win` release): release Win only, then tap V.
+        let ctrl_win_held = build_paste_inputs(VK_V, &[VK_RCONTROL, VK_LWIN]);
+        assert_eq!(
+            unpack_inputs(&ctrl_win_held),
+            vec![(VK_LWIN, true), (VK_V, false), (VK_V, true)]
+        );
+        assert!(pending_keyups_after_partial_send(&ctrl_win_held, 1).is_empty());
+        assert_eq!(
+            pending_keyups_after_partial_send(&ctrl_win_held, 2),
+            vec![VK_V]
+        );
+        assert!(pending_keyups_after_partial_send(&ctrl_win_held, 3).is_empty());
     }
 
     #[test]
