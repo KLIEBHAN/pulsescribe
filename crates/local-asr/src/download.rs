@@ -1,13 +1,13 @@
 //! Streaming model weight downloader with byte-level progress, cooperative cancellation,
 //! buffered async disk writes, per-model serialization, and atomic `.part` promotion.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant, SystemTime};
 
 use futures_util::StreamExt;
 use pulsescribe_core::lock_unpoisoned;
@@ -33,8 +33,18 @@ const CANCEL_POLL_INTERVAL: Duration = Duration::from_millis(50);
 const WRITE_BUFFER_BYTES: usize = 256 * 1024;
 const PROGRESS_EMIT_MIN_INTERVAL: Duration = Duration::from_millis(50);
 const PROGRESS_EMIT_MIN_BYTES: u64 = 64 * 1024;
+const ORPHAN_PART_MAX_AGE: Duration = Duration::from_secs(60 * 60);
 
 static PART_FILE_SEQ: AtomicU64 = AtomicU64::new(0);
+static ACTIVE_PART_SEQS: OnceLock<Mutex<HashSet<u64>>> = OnceLock::new();
+
+fn active_part_seqs() -> &'static Mutex<HashSet<u64>> {
+    ACTIVE_PART_SEQS.get_or_init(|| Mutex::new(HashSet::new()))
+}
+
+fn is_part_seq_active(seq: u64) -> bool {
+    lock_unpoisoned(active_part_seqs()).contains(&seq)
+}
 
 /// Progress snapshot emitted while downloading a multi-file local ASR model.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -164,6 +174,9 @@ impl ModelDownloader {
                 .await
                 .map_err(|err| LocalAsrError::Download(format!("cache probe failed: {err}")))?
         {
+            if installed.source == ModelInstallSource::PulseScribeCache {
+                sweep_managed_orphan_part_files(&installed.dir).await;
+            }
             return Ok(installed);
         }
 
@@ -184,6 +197,7 @@ impl ModelDownloader {
         let target_dir = cache.model_dir(spec);
         ensure_safe_managed_dir(&target_dir).await?;
         prepare_managed_revision_dir(&target_dir, spec).await?;
+        sweep_managed_orphan_part_files(&target_dir).await;
 
         let mut emit_progress = |progress: DownloadProgress| {
             if slot.progress_tx.receiver_count() > 0 {
@@ -241,6 +255,7 @@ impl ModelDownloader {
             ))
         })?;
 
+        sweep_managed_orphan_part_files(&target_dir).await;
         commit_managed_revision_marker(&target_dir, spec).await?;
 
         Ok(InstalledModel {
@@ -305,7 +320,7 @@ impl ModelDownloader {
         let part_path =
             final_path.with_file_name(format!(".{leaf_name}.part.{}.{seq}", std::process::id()));
 
-        let mut part_guard = PartFileGuard::new(part_path.clone());
+        let mut part_guard = PartFileGuard::new(part_path.clone(), seq);
         let file = tokio::fs::File::create(&part_path).await?;
         let mut writer = BufWriter::with_capacity(WRITE_BUFFER_BYTES, file);
         let mut stream = response.bytes_stream();
@@ -564,7 +579,7 @@ async fn write_marker_atomically(path: &Path, revision_key: &str) -> Result<(), 
         .and_then(|n| n.to_str())
         .unwrap_or("revision");
     let tmp = path.with_file_name(format!(".{leaf}.part.{}.{seq}", std::process::id()));
-    let mut guard = PartFileGuard::new(tmp.clone());
+    let mut guard = PartFileGuard::new(tmp.clone(), seq);
     tokio::fs::write(&tmp, format!("{revision_key}\n")).await?;
     #[cfg(windows)]
     if tokio::fs::symlink_metadata(path).await.is_ok() {
@@ -679,28 +694,236 @@ async fn commit_managed_revision_marker(
     Ok(())
 }
 
+fn parse_part_file_pid_and_seq(file_name: &str) -> Option<(u32, u64)> {
+    let rest = file_name.strip_prefix('.')?;
+    let (prefix, suffix) = rest.rsplit_once(".part.")?;
+    if prefix.is_empty() {
+        return None;
+    }
+    let (pid_str, seq_str) = suffix.split_once('.')?;
+    if pid_str.is_empty()
+        || seq_str.is_empty()
+        || !pid_str.bytes().all(|b| b.is_ascii_digit())
+        || !seq_str.bytes().all(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
+    let pid: u32 = pid_str.parse().ok()?;
+    let seq: u64 = seq_str.parse().ok()?;
+    Some((pid, seq))
+}
+
+fn is_pid_alive(pid: u32) -> bool {
+    if pid == 0 {
+        return false;
+    }
+
+    #[cfg(unix)]
+    {
+        let Ok(raw_pid) = i32::try_from(pid) else {
+            return false;
+        };
+        // SAFETY: Standard POSIX `kill(2)` declaration from libc.
+        #[allow(unsafe_code)]
+        extern "C" {
+            fn kill(pid: i32, sig: i32) -> i32;
+        }
+        // SAFETY: `raw_pid > 0` and `sig == 0` performs an existence/permission check without
+        // delivering any signal.
+        #[allow(unsafe_code)]
+        let res = unsafe { kill(raw_pid, 0) };
+        res == 0 || std::io::Error::last_os_error().kind() == std::io::ErrorKind::PermissionDenied
+    }
+
+    #[cfg(windows)]
+    {
+        use std::ffi::c_void;
+
+        const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+        const STILL_ACTIVE: u32 = 259;
+
+        // SAFETY: Standard Win32 kernel32 process query declarations.
+        #[allow(unsafe_code)]
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn OpenProcess(
+                desired_access: u32,
+                inherit_handle: i32,
+                process_id: u32,
+            ) -> *mut c_void;
+            fn GetExitCodeProcess(process: *mut c_void, exit_code: *mut u32) -> i32;
+            fn CloseHandle(object: *mut c_void) -> i32;
+        }
+
+        // SAFETY: `OpenProcess` returns either null or a valid process handle that we query and
+        // unconditionally release via `CloseHandle`.
+        #[allow(unsafe_code)]
+        let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+        if handle.is_null() {
+            return std::io::Error::last_os_error().kind() == std::io::ErrorKind::PermissionDenied;
+        }
+        let mut exit_code: u32 = 0;
+        // SAFETY: `handle` is non-null from `OpenProcess` and `exit_code` is a valid writable
+        // `u32`; `CloseHandle` releases `handle` immediately after querying.
+        #[allow(unsafe_code)]
+        let ok = unsafe {
+            let ok = GetExitCodeProcess(handle, &mut exit_code);
+            let _ = CloseHandle(handle);
+            ok
+        };
+        ok != 0 && exit_code == STILL_ACTIVE
+    }
+
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = pid;
+        false
+    }
+}
+
+/// Remove orphaned `.{name}.part.{pid}.{seq}` regular files inside a managed model directory
+/// without following or deleting symlinks.
+///
+/// Only removes files matching `current_pid` whose sequence number is not held by an active
+/// [`PartFileGuard`], or files from another process whose mtime is at least
+/// [`ORPHAN_PART_MAX_AGE`] old and whose creator PID is no longer alive.
+fn sweep_orphan_part_files(target_dir: &Path, current_pid: u32, now: SystemTime) -> usize {
+    sweep_orphan_part_files_with(
+        target_dir,
+        current_pid,
+        now,
+        is_part_seq_active,
+        is_pid_alive,
+    )
+}
+
+fn sweep_orphan_part_files_with<S, P>(
+    target_dir: &Path,
+    current_pid: u32,
+    now: SystemTime,
+    is_seq_active: S,
+    is_pid_alive: P,
+) -> usize
+where
+    S: Fn(u64) -> bool,
+    P: Fn(u32) -> bool,
+{
+    let Ok(root_meta) = std::fs::symlink_metadata(target_dir) else {
+        return 0;
+    };
+    if root_meta.file_type().is_symlink() || !root_meta.is_dir() {
+        return 0;
+    }
+    sweep_orphan_part_files_inner(target_dir, current_pid, now, &is_seq_active, &is_pid_alive)
+}
+
+fn sweep_orphan_part_files_inner<S, P>(
+    dir: &Path,
+    current_pid: u32,
+    now: SystemTime,
+    is_seq_active: &S,
+    is_pid_alive: &P,
+) -> usize
+where
+    S: Fn(u64) -> bool,
+    P: Fn(u32) -> bool,
+{
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    let mut removed = 0usize;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(meta) = std::fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() {
+            continue;
+        }
+        if meta.is_dir() {
+            removed +=
+                sweep_orphan_part_files_inner(&path, current_pid, now, is_seq_active, is_pid_alive);
+            continue;
+        }
+        if !meta.is_file() {
+            continue;
+        }
+        let Some((pid, seq)) = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .and_then(parse_part_file_pid_and_seq)
+        else {
+            continue;
+        };
+        let should_remove = if pid == current_pid {
+            !is_seq_active(seq)
+        } else {
+            meta.modified()
+                .ok()
+                .and_then(|mtime| now.duration_since(mtime).ok())
+                .is_some_and(|age| age >= ORPHAN_PART_MAX_AGE)
+                && !is_pid_alive(pid)
+        };
+        if should_remove && std::fs::remove_file(&path).is_ok() {
+            removed += 1;
+        }
+    }
+    removed
+}
+
+async fn sweep_managed_orphan_part_files(target_dir: &Path) {
+    let dir = target_dir.to_path_buf();
+    let pid = std::process::id();
+    let now = SystemTime::now();
+    if let Ok(removed) =
+        tokio::task::spawn_blocking(move || sweep_orphan_part_files(&dir, pid, now)).await
+    {
+        if removed > 0 {
+            tracing::debug!(
+                dir = %target_dir.display(),
+                removed,
+                "swept orphaned local ASR download .part files"
+            );
+        }
+    }
+}
+
 struct PartFileGuard {
     path: Option<PathBuf>,
+    seq: Option<u64>,
 }
 
 impl PartFileGuard {
-    fn new(path: PathBuf) -> Self {
-        Self { path: Some(path) }
+    fn new(path: PathBuf, seq: u64) -> Self {
+        lock_unpoisoned(active_part_seqs()).insert(seq);
+        Self {
+            path: Some(path),
+            seq: Some(seq),
+        }
+    }
+
+    fn release_seq(&mut self) {
+        if let Some(seq) = self.seq.take() {
+            lock_unpoisoned(active_part_seqs()).remove(&seq);
+        }
     }
 
     fn disarm(&mut self) {
         self.path = None;
+        self.release_seq();
     }
 
     async fn remove_async(mut self) {
         if let Some(path) = self.path.take() {
             let _ = tokio::fs::remove_file(&path).await;
         }
+        self.release_seq();
     }
 }
 
 impl Drop for PartFileGuard {
     fn drop(&mut self) {
+        self.release_seq();
         if let Some(path) = self.path.take() {
             if let Ok(handle) = tokio::runtime::Handle::try_current() {
                 handle.spawn_blocking(move || {
@@ -1072,5 +1295,256 @@ mod tests {
         );
         assert!(!model_dir.join(REVISION_PENDING_FILE).exists());
         assert_eq!(cache.find_installed(ultra), Some(installed));
+    }
+
+    #[test]
+    fn sweep_orphan_part_files_removes_same_pid_and_expired_parts_while_preserving_active_and_symlinks(
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("parakeet-ultra");
+        let nested = target.join("Encoder.mlmodelc").join("weights");
+        std::fs::create_dir_all(&nested).unwrap();
+
+        let current_pid = 42_000_u32;
+        let other_pid = 99_999_u32;
+
+        // Regular model files and markers must never be removed.
+        let model_file = target.join("encoder.int8.onnx");
+        let nested_model = nested.join("weight.bin");
+        let marker = target.join(REVISION_MARKER_FILE);
+        std::fs::write(&model_file, b"model").unwrap();
+        std::fs::write(&nested_model, b"weights").unwrap();
+        std::fs::write(&marker, b"rev\n").unwrap();
+
+        // Same-PID stale `.part` files (top-level, nested subdir, and marker temp) must be removed.
+        let own_top = target.join(format!(".encoder.int8.onnx.part.{current_pid}.0"));
+        let own_nested = nested.join(format!(".weight.bin.part.{current_pid}.1"));
+        let own_marker = target.join(format!("..pulsescribe-revision.part.{current_pid}.2"));
+        std::fs::write(&own_top, b"stale-top").unwrap();
+        std::fs::write(&own_nested, b"stale-nested").unwrap();
+        std::fs::write(&own_marker, b"stale-marker").unwrap();
+
+        // Other-PID `.part` file: preserved while recent, removed once older than 1 hour.
+        let other_part = nested.join(format!(".weight.bin.part.{other_pid}.7"));
+        std::fs::write(&other_part, b"active-other-proc").unwrap();
+        let other_mtime = std::fs::symlink_metadata(&other_part)
+            .unwrap()
+            .modified()
+            .unwrap();
+
+        #[cfg(unix)]
+        let (part_symlink, external_part, symlink_root, external_root_part) = {
+            let external = dir.path().join("external");
+            std::fs::create_dir_all(&external).unwrap();
+            let external_target = external.join("real.bin");
+            std::fs::write(&external_target, b"keep-me").unwrap();
+            let external_part = external.join(format!(".keep.part.{current_pid}.3"));
+            std::fs::write(&external_part, b"keep-external-part").unwrap();
+
+            // Symlink named like a same-PID `.part` file inside `target`.
+            let part_symlink = target.join(format!(".linked.bin.part.{current_pid}.4"));
+            std::os::unix::fs::symlink(&external_target, &part_symlink).unwrap();
+            // Symlinked subdirectory inside `target` pointing outside.
+            std::os::unix::fs::symlink(&external, target.join("linked_dir")).unwrap();
+
+            // Symlinked root passed directly to `sweep_orphan_part_files`.
+            let external_root = dir.path().join("external_root");
+            std::fs::create_dir_all(&external_root).unwrap();
+            let external_root_part = external_root.join(format!(".root.part.{current_pid}.5"));
+            std::fs::write(&external_root_part, b"keep-root-part").unwrap();
+            let symlink_root = dir.path().join("symlink_root");
+            std::os::unix::fs::symlink(&external_root, &symlink_root).unwrap();
+
+            (
+                part_symlink,
+                external_part,
+                symlink_root,
+                external_root_part,
+            )
+        };
+
+        // Pass 1: recent timestamp (60 s after creation) removes same-PID orphans only.
+        let recent_now = other_mtime + Duration::from_secs(60);
+        let removed_recent =
+            sweep_orphan_part_files_with(&target, current_pid, recent_now, |_| false, |_| false);
+        assert_eq!(removed_recent, 3);
+        assert!(!own_top.exists());
+        assert!(!own_nested.exists());
+        assert!(!own_marker.exists());
+        assert!(other_part.exists(), "recent other-PID .part must be kept");
+        assert!(model_file.exists());
+        assert!(nested_model.exists());
+        assert!(marker.exists());
+
+        #[cfg(unix)]
+        {
+            assert!(
+                std::fs::symlink_metadata(&part_symlink).is_ok(),
+                "symlinks named like .part files must not be deleted"
+            );
+            assert!(
+                external_part.exists(),
+                "files behind symlinked subdirectories must never be touched"
+            );
+            assert_eq!(
+                sweep_orphan_part_files_with(
+                    &symlink_root,
+                    current_pid,
+                    recent_now,
+                    |_| false,
+                    |_| false,
+                ),
+                0
+            );
+            assert!(
+                external_root_part.exists(),
+                "symlinked root directory must not be traversed"
+            );
+        }
+
+        // Pass 2: expired timestamp (> 1 hour after mtime) removes dead other-PID orphan too.
+        let expired_now = other_mtime + ORPHAN_PART_MAX_AGE + Duration::from_secs(1);
+        let removed_expired =
+            sweep_orphan_part_files_with(&target, current_pid, expired_now, |_| false, |_| false);
+        assert_eq!(removed_expired, 1);
+        assert!(
+            !other_part.exists(),
+            "other-PID .part older than 1 hour from dead PID must be removed"
+        );
+        assert!(model_file.exists());
+        assert!(nested_model.exists());
+        assert!(marker.exists());
+    }
+
+    #[test]
+    fn sweep_preserves_live_same_pid_guard_and_alive_other_pid_parts() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("canary-1b-v2");
+        std::fs::create_dir_all(&target).unwrap();
+
+        let current_pid = std::process::id();
+        assert!(!is_pid_alive(0));
+        assert!(is_pid_alive(current_pid));
+
+        // 1. Same-PID active seq held by a live `PartFileGuard` must NOT be deleted, while an
+        // inactive same-PID seq IS deleted.
+        let active_seq = PART_FILE_SEQ.fetch_add(1, Ordering::Relaxed);
+        let stale_seq = PART_FILE_SEQ.fetch_add(1, Ordering::Relaxed);
+        let active_part = target.join(format!(
+            ".encoder.int8.onnx.part.{current_pid}.{active_seq}"
+        ));
+        let stale_part = target.join(format!(".decoder.int8.onnx.part.{current_pid}.{stale_seq}"));
+        let mut active_guard = PartFileGuard::new(active_part.clone(), active_seq);
+        std::fs::write(&active_part, b"in-flight-from-other-downloader").unwrap();
+        std::fs::write(&stale_part, b"aborted-same-pid").unwrap();
+        assert!(is_part_seq_active(active_seq));
+        assert!(!is_part_seq_active(stale_seq));
+
+        let now = SystemTime::now();
+        let removed = sweep_orphan_part_files(&target, current_pid, now);
+        assert_eq!(removed, 1);
+        assert!(
+            active_part.exists(),
+            "live PartFileGuard .part file must be preserved across ModelDownloader instances"
+        );
+        assert!(
+            !stale_part.exists(),
+            "inactive same-PID .part file must be removed"
+        );
+
+        active_guard.disarm();
+        assert!(
+            !is_part_seq_active(active_seq),
+            "disarming PartFileGuard must release its active seq"
+        );
+        // Once disarmed, a leftover file with that seq is eligible for cleanup.
+        assert_eq!(sweep_orphan_part_files(&target, current_pid, now), 1);
+        assert!(!active_part.exists());
+
+        // 2. Other-PID old (> 1h) file with alive PID is preserved, while dead PID is deleted.
+        let alive_other_pid = current_pid.wrapping_add(1).max(1);
+        let dead_other_pid = current_pid.wrapping_add(2).max(2);
+        let alive_part = target.join(format!(".tokens.txt.part.{alive_other_pid}.1"));
+        let dead_part = target.join(format!(".tokens.txt.part.{dead_other_pid}.2"));
+        std::fs::write(&alive_part, b"slow-live-process").unwrap();
+        std::fs::write(&dead_part, b"crashed-process").unwrap();
+        let mtime = std::fs::symlink_metadata(&alive_part)
+            .unwrap()
+            .modified()
+            .unwrap();
+        let expired_now = mtime + ORPHAN_PART_MAX_AGE + Duration::from_secs(1);
+
+        let removed_other = sweep_orphan_part_files_with(
+            &target,
+            current_pid,
+            expired_now,
+            is_part_seq_active,
+            |pid| pid == alive_other_pid,
+        );
+        assert_eq!(removed_other, 1);
+        assert!(
+            alive_part.exists(),
+            "expired .part file whose creator PID is still alive must be preserved"
+        );
+        assert!(
+            !dead_part.exists(),
+            "expired .part file whose creator PID is dead must be removed"
+        );
+    }
+
+    #[tokio::test]
+    async fn ensure_downloaded_sweeps_orphaned_part_files_on_cache_hit_and_resume() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = ModelCache::new(dir.path().join("models"), None);
+        let tiny = resolve_model_spec(Some("tiny")).unwrap();
+        let model_dir = cache.model_dir(tiny);
+        std::fs::create_dir_all(&model_dir).unwrap();
+
+        let pid = std::process::id();
+
+        // 1. Cache-hit path sweeps same-PID orphan inside managed directory.
+        std::fs::write(model_dir.join("ggml-tiny.bin"), b"weights").unwrap();
+        std::fs::write(
+            model_dir.join(REVISION_MARKER_FILE),
+            format!("{}\n", tiny.revision_key()),
+        )
+        .unwrap();
+        let cached_orphan = model_dir.join(format!(".ggml-tiny.bin.part.{pid}.999001"));
+        std::fs::write(&cached_orphan, b"aborted-chunk").unwrap();
+
+        let downloader = ModelDownloader::with_base_url("http://127.0.0.1:1").unwrap();
+        let cancel = AtomicBool::new(false);
+        let installed = downloader
+            .ensure_downloaded(&cache, tiny, &cancel, |_| {})
+            .await
+            .unwrap();
+        assert_eq!(installed.source, ModelInstallSource::PulseScribeCache);
+        assert!(
+            !cached_orphan.exists(),
+            "orphan .part file should be cleaned on managed cache hit"
+        );
+
+        // 2. Resume path (`pending_matches`) sweeps same-PID orphan before downloading.
+        std::fs::remove_file(model_dir.join("ggml-tiny.bin")).unwrap();
+        std::fs::remove_file(model_dir.join(REVISION_MARKER_FILE)).unwrap();
+        std::fs::write(
+            model_dir.join(REVISION_PENDING_FILE),
+            format!("{}\n", tiny.revision_key()),
+        )
+        .unwrap();
+        let resume_orphan = model_dir.join(format!(".ggml-tiny.bin.part.{pid}.999002"));
+        std::fs::write(&resume_orphan, b"aborted-resume-chunk").unwrap();
+
+        let base_url = spawn_file_server(vec![("ggml-tiny.bin", vec![5_u8; 512])]).await;
+        let downloader = ModelDownloader::with_base_url(base_url).unwrap();
+        let installed = downloader
+            .ensure_downloaded(&cache, tiny, &cancel, |_| {})
+            .await
+            .unwrap();
+        assert_eq!(installed.total_bytes, 512);
+        assert!(
+            !resume_orphan.exists(),
+            "orphan .part file should be cleaned during download resume"
+        );
     }
 }

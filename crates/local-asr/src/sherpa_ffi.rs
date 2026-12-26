@@ -5,11 +5,12 @@
 //! [`SherpaApi::load`] verifies `SherpaOnnxGetVersionStr()` before invoking any recognizer entry
 //! point so an incompatible shared library never receives a misaligned struct layout.
 
+use std::collections::HashMap;
 use std::ffi::{c_char, c_float, c_void, CStr, CString};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 #[cfg(target_os = "macos")]
 use std::ptr;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use libloading::{Library, Symbol};
 use pulsescribe_core::lock_unpoisoned;
@@ -495,9 +496,38 @@ unsafe fn open_library(lib_path: &Path) -> Result<Library, libloading::Error> {
     unsafe { Library::new(lib_path) }
 }
 
+/// Process-lifetime cache of verified `sherpa-onnx` C-API libraries keyed by canonical path so
+/// model switches and unloads never invoke `FreeLibrary`/`dlclose` on `sherpa-onnx-c-api` or
+/// `onnxruntime`.
+static SHERPA_API_CACHE: OnceLock<Mutex<HashMap<PathBuf, Arc<SherpaApi>>>> = OnceLock::new();
+
+fn sherpa_api_cache() -> &'static Mutex<HashMap<PathBuf, Arc<SherpaApi>>> {
+    SHERPA_API_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn sherpa_cache_key(lib_path: &Path) -> PathBuf {
+    std::fs::canonicalize(lib_path).unwrap_or_else(|_| lib_path.to_path_buf())
+}
+
 impl SherpaApi {
     /// Load `libsherpa-onnx-c-api` from `lib_path` and verify its C-API ABI version (`2.0.x`).
+    ///
+    /// Successfully verified libraries are retained for the process lifetime so dynamic unload
+    /// (`FreeLibrary`/`dlclose`) cannot deadlock or corrupt reload state. Failed loads are never
+    /// cached.
     pub(crate) fn load(lib_path: &Path) -> Result<Arc<Self>, LocalAsrError> {
+        let key = sherpa_cache_key(lib_path);
+        let mut cache = lock_unpoisoned(sherpa_api_cache());
+        if let Some(existing) = cache.get(&key) {
+            return Ok(Arc::clone(existing));
+        }
+
+        let loaded = Self::load_uncached(lib_path)?;
+        cache.insert(key, Arc::clone(&loaded));
+        Ok(loaded)
+    }
+
+    fn load_uncached(lib_path: &Path) -> Result<Arc<Self>, LocalAsrError> {
         // SAFETY: `lib_path` comes from PulseScribe's configured/bundled library search paths;
         // `SherpaOnnxGetVersionStr()` is checked below before calling any struct-taking symbol.
         #[allow(unsafe_code)]
@@ -1029,10 +1059,72 @@ pub(crate) fn macos_fast_physical_cores() -> Option<usize> {
 
 #[cfg(test)]
 mod tests {
+    use std::path::{Path, PathBuf};
+
+    use pulsescribe_core::lock_unpoisoned;
+
     use super::{
-        count_non_efficiency_cores, SherpaOnnxOfflineRecognizerConfig,
-        SherpaOnnxOnlineRecognizerConfig,
+        count_non_efficiency_cores, sherpa_api_cache, sherpa_cache_key, SherpaApi,
+        SherpaOnnxOfflineRecognizerConfig, SherpaOnnxOnlineRecognizerConfig,
     };
+    use crate::LocalAsrError;
+
+    #[test]
+    fn sherpa_cache_key_normalizes_equivalent_paths_and_falls_back_when_missing() {
+        let dir = tempfile::tempdir().unwrap();
+        let sub = dir.path().join("libs");
+        std::fs::create_dir_all(&sub).unwrap();
+        let real = sub.join("libsherpa-onnx-c-api.dylib");
+        std::fs::write(&real, b"placeholder").unwrap();
+
+        let dotdot = sub
+            .join("..")
+            .join("libs")
+            .join("libsherpa-onnx-c-api.dylib");
+        assert_eq!(sherpa_cache_key(&real), sherpa_cache_key(&dotdot));
+
+        #[cfg(unix)]
+        {
+            let link = dir.path().join("alias-sherpa.dylib");
+            std::os::unix::fs::symlink(&real, &link).unwrap();
+            assert_eq!(sherpa_cache_key(&real), sherpa_cache_key(&link));
+        }
+
+        let bare = Path::new("nonexistent-sherpa-onnx-c-api.dylib");
+        assert_eq!(sherpa_cache_key(bare), PathBuf::from(bare));
+    }
+
+    #[test]
+    fn failed_library_loads_are_not_cached() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("does-not-exist-sherpa.dylib");
+        let missing_key = sherpa_cache_key(&missing);
+        assert!(matches!(
+            SherpaApi::load(&missing),
+            Err(LocalAsrError::MissingRuntime(_))
+        ));
+        assert!(
+            !lock_unpoisoned(sherpa_api_cache()).contains_key(&missing_key),
+            "missing library load failure must not be cached"
+        );
+
+        let invalid = dir.path().join("not-a-shared-lib.dylib");
+        std::fs::write(&invalid, b"not a valid binary").unwrap();
+        let invalid_key = sherpa_cache_key(&invalid);
+        assert!(matches!(
+            SherpaApi::load(&invalid),
+            Err(LocalAsrError::MissingRuntime(_))
+        ));
+        assert!(
+            !lock_unpoisoned(sherpa_api_cache()).contains_key(&invalid_key),
+            "invalid library load failure must not be cached"
+        );
+        // Retrying after a failed load still attempts to load rather than hitting a cache entry.
+        assert!(matches!(
+            SherpaApi::load(&invalid),
+            Err(LocalAsrError::MissingRuntime(_))
+        ));
+    }
 
     #[test]
     fn excludes_efficiency_cluster_by_name_across_apple_silicon_topologies() {
