@@ -775,7 +775,10 @@ fn extract_message_content_inner(content: &Value, strip_outer: bool) -> Result<S
             if let Some(nested) = map.get("content") {
                 return extract_message_content_inner(nested, strip_outer);
             }
-            Ok(String::new())
+            Err(
+                "unsupported message content JSON object (missing text, parts, or content)"
+                    .to_string(),
+            )
         }
         other => Err(format!("unexpected message content JSON type: {other}")),
     }
@@ -953,6 +956,44 @@ mod tests {
             "message": { "content": null, "refusal": null },
         });
         assert_eq!(parse(silence).unwrap(), "");
+    }
+
+    #[test]
+    fn choice_parser_rejects_unsupported_content_objects_and_preserves_silence_shapes() {
+        let parse = |content: Value| {
+            extract_choice_message_text(
+                &json!({
+                    "choices": [{
+                        "finish_reason": "stop",
+                        "message": { "content": content },
+                    }]
+                })
+                .to_string(),
+                "test",
+            )
+        };
+
+        for unsupported in [
+            json!({ "error": "failed" }),
+            json!({}),
+            json!([{ "type": "thinking", "thinking": "analyzing audio..." }]),
+            json!([{ "type": "text", "text": 123 }]),
+        ] {
+            let err = parse(unsupported.clone()).unwrap_err();
+            assert!(
+                matches!(err, ProviderError::InvalidResponse { .. }),
+                "{unsupported} -> {err:?}"
+            );
+        }
+
+        for valid_silence in [
+            json!(""),
+            json!(null),
+            json!([]),
+            json!([{ "type": "text", "text": "" }]),
+        ] {
+            assert_eq!(parse(valid_silence.clone()).unwrap(), "", "{valid_silence}");
+        }
     }
 
     #[test]

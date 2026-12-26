@@ -29,7 +29,8 @@ pub const PASTE_FAILED_HINT: &str =
 pub const AUDIO_PASTE_FAILED_HINT: &str =
     "Paste manually into the target app; the audio stays on the clipboard.";
 pub const COPY_FAILED_HINT: &str = "Choose Copy Last Transcript in the menu to try copying again.";
-pub const AUDIO_COPY_FAILED_HINT: &str = "Try recording again to copy the audio file.";
+pub const AUDIO_COPY_FAILED_HINT: &str =
+    "The recording was kept on disk; see the log for its file path.";
 pub const AUDIO_INTERRUPTED_HINT: &str =
     "Everything recorded before the interruption is on the clipboard; paste it manually.";
 

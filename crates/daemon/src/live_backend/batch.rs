@@ -17,7 +17,9 @@ use crate::local_preview::{
 };
 use crate::runtime::PipelineEvent;
 
-use super::audio_io::{capture_batch_loop, write_private_temp_recording, CaptureControl};
+use super::audio_io::{
+    capture_batch_loop, write_private_temp_recording, BatchCapture, CaptureControl,
+};
 use super::local::{
     map_local_asr_error, run_local_preview_worker, stop_preview_worker, LocalTranscriber,
     LocalTranscriptionRequest,
@@ -30,7 +32,7 @@ use super::refine::{
     map_audio_error, map_openai_compatible_config_error, map_provider_error,
     map_transcription_error,
 };
-use super::session::{is_cancelled, wait_cancelled};
+use super::session::{emit_if_active, is_cancelled, wait_cancelled};
 use super::LiveBackendState;
 
 const LOCAL_PREVIEW_CHANNEL_CAPACITY: usize = 64;
@@ -249,7 +251,12 @@ pub(super) async fn run_batch_session(
 
     stop_preview_worker(state, preview_session.take());
 
-    let (samples_16k, had_speech, post_stop_started) = match captured {
+    let BatchCapture {
+        samples_16k,
+        had_speech,
+        stopped_at: post_stop_started,
+        reached_limit,
+    } = match captured {
         Ok(Ok(batch)) => batch,
         Ok(Err(audio_err)) => return Err(map_audio_error(&audio_err)),
         Err(join_err) => {
@@ -262,6 +269,15 @@ pub(super) async fn run_batch_session(
 
     if is_cancelled(cancelled_rx) {
         return Ok((String::new(), post_stop_started));
+    }
+
+    if reached_limit {
+        emit_if_active(
+            event_tx,
+            cancelled_rx,
+            run_id,
+            PipelineEvent::CaptureLimitReached,
+        );
     }
 
     if samples_16k.is_empty() || !had_speech {

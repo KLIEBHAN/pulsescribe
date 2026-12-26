@@ -2026,38 +2026,52 @@ async fn audio_clipboard_mode_skips_transcription_copies_wav_and_deletes_on_clip
 }
 
 #[tokio::test]
-async fn audio_clipboard_mode_cleans_up_temp_file_when_clipboard_write_fails() {
-    let mut harness = LiveTestHarness::builder(DaemonConfig {
-        recording_mode: RecordingMode::AudioClipboard,
-        ..DaemonConfig::default()
-    })
-    .with_clipboard_audio_dir()
-    .clipboard(TestClipboardHandle::new().fail_copy_file())
-    .audio(Arc::new(FakeAudioFactory::speech(16_000, 1_600, 1)))
-    .platform(PlatformKind::MacOs)
-    .spawn()
-    .await;
+async fn audio_clipboard_mode_preserves_wav_file_when_clipboard_write_fails() {
+    for audio_auto_paste in [false, true] {
+        let mut harness = LiveTestHarness::builder(DaemonConfig {
+            recording_mode: RecordingMode::AudioClipboard,
+            audio_auto_paste,
+            ..DaemonConfig::default()
+        })
+        .with_clipboard_audio_dir()
+        .clipboard(TestClipboardHandle::new().fail_copy_file())
+        .audio(Arc::new(FakeAudioFactory::speech(16_000, 1_600, 1)))
+        .platform(PlatformKind::MacOs)
+        .spawn()
+        .await;
 
-    harness.handle.start_recording();
-    harness.wait_state(AppState::Recording).await;
-    harness.handle.stop_recording();
+        let clip_dir = harness.clip_dir().to_path_buf();
 
-    let (detail, _) = harness.wait_error().await;
-    assert_eq!(
-        detail.as_deref(),
-        Some(pulsescribe_core::transcript_delivery::AUDIO_COPY_FAILED)
-    );
+        harness.handle.start_recording();
+        harness.wait_state(AppState::Recording).await;
+        harness.handle.stop_recording();
 
-    let remaining: Vec<_> = fs::read_dir(harness.clip_dir())
-        .unwrap()
-        .flatten()
-        .collect();
-    assert!(
-        remaining.is_empty(),
-        "failed clipboard copy must not leave temp WAV files behind: {remaining:?}"
-    );
+        let (detail, _) = harness.wait_error().await;
+        assert_eq!(
+            detail.as_deref(),
+            Some(pulsescribe_core::transcript_delivery::AUDIO_COPY_FAILED)
+        );
 
-    harness.shutdown().await;
+        let remaining: Vec<PathBuf> = fs::read_dir(&clip_dir)
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.path())
+            .collect();
+        assert_eq!(
+            remaining.len(),
+            1,
+            "failed clipboard copy (auto_paste={audio_auto_paste}) must preserve recorded WAV file: {remaining:?}"
+        );
+        let decoded =
+            pulsescribe_audio::read_wav(&remaining[0]).expect("preserved WAV must be readable");
+        assert!(!decoded.samples().is_empty());
+
+        harness.shutdown().await;
+        assert!(
+            remaining[0].exists(),
+            "preserved WAV must survive daemon shutdown (auto_paste={audio_auto_paste})"
+        );
+    }
 }
 
 #[tokio::test]

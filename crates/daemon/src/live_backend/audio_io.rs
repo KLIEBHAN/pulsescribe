@@ -198,7 +198,7 @@ pub(super) fn capture_audio_clipboard_loop(
         run_id,
         event_tx,
         None,
-        |chunk_16k| {
+        |chunk_16k, _disarm| {
             if writer_slot.is_none() {
                 match create_clipboard_audio_wav_writer(output_dir) {
                     Ok(pair) => writer_slot = Some(pair),
@@ -277,13 +277,22 @@ pub(super) fn capture_streaming_loop(
         run_id,
         event_tx,
         Some(ready_tx),
-        |samples_16k| {
+        |samples_16k, disarm| {
             pcm_buf.clear();
             f32_to_pcm16_le_into(samples_16k, &mut pcm_buf);
-            send_pcm_chunk(Bytes::copy_from_slice(&pcm_buf), &audio_tx, control)
+            send_pcm_chunk(Bytes::copy_from_slice(&pcm_buf), &audio_tx, control, disarm)
         },
     )?;
     Ok(stopped_at)
+}
+
+/// Completed batch recording buffer and capture metadata.
+pub(super) struct BatchCapture {
+    pub(super) samples_16k: Vec<f32>,
+    pub(super) had_speech: bool,
+    pub(super) stopped_at: Instant,
+    /// Capture stopped automatically because the maximum batch duration was reached.
+    pub(super) reached_limit: bool,
 }
 
 pub(super) fn capture_batch_loop(
@@ -292,11 +301,34 @@ pub(super) fn capture_batch_loop(
     control: &CaptureControl,
     run_id: u64,
     event_tx: &mpsc::UnboundedSender<(u64, PipelineEvent)>,
+    preview_tx: Option<std::sync::mpsc::SyncSender<Vec<f32>>>,
+    settled_preview: Option<&SettledPreviewStore>,
+) -> Result<BatchCapture, AudioError> {
+    capture_batch_loop_with_limit(
+        factory,
+        device_name,
+        control,
+        run_id,
+        event_tx,
+        preview_tx,
+        settled_preview,
+        MAX_BATCH_CAPTURE_SAMPLES,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn capture_batch_loop_with_limit(
+    factory: &dyn AudioSourceFactory,
+    device_name: Option<&str>,
+    control: &CaptureControl,
+    run_id: u64,
+    event_tx: &mpsc::UnboundedSender<(u64, PipelineEvent)>,
     mut preview_tx: Option<std::sync::mpsc::SyncSender<Vec<f32>>>,
     settled_preview: Option<&SettledPreviewStore>,
-) -> Result<(Vec<f32>, bool, Instant), AudioError> {
-    let mut samples_16k = Vec::with_capacity(TARGET_SAMPLE_RATE as usize * 4);
-    let mut cap_warned = false;
+    max_samples: usize,
+) -> Result<BatchCapture, AudioError> {
+    let mut samples_16k = Vec::with_capacity((TARGET_SAMPLE_RATE as usize * 4).min(max_samples));
+    let mut reached_limit = false;
     let (stopped_at, had_speech) = capture_audio_loop(
         factory,
         device_name,
@@ -304,46 +336,56 @@ pub(super) fn capture_batch_loop(
         run_id,
         event_tx,
         None,
-        |chunk_16k| {
-            if let Some(tx) = preview_tx.as_ref() {
-                match tx.try_send(chunk_16k.to_vec()) {
-                    Ok(()) => {}
-                    Err(std::sync::mpsc::TrySendError::Full(_)) => {
-                        if let Some(store) = settled_preview {
-                            store.mark_chunk_dropped();
+        |chunk_16k, _disarm| {
+            let remaining = max_samples.saturating_sub(samples_16k.len());
+            let take = chunk_16k.len().min(remaining);
+            if take > 0 {
+                if let Some(tx) = preview_tx.as_ref() {
+                    match tx.try_send(chunk_16k[..take].to_vec()) {
+                        Ok(()) => {}
+                        Err(std::sync::mpsc::TrySendError::Full(_)) => {
+                            if let Some(store) = settled_preview {
+                                store.mark_chunk_dropped();
+                            }
+                        }
+                        Err(std::sync::mpsc::TrySendError::Disconnected(_)) => {
+                            // Preview worker exited (e.g., Nemotron not installed); stop cloning chunks.
+                            preview_tx = None;
                         }
                     }
-                    Err(std::sync::mpsc::TrySendError::Disconnected(_)) => {
-                        // Preview worker exited (e.g., Nemotron not installed); stop cloning chunks.
-                        preview_tx = None;
+                }
+                samples_16k.extend_from_slice(&chunk_16k[..take]);
+            }
+            if samples_16k.len() >= max_samples {
+                if take < chunk_16k.len() {
+                    if let Some(store) = settled_preview {
+                        store.mark_chunk_dropped();
                     }
                 }
-            }
-            let remaining = MAX_BATCH_CAPTURE_SAMPLES.saturating_sub(samples_16k.len());
-            if remaining < chunk_16k.len() {
-                if let Some(store) = settled_preview {
-                    store.mark_chunk_dropped();
-                }
-            }
-            if remaining == 0 {
-                if !cap_warned {
-                    cap_warned = true;
-                    tracing::warn!(
-                        max_samples = MAX_BATCH_CAPTURE_SAMPLES,
-                        "batch recording reached maximum buffer duration; truncating further audio"
-                    );
-                }
-            } else {
-                let take = chunk_16k.len().min(remaining);
-                samples_16k.extend_from_slice(&chunk_16k[..take]);
+                reached_limit = true;
+                tracing::warn!(
+                    max_samples,
+                    "batch recording reached maximum buffer duration; stopping capture and transcribing"
+                );
+                return false;
             }
             true
         },
     )?;
     if control.is_cancelled() {
-        return Ok((Vec::new(), false, stopped_at));
+        return Ok(BatchCapture {
+            samples_16k: Vec::new(),
+            had_speech: false,
+            stopped_at,
+            reached_limit: false,
+        });
     }
-    Ok((samples_16k, had_speech, stopped_at))
+    Ok(BatchCapture {
+        samples_16k,
+        had_speech,
+        stopped_at,
+        reached_limit,
+    })
 }
 
 fn capture_audio_loop<F>(
@@ -356,7 +398,7 @@ fn capture_audio_loop<F>(
     mut on_samples_16k: F,
 ) -> Result<(Instant, bool), AudioError>
 where
-    F: FnMut(&[f32]) -> bool,
+    F: FnMut(&[f32], &mut dyn FnMut()) -> bool,
 {
     let mut source = match factory.open(device_name) {
         Ok(src) => src,
@@ -391,18 +433,60 @@ where
     let mut raw_buf = Vec::with_capacity(4096);
     let mut resampled_buf = Vec::with_capacity(2048);
     let mut speech_emitted = false;
+    let mut disarmed = false;
+    let mut stopped_at: Option<Instant> = None;
     let mut last_level_at = Instant::now()
         .checked_sub(AUDIO_LEVEL_EMIT_INTERVAL)
         .unwrap_or_else(Instant::now);
 
     loop {
         if let Some(err) = source.take_error() {
+            if !disarmed {
+                source.disarm();
+            }
             return Err(AudioError::Capture(err));
         }
 
         let (cancelled, stopped) = control.poll_signal();
         if cancelled {
+            if !disarmed {
+                source.disarm();
+            }
             return Ok((Instant::now(), speech_emitted));
+        }
+
+        if stopped {
+            let stop_ts = stopped_at.unwrap_or_else(Instant::now);
+            if !disarmed {
+                source.disarm();
+            }
+            let mut keep_flushing = true;
+            raw_buf.clear();
+            if source.drain_into(&mut raw_buf) > 0 {
+                let rms = effective_rms(source.latest_rms(), &raw_buf);
+                maybe_emit_level_and_vad(
+                    run_id,
+                    rms,
+                    &mut speech_emitted,
+                    &mut last_level_at,
+                    event_tx,
+                );
+                resampled_buf.clear();
+                resampler.push(&raw_buf, &mut resampled_buf)?;
+                if !resampled_buf.is_empty() {
+                    let mut noop = || {};
+                    keep_flushing = on_samples_16k(&resampled_buf, &mut noop);
+                }
+            }
+            if keep_flushing {
+                resampled_buf.clear();
+                resampler.flush(&mut resampled_buf)?;
+                if !resampled_buf.is_empty() {
+                    let mut noop = || {};
+                    let _ = on_samples_16k(&resampled_buf, &mut noop);
+                }
+            }
+            return Ok((stop_ts, speech_emitted));
         }
 
         raw_buf.clear();
@@ -419,41 +503,30 @@ where
 
             resampled_buf.clear();
             resampler.push(&raw_buf, &mut resampled_buf)?;
-            if !resampled_buf.is_empty() && !on_samples_16k(&resampled_buf) {
-                return Ok((Instant::now(), speech_emitted));
-            }
-        }
-
-        if stopped {
-            let stopped_at = Instant::now();
-            source.disarm();
-            raw_buf.clear();
-            if source.drain_into(&mut raw_buf) > 0 {
-                let rms = effective_rms(source.latest_rms(), &raw_buf);
-                maybe_emit_level_and_vad(
-                    run_id,
-                    rms,
-                    &mut speech_emitted,
-                    &mut last_level_at,
-                    event_tx,
-                );
-                resampled_buf.clear();
-                resampler.push(&raw_buf, &mut resampled_buf)?;
-                if !resampled_buf.is_empty() {
-                    let _ = on_samples_16k(&resampled_buf);
+            if !resampled_buf.is_empty() {
+                let mut disarm_hook = || {
+                    if !disarmed {
+                        source.disarm();
+                        disarmed = true;
+                        stopped_at.get_or_insert_with(Instant::now);
+                    }
+                };
+                if !on_samples_16k(&resampled_buf, &mut disarm_hook) {
+                    drop(disarm_hook);
+                    if !disarmed {
+                        source.disarm();
+                    }
+                    return Ok((stopped_at.unwrap_or_else(Instant::now), speech_emitted));
                 }
             }
-            resampled_buf.clear();
-            resampler.flush(&mut resampled_buf)?;
-            if !resampled_buf.is_empty() {
-                let _ = on_samples_16k(&resampled_buf);
-            }
-            return Ok((stopped_at, speech_emitted));
         }
 
         if drained == 0 {
             let (cancelled, _) = control.wait_timeout(CAPTURE_POLL_INTERVAL);
             if cancelled {
+                if !disarmed {
+                    source.disarm();
+                }
                 return Ok((Instant::now(), speech_emitted));
             }
         }
@@ -464,17 +537,32 @@ fn send_pcm_chunk(
     mut chunk: Bytes,
     audio_tx: &mpsc::Sender<Bytes>,
     control: &CaptureControl,
+    disarm: &mut dyn FnMut(),
 ) -> bool {
+    let mut disarmed = false;
     loop {
         if control.is_cancelled() {
             return false;
+        }
+        if !disarmed && control.is_stopped() {
+            disarm();
+            disarmed = true;
         }
         match audio_tx.try_send(chunk) {
             Ok(()) => return true,
             Err(mpsc::error::TrySendError::Closed(_)) => return false,
             Err(mpsc::error::TrySendError::Full(returned)) => {
                 chunk = returned;
-                if control.wait_cancel_timeout(Duration::from_millis(5)) {
+                if !disarmed {
+                    let (cancelled, stopped) = control.wait_timeout(Duration::from_millis(5));
+                    if cancelled {
+                        return false;
+                    }
+                    if stopped {
+                        disarm();
+                        disarmed = true;
+                    }
+                } else if control.wait_cancel_timeout(Duration::from_millis(5)) {
                     return false;
                 }
             }

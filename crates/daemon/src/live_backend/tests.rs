@@ -1,8 +1,11 @@
+use std::collections::VecDeque;
 use std::fs;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use pulsescribe_audio::{encode_ogg_opus_16k_mono, TARGET_SAMPLE_RATE};
+use bytes::Bytes;
+use pulsescribe_audio::{encode_ogg_opus_16k_mono, AudioError, TARGET_SAMPLE_RATE};
 use pulsescribe_core::daemon_status_feedback::{PRO_LICENSE_INVALID, PRO_QUOTA_EXHAUSTED};
 use pulsescribe_core::transcript_delivery::RefineFailure;
 use pulsescribe_core::{DaemonErrorCode, DaemonStatusError};
@@ -14,11 +17,14 @@ use pulsescribe_providers::{
     DEFAULT_OPENAI_MODEL,
 };
 use reqwest::Client;
-use tokio::sync::{oneshot, watch};
+use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::config::{DaemonConfig, DaemonMode};
 
-use super::audio_io::write_private_temp_recording;
+use super::audio_io::{
+    capture_batch_loop_with_limit, capture_streaming_loop, write_private_temp_recording,
+    CaptureControl,
+};
 use super::refine::{
     classify_refine_failure, map_openai_compatible_config_error, map_provider_error,
     map_transcription_error,
@@ -520,4 +526,211 @@ async fn transcribe_audio_file_openai_compatible_transcodes_opus_retries_503_and
         "direct WAV upload must match source file byte-for-byte"
     );
     assert!(requests[2].body_text().contains("filename=\"long.wav\""));
+}
+
+struct BackpressureFakeState {
+    chunks: VecDeque<Vec<f32>>,
+    drained_chunks: usize,
+    disarmed: bool,
+}
+
+struct BackpressureFakeSource {
+    state: Arc<Mutex<BackpressureFakeState>>,
+    disarmed_flag: Arc<AtomicBool>,
+}
+
+impl AudioSource for BackpressureFakeSource {
+    fn sample_rate(&self) -> u32 {
+        TARGET_SAMPLE_RATE
+    }
+
+    fn drain_into(&mut self, out: &mut Vec<f32>) -> usize {
+        let mut st = self.state.lock().unwrap();
+        let Some(chunk) = st.chunks.pop_front() else {
+            return 0;
+        };
+        st.drained_chunks += 1;
+        let len = chunk.len();
+        out.extend_from_slice(&chunk);
+        len
+    }
+
+    fn latest_rms(&self) -> f32 {
+        0.2
+    }
+
+    fn take_error(&self) -> Option<String> {
+        None
+    }
+
+    fn disarm(&mut self) {
+        self.disarmed_flag.store(true, Ordering::Release);
+        self.state.lock().unwrap().disarmed = true;
+    }
+}
+
+struct BackpressureFakeFactory {
+    state: Arc<Mutex<BackpressureFakeState>>,
+    disarmed_flag: Arc<AtomicBool>,
+}
+
+impl AudioSourceFactory for BackpressureFakeFactory {
+    fn open(&self, _device_name: Option<&str>) -> Result<Box<dyn AudioSource>, AudioError> {
+        Ok(Box::new(BackpressureFakeSource {
+            state: Arc::clone(&self.state),
+            disarmed_flag: Arc::clone(&self.disarmed_flag),
+        }))
+    }
+}
+
+#[test]
+fn streaming_backpressure_disarms_source_immediately_on_stop_and_drops_post_stop_samples() {
+    let state = Arc::new(Mutex::new(BackpressureFakeState {
+        chunks: VecDeque::from([
+            // Chunk 1 fills the capacity-1 audio channel.
+            vec![0.1_f32; 320],
+            // Chunk 2 blocks inside `send_pcm_chunk` waiting on backpressure.
+            vec![0.1_f32; 320],
+        ]),
+        drained_chunks: 0,
+        disarmed: false,
+    }));
+    let disarmed_flag = Arc::new(AtomicBool::new(false));
+    let factory = BackpressureFakeFactory {
+        state: Arc::clone(&state),
+        disarmed_flag: Arc::clone(&disarmed_flag),
+    };
+    let control = Arc::new(CaptureControl::new());
+    let (event_tx, _event_rx) = mpsc::unbounded_channel();
+    let (ready_tx, ready_rx) = oneshot::channel();
+    let (audio_tx, mut audio_rx) = mpsc::channel::<Bytes>(1);
+
+    let capture_control = Arc::clone(&control);
+    let capture_thread = std::thread::spawn(move || {
+        capture_streaming_loop(
+            &factory,
+            None,
+            &capture_control,
+            1,
+            &event_tx,
+            ready_tx,
+            audio_tx,
+        )
+    });
+
+    ready_rx.blocking_recv().unwrap().unwrap();
+
+    // Wait until chunk 1 filled `audio_tx` and chunk 2 was drained into the blocked send path.
+    let wait_deadline = Instant::now() + Duration::from_secs(2);
+    while state.lock().unwrap().drained_chunks < 2 {
+        assert!(
+            Instant::now() < wait_deadline,
+            "capture loop did not reach backpressured send state"
+        );
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(!disarmed_flag.load(Ordering::Acquire));
+
+    // Signal Stop while `audio_tx` is still completely full; `disarm()` must fire promptly
+    // before any channel capacity is freed.
+    control.signal_stop();
+    let disarm_deadline = Instant::now() + Duration::from_millis(500);
+    while !disarmed_flag.load(Ordering::Acquire) {
+        assert!(
+            Instant::now() < disarm_deadline,
+            "microphone was not disarmed promptly on Stop during streaming backpressure"
+        );
+        std::thread::sleep(Duration::from_millis(2));
+    }
+
+    // Simulate a post-Stop audio callback attempting to push loud marker samples (`0.9`).
+    // Because `disarm()` already ran, a well-behaved source rejects them.
+    {
+        let mut st = state.lock().unwrap();
+        assert!(st.disarmed);
+        if !st.disarmed {
+            st.chunks.push_back(vec![0.9_f32; 320]);
+        }
+    }
+
+    // Drain the channel so capture finishes cleanly and verify zero post-Stop marker samples.
+    let mut received_pcm = Vec::new();
+    while let Some(chunk) = audio_rx.blocking_recv() {
+        received_pcm.extend_from_slice(&chunk);
+    }
+    capture_thread.join().unwrap().unwrap();
+
+    assert_eq!(received_pcm.len(), 640 * 2);
+    for &pair in received_pcm.as_chunks::<2>().0 {
+        let sample = i16::from_le_bytes(pair);
+        assert!(
+            sample.abs() < 10_000,
+            "unexpected post-Stop marker sample transmitted: {sample}"
+        );
+    }
+}
+
+struct ContinuousBatchSource {
+    chunk_len: usize,
+    disarmed_flag: Arc<AtomicBool>,
+}
+
+impl AudioSource for ContinuousBatchSource {
+    fn sample_rate(&self) -> u32 {
+        TARGET_SAMPLE_RATE
+    }
+
+    fn drain_into(&mut self, out: &mut Vec<f32>) -> usize {
+        if self.disarmed_flag.load(Ordering::Acquire) {
+            return 0;
+        }
+        out.extend(std::iter::repeat_n(0.25_f32, self.chunk_len));
+        self.chunk_len
+    }
+
+    fn latest_rms(&self) -> f32 {
+        0.25
+    }
+
+    fn take_error(&self) -> Option<String> {
+        None
+    }
+
+    fn disarm(&mut self) {
+        self.disarmed_flag.store(true, Ordering::Release);
+    }
+}
+
+struct ContinuousBatchFactory {
+    chunk_len: usize,
+    disarmed_flag: Arc<AtomicBool>,
+}
+
+impl AudioSourceFactory for ContinuousBatchFactory {
+    fn open(&self, _device_name: Option<&str>) -> Result<Box<dyn AudioSource>, AudioError> {
+        Ok(Box::new(ContinuousBatchSource {
+            chunk_len: self.chunk_len,
+            disarmed_flag: Arc::clone(&self.disarmed_flag),
+        }))
+    }
+}
+
+#[test]
+fn batch_capture_stops_at_sample_cap_and_disarms_source() {
+    let disarmed_flag = Arc::new(AtomicBool::new(false));
+    let factory = ContinuousBatchFactory {
+        chunk_len: 1_000,
+        disarmed_flag: Arc::clone(&disarmed_flag),
+    };
+    let control = CaptureControl::new();
+    let (event_tx, _event_rx) = mpsc::unbounded_channel();
+
+    let batch =
+        capture_batch_loop_with_limit(&factory, None, &control, 1, &event_tx, None, None, 2_400)
+            .unwrap();
+
+    assert!(batch.reached_limit);
+    assert!(batch.had_speech);
+    assert_eq!(batch.samples_16k.len(), 2_400);
+    assert!(disarmed_flag.load(Ordering::Acquire));
 }

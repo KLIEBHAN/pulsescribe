@@ -47,6 +47,8 @@ pub enum PipelineEvent {
     CaptureStarted,
     AudioLevel(f32),
     SpeechDetected,
+    /// Batch capture reached the maximum buffer duration and stopped automatically to transcribe.
+    CaptureLimitReached,
     InterimText(String),
     /// Emitted periodically while downloading a missing local model on demand during `Transcribing`
     /// so the stall watchdog refreshes as long as bytes are actively streaming and the overlay can
@@ -684,6 +686,7 @@ impl DaemonActor {
                 duration_secs,
             } => {
                 self.prune_finished_delivery_tasks();
+                self.delivery_cancels.remove(&run_id);
                 if outcome.ok {
                     // PulseScribe just wrote text to the clipboard; retire any previously copied
                     // temporary audio file without waiting for the next poll tick.
@@ -816,6 +819,9 @@ impl DaemonActor {
                 Vec::new()
             }
             PipelineEvent::SpeechDetected => self.state_machine.on_speech_detected(run_id),
+            PipelineEvent::CaptureLimitReached => {
+                self.state_machine.on_capture_limit_reached(run_id)
+            }
             PipelineEvent::InterimText(text) => self.state_machine.on_interim_text(run_id, text),
             PipelineEvent::ModelDownloadProgress {
                 detail,
@@ -941,18 +947,29 @@ impl DaemonActor {
                     target_app,
                     duration_secs,
                 } => {
+                    let cancel_flag = Arc::new(AtomicBool::new(false));
+                    self.delivery_cancels
+                        .insert(run_id, Arc::clone(&cancel_flag));
                     let delivery = Arc::clone(&self.delivery);
                     let clipboard = Arc::clone(&self.platform.clipboard);
                     let app_detector = Arc::clone(&self.platform.app_detector);
                     let auto_paste = self.config.auto_paste;
                     let cmd_tx = self.cmd_tx.clone();
                     let handle = tokio::task::spawn_blocking(move || {
+                        if cancel_flag.load(Ordering::Acquire) {
+                            return;
+                        }
                         // Resolve human-readable target app label off the Tokio worker thread
                         // right at delivery time (matching Python `_done_status`).
                         let display_app = target_app.or_else(|| app_detector.frontmost_app_label());
                         let outcome = {
                             let mut d = lock_unpoisoned(&delivery);
                             let mut c = lock_unpoisoned(clipboard.as_ref());
+                            // Re-check after acquiring both locks so a cancellation that raced
+                            // while queued never overwrites the clipboard or pastes.
+                            if cancel_flag.load(Ordering::Acquire) {
+                                return;
+                            }
                             let mut backend_ref = DynClipboardRef(&mut *c);
                             d.deliver(&text, auto_paste, &mut backend_ref)
                         };
@@ -1045,9 +1062,8 @@ impl DaemonActor {
                                     tracing::warn!(
                                         path = %path.display(),
                                         error = %err,
-                                        "failed to copy recorded audio file to clipboard"
+                                        "failed to copy recorded audio file to clipboard; preserving recording on disk"
                                     );
-                                    remove_clipboard_audio_file(&path);
                                     (
                                         DeliveryOutcome {
                                             ok: false,
@@ -1086,9 +1102,8 @@ impl DaemonActor {
                                     tracing::warn!(
                                         path = %path.display(),
                                         error = %err,
-                                        "failed to copy recorded audio file to clipboard"
+                                        "failed to copy recorded audio file to clipboard; preserving recording on disk"
                                     );
-                                    remove_clipboard_audio_file(&path);
                                     (
                                         DeliveryOutcome {
                                             ok: false,

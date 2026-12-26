@@ -19,7 +19,7 @@ use crate::config::{DaemonConfig, DaemonMode};
 use crate::runtime::PipelineEvent;
 
 use super::deepgram::{classify_ws_error, WsErrorKind};
-use super::session::{emit_if_active, is_cancelled, wait_cancelled};
+use super::session::{emit_if_active, is_cancelled, spawn_tracked_blocking, wait_cancelled};
 use super::{LiveBackendState, LiveDictationBackend};
 
 /// Upper bound for one audio refinement request, whatever the recording length.
@@ -141,6 +141,9 @@ pub(super) async fn recording_to_text(
     cancelled_rx: &mut watch::Receiver<bool>,
     event_tx: &mpsc::UnboundedSender<(u64, PipelineEvent)>,
 ) -> Result<Option<String>, RefineFailure> {
+    if is_cancelled(cancelled_rx) {
+        return Ok(None);
+    }
     let timeout = audio_refine_timeout(duration);
     // The watchdog discards the recording, so it must never fire before the steps below end.
     let watchdog_timeout = timeout + AUDIO_REFINE_WATCHDOG_MARGIN;
@@ -153,10 +156,11 @@ pub(super) async fn recording_to_text(
         },
     );
     let started = Instant::now();
+    let refine_cancel = cancelled_rx.clone();
     // Bound encoding and request together.
     let refine = tokio::time::timeout(
         timeout,
-        refine_audio(state, config, path, timeout, app_detector),
+        refine_audio(state, config, path, timeout, app_detector, refine_cancel),
     );
     let refined = tokio::select! {
         biased;
@@ -165,6 +169,9 @@ pub(super) async fn recording_to_text(
             Err(std::io::Error::from(std::io::ErrorKind::TimedOut).into())
         }),
     };
+    if is_cancelled(cancelled_rx) {
+        return Ok(None);
+    }
     let err = match refined {
         Ok(text) => {
             tracing::info!(
@@ -304,23 +311,48 @@ async fn refine_audio(
     path: &Path,
     timeout: Duration,
     app_detector: Arc<dyn AppDetector>,
+    cancelled_rx: watch::Receiver<bool>,
 ) -> Result<String, ProviderError> {
+    let cancelled_err = || ProviderError::Io(std::io::Error::from(std::io::ErrorKind::Interrupted));
+    if is_cancelled(&cancelled_rx) {
+        return Err(cancelled_err());
+    }
     let task_failed = |err: tokio::task::JoinError| ProviderError::Io(std::io::Error::other(err));
     let provider = build_refine_provider(state, config)?.with_timeout(timeout);
 
     let wav_path = path.to_owned();
     let vocab_store = Arc::clone(&state.vocabulary_store);
-    let load_audio = tokio::task::spawn_blocking(move || {
-        let ogg = pulsescribe_audio::read_wav(&wav_path)
-            .and_then(|wav| encode_ogg_opus_16k_mono(wav.samples()));
-        (ogg, vocab_store.load_keywords())
-    });
+    let blocking_cancel = cancelled_rx.clone();
+    let load_audio = spawn_tracked_blocking(state, move || {
+        if is_cancelled(&blocking_cancel) {
+            return None;
+        }
+        let ogg = pulsescribe_audio::read_wav(&wav_path).and_then(|wav| {
+            if is_cancelled(&blocking_cancel) {
+                return Err(AudioError::Io(std::io::Error::from(
+                    std::io::ErrorKind::Interrupted,
+                )));
+            }
+            encode_ogg_opus_16k_mono(wav.samples())
+        });
+        if is_cancelled(&blocking_cancel) {
+            return None;
+        }
+        Some((ogg, vocab_store.load_keywords()))
+    })
+    .map_err(|_| cancelled_err())?;
+
     let mut prompt = load_refine_instruction(state, config, Some(app_detector))
         .await
         .map_err(task_failed)?;
-    let (ogg, keywords) = load_audio.await.map_err(task_failed)?;
+    let Some((ogg, keywords)) = load_audio.await.map_err(|_| cancelled_err())? else {
+        return Err(cancelled_err());
+    };
     let ogg = ogg.map_err(|err| std::io::Error::other(err.to_string()))?;
 
+    if is_cancelled(&cancelled_rx) {
+        return Err(cancelled_err());
+    }
     if let Some(terms) = format_vocabulary_prompt(&keywords) {
         prompt.push_str("\n\nMögliche Eigennamen und Fachbegriffe in der Aufnahme: ");
         prompt.push_str(&terms);

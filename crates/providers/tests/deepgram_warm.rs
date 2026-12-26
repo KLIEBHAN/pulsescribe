@@ -191,3 +191,76 @@ async fn warm_manager_detects_server_close_and_falls_back_to_fresh_socket() {
     assert!(!res.used_prewarmed_connection);
     assert_eq!(*accepted.lock().await, 2);
 }
+
+#[tokio::test]
+async fn warm_manager_retries_once_when_claimed_prewarmed_socket_dies_before_audio() {
+    let observed_bytes = Arc::new(Mutex::new(Vec::<u8>::new()));
+    let observed_bg = Arc::clone(&observed_bytes);
+    let (drop_first_tx, drop_first_rx) = tokio::sync::oneshot::channel::<()>();
+    let drop_first_rx = Arc::new(Mutex::new(Some(drop_first_rx)));
+
+    let (ws_url, accepted, server) = spawn_multi_ws_server(2, move |idx, mut ws| {
+        let bytes_bg = Arc::clone(&observed_bg);
+        let drop_rx_slot = Arc::clone(&drop_first_rx);
+        async move {
+            if idx == 0 {
+                // Stay healthy during `warm_up`, then close right when signaled during claim/start.
+                if let Some(rx) = drop_rx_slot.lock().await.take() {
+                    let _ = rx.await;
+                }
+                let _ = ws.close(None).await;
+                return;
+            }
+            while let Some(Ok(msg)) = ws.next().await {
+                match msg {
+                    Message::Binary(data) => {
+                        bytes_bg.lock().await.extend_from_slice(&data);
+                    }
+                    Message::Text(text) if text.contains("Finalize") => {
+                        let _ = ws
+                            .send(Message::text(final_results_json("Retried OK")))
+                            .await;
+                    }
+                    Message::Text(text) if text.contains("CloseStream") => {
+                        let _ = ws.close(None).await;
+                        break;
+                    }
+                    Message::Close(_) => break,
+                    _ => {}
+                }
+            }
+        }
+    })
+    .await;
+
+    let mut timeouts = fast_warm_timeouts();
+    timeouts.keepalive_interval = Duration::from_secs(60);
+
+    let client = DeepgramStreamClient::with_ws_url(&ws_url, "dg-key").unwrap();
+    let manager = DeepgramWarmConnectionManager::new(client);
+    let cfg = DeepgramStreamConfig::default().with_timeouts(timeouts);
+
+    manager.warm_up(&cfg).await.unwrap();
+    assert!(manager.has_ready_connection().await);
+
+    // Hold audio open while the claimed prewarmed socket closes before transmitting any audio.
+    let (tx, rx) = mpsc::channel(4);
+    let stream_fut = manager.transcribe_stream(&cfg, rx, None);
+    let feeder = tokio::spawn(async move {
+        let _ = drop_first_tx.send(());
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        tx.send(Bytes::from_static(&[10, 20, 30, 40]))
+            .await
+            .unwrap();
+        drop(tx);
+    });
+
+    let res = stream_fut.await.unwrap();
+    feeder.await.unwrap();
+    server.await.unwrap();
+
+    assert_eq!(res.transcript, "Retried OK");
+    assert!(!res.used_prewarmed_connection);
+    assert_eq!(*accepted.lock().await, 2);
+    assert_eq!(*observed_bytes.lock().await, vec![10, 20, 30, 40]);
+}

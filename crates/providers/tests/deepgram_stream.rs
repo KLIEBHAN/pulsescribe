@@ -472,3 +472,100 @@ async fn close_drain_captures_final_results_sent_after_close_stream() {
         from_finalize: false,
     }));
 }
+
+#[tokio::test]
+async fn mid_audio_transport_error_after_partial_final_fails_instead_of_truncating() {
+    use tokio::io::AsyncWriteExt;
+
+    let (partial_sent_tx, partial_sent_rx) = tokio::sync::oneshot::channel::<()>();
+    let (ws_url, _capture, server) = spawn_ws_server(move |mut ws| async move {
+        if let Some(Ok(Message::Binary(_))) = ws.next().await {
+            ws.send(Message::text(results_json("Erster Teil", true, false)))
+                .await
+                .unwrap();
+            let _ = partial_sent_tx.send(());
+            // Inject a corrupt WebSocket frame (invalid reserved opcode) to trigger a transport
+            // error while the client is still streaming audio (`audio_open == true`).
+            let _ = ws.get_mut().write_all(&[0x8f, 0x00]).await;
+            let _ = ws.get_mut().flush().await;
+            let _ = ws.get_mut().shutdown().await;
+        }
+    })
+    .await;
+
+    let client = DeepgramStreamClient::with_ws_url(&ws_url, "dg-key").unwrap();
+    let config = DeepgramStreamConfig::default().with_timeouts(fast_timeouts());
+
+    let (audio_tx, audio_rx) = mpsc::channel(4);
+    audio_tx.send(Bytes::from(vec![1u8; 640])).await.unwrap();
+
+    // Keep `audio_tx` open until after the server injects the mid-stream transport failure.
+    let sender = tokio::spawn(async move {
+        let _ = partial_sent_rx.await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let _ = audio_tx.send(Bytes::from(vec![2u8; 640])).await;
+        drop(audio_tx);
+    });
+
+    let err = client
+        .transcribe_stream(&config, audio_rx, None)
+        .await
+        .unwrap_err();
+    let _ = sender.await;
+    server.await.unwrap();
+
+    assert!(
+        matches!(
+            err,
+            ProviderError::WebSocket {
+                provider: "deepgram",
+                ..
+            }
+        ),
+        "expected transport error on mid-audio disconnect, got {err:?}"
+    );
+}
+
+#[tokio::test]
+async fn post_audio_teardown_error_still_preserves_final_transcript() {
+    use tokio::io::AsyncWriteExt;
+
+    let (ws_url, _capture, server) = spawn_ws_server(|mut ws| async move {
+        while let Some(Ok(msg)) = ws.next().await {
+            if let Message::Text(text) = msg {
+                if text.contains("Finalize") {
+                    ws.send(Message::text(results_json(
+                        "Alles vollständig.",
+                        true,
+                        true,
+                    )))
+                    .await
+                    .unwrap();
+                    // Corrupt teardown after all user audio and Finalize were processed.
+                    let _ = ws.get_mut().write_all(&[0x8f, 0x00]).await;
+                    let _ = ws.get_mut().flush().await;
+                    let _ = ws.get_mut().shutdown().await;
+                    break;
+                }
+            }
+        }
+    })
+    .await;
+
+    let mut timeouts = fast_timeouts();
+    timeouts.tail_padding = Duration::ZERO;
+    let client = DeepgramStreamClient::with_ws_url(&ws_url, "dg-key").unwrap();
+    let config = DeepgramStreamConfig::default().with_timeouts(timeouts);
+
+    let (audio_tx, audio_rx) = mpsc::channel(2);
+    audio_tx.send(Bytes::from(vec![1u8; 640])).await.unwrap();
+    drop(audio_tx);
+
+    let result = client
+        .transcribe_stream(&config, audio_rx, None)
+        .await
+        .unwrap();
+    server.await.unwrap();
+
+    assert_eq!(result.transcript, "Alles vollständig.");
+}

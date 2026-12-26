@@ -6,7 +6,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use pulsescribe_core::transcript_delivery::{LAST_TRANSCRIPT_COPIED, PASTED};
+use pulsescribe_core::transcript_delivery::{
+    LAST_TRANSCRIPT_COPIED, NO_TRANSCRIPT_TO_COPY, PASTED,
+};
 use pulsescribe_core::{
     AppState, DaemonErrorCode, DaemonStatusError, HistoryStore, PreferencesStore,
     TranscriptClipboardBackend,
@@ -710,4 +712,125 @@ async fn watchdog_timeout_and_mid_capture_failure_cancel_active_sessions_cleanly
     .await
     .expect("mid-capture failure should explicitly cancel the active session");
     fail_runtime.shutdown().await;
+}
+
+struct BlockingLabelAppDetector {
+    entered_tx: Mutex<Option<oneshot::Sender<()>>>,
+    release_rx: Mutex<Option<oneshot::Receiver<()>>>,
+}
+
+impl AppDetector for BlockingLabelAppDetector {
+    fn frontmost_app(&self) -> Option<String> {
+        Some("Notes".to_owned())
+    }
+
+    fn frontmost_app_label(&self) -> Option<String> {
+        if let Some(tx) = self.entered_tx.lock().unwrap().take() {
+            let _ = tx.send(());
+        }
+        if let Some(rx) = self.release_rx.lock().unwrap().take() {
+            let _ = rx.blocking_recv();
+        }
+        Some("Notes".to_owned())
+    }
+}
+
+#[tokio::test]
+async fn cancelled_queued_text_delivery_does_not_overwrite_clipboard_or_paste() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(PreferencesStore::new(dir.path()));
+    let clipboard = Arc::new(Mutex::new(RecordingClipboard::default()));
+    let (entered_tx, entered_rx) = oneshot::channel();
+    let (release_tx, release_rx) = oneshot::channel();
+
+    let platform = DaemonPlatform {
+        app_detector: Arc::new(BlockingLabelAppDetector {
+            entered_tx: Mutex::new(Some(entered_tx)),
+            release_rx: Mutex::new(Some(release_rx)),
+        }),
+        sound: Arc::new(StubSoundPlayer::default()),
+        hotkeys: Arc::new(StubHotkeyBackend::default()),
+        permissions: Arc::new(DefaultPermissionsChecker),
+        clipboard: Arc::clone(&clipboard) as Arc<Mutex<dyn TranscriptClipboardBackend + Send>>,
+        platform_kind: PlatformKind::MacOs,
+    };
+
+    let runtime = DaemonRuntime::spawn(
+        store,
+        DaemonConfig {
+            timings: fast_timings(),
+            ..DaemonConfig::default()
+        },
+        platform,
+        Arc::new(FakeDictationBackend::new(FakeBackendBehavior::ReturnText(
+            "Cancelled text must not touch clipboard".into(),
+        ))),
+        DaemonRuntimeOptions {
+            enable_reload_watcher: false,
+            ..DaemonRuntimeOptions::default()
+        },
+    )
+    .await;
+
+    let handle = runtime.handle();
+    let mut events = handle.subscribe();
+
+    handle.start_recording();
+    tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            if let Ok(DaemonEvent::StateChanged {
+                state: AppState::Recording,
+                ..
+            }) = events.recv().await
+            {
+                break;
+            }
+        }
+    })
+    .await
+    .unwrap();
+
+    handle.stop_recording();
+
+    // Wait until the `DeliverTranscript` blocking worker has started and is paused before locking.
+    tokio::time::timeout(Duration::from_secs(2), entered_rx)
+        .await
+        .expect("DeliverTranscript task should start")
+        .unwrap();
+
+    // Cancel the active run while text delivery is in flight and confirm the state machine resets.
+    handle.cancel();
+    tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            if let Ok(DaemonEvent::StateChanged {
+                state: AppState::Idle,
+                ..
+            }) = events.recv().await
+            {
+                break;
+            }
+        }
+    })
+    .await
+    .expect("cancel should transition back to Idle");
+
+    // Unblock the delivery worker and drain everything on shutdown.
+    let _ = release_tx.send(());
+    assert_eq!(
+        handle.copy_last_transcript().await,
+        Some(NO_TRANSCRIPT_TO_COPY)
+    );
+    runtime.shutdown().await;
+
+    let cb = clipboard.lock().unwrap();
+    assert!(
+        cb.pasted.is_empty(),
+        "cancelled delivery must not paste: {:?}",
+        cb.pasted
+    );
+    assert!(
+        cb.copied.is_empty(),
+        "cancelled delivery must not copy: {:?}",
+        cb.copied
+    );
 }

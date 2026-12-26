@@ -105,6 +105,34 @@ pub(crate) fn warn_if_unencrypted_remote_key(env_var: &str, base_url: &str, api_
     }
 }
 
+fn starts_with_ignore_ascii_case(haystack: &str, prefix: &str) -> bool {
+    haystack
+        .get(..prefix.len())
+        .is_some_and(|head| head.eq_ignore_ascii_case(prefix))
+}
+
+fn looks_like_html(body: &str) -> bool {
+    let trimmed = body.trim_start();
+    starts_with_ignore_ascii_case(trimmed, "<!doctype html")
+        || starts_with_ignore_ascii_case(trimmed, "<html")
+}
+
+fn parse_transcription_body(is_json: bool, body: String) -> Result<String, ProviderError> {
+    // We always request `response_format=json`; tolerate servers that omit the JSON Content-Type
+    // header while returning a valid JSON object, but reject malformed JSON objects and HTML
+    // proxy/login pages instead of pasting them as a transcript.
+    if is_json || body.trim_start().starts_with('{') {
+        parse_json_text_field(OpenAiCompatibleProvider::NAME, &body)
+    } else if looks_like_html(&body) {
+        Err(ProviderError::InvalidResponse {
+            provider: OpenAiCompatibleProvider::NAME,
+            detail: "server returned an HTML page instead of a transcript".to_string(),
+        })
+    } else {
+        Ok(body)
+    }
+}
+
 fn effective_api_key(api_key: Option<&str>) -> &str {
     api_key
         .map(str::trim)
@@ -308,15 +336,7 @@ impl OpenAiCompatibleProvider {
             }
         };
 
-        // We always request `response_format=json`; tolerate servers that omit the JSON
-        // Content-Type header while still returning a JSON object, or fall back to plain text.
-        let result = if response.is_json {
-            parse_json_text_field(Self::NAME, &response.body)?
-        } else if response.body.trim_start().starts_with('{') {
-            parse_json_text_field(Self::NAME, &response.body).unwrap_or(response.body)
-        } else {
-            response.body
-        };
+        let result = parse_transcription_body(response.is_json, response.body)?;
         tracing::debug!(
             provider = Self::NAME,
             chars = result.chars().count(),
@@ -418,5 +438,37 @@ mod tests {
         let capped = format_vocabulary_prompt(&long_terms).unwrap();
         assert!(capped.chars().count() <= MAX_PROMPT_CHARS);
         assert!(capped.chars().count() > MAX_PROMPT_CHARS - 105);
+    }
+
+    #[test]
+    fn parse_transcription_body_rejects_non_json_error_objects_and_html_pages() {
+        assert_eq!(
+            parse_transcription_body(false, r#"{"text":"Ohne Header"}"#.to_string()).unwrap(),
+            "Ohne Header"
+        );
+        assert_eq!(
+            parse_transcription_body(false, "Hallo Welt".to_string()).unwrap(),
+            "Hallo Welt"
+        );
+        // Short multibyte UTF-8 plain text must never panic during prefix inspection.
+        assert_eq!(
+            parse_transcription_body(false, "Übung".to_string()).unwrap(),
+            "Übung"
+        );
+
+        for bad_body in [
+            r#"{"error":"bad gateway"}"#,
+            r#"  {"detail":"not authenticated"}"#,
+            "{malformed json",
+            "<!DOCTYPE html><html><body>502 Bad Gateway</body></html>",
+            "  <!doctype html><html><body>Sign in</body></html>",
+            "<HTML><head><title>Proxy Error</title></head></html>",
+        ] {
+            let err = parse_transcription_body(false, bad_body.to_string()).unwrap_err();
+            assert!(
+                matches!(err, ProviderError::InvalidResponse { .. }),
+                "{bad_body} -> {err:?}"
+            );
+        }
     }
 }

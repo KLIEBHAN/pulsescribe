@@ -1,11 +1,14 @@
 use std::sync::Arc;
+use std::time::Duration;
 
 use pulsescribe_core::env::keys as env_keys;
 use pulsescribe_core::{
     apply_vocabulary_corrections, lock_unpoisoned, DaemonErrorCode, DaemonStatusError,
 };
 use pulsescribe_platform::{AppDetector, MicrophonePermissionStatus};
-use pulsescribe_providers::{DeepgramStreamTimeouts, DeepgramWarmConnectionManager};
+use pulsescribe_providers::{
+    DeepgramStreamTimeouts, DeepgramWarmConnectionManager, DEFAULT_REFINE_TIMEOUT,
+};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 
@@ -22,6 +25,10 @@ use super::deepgram::{
 use super::file_transcribe::FileTranscriptionError;
 use super::refine::{map_audio_error, map_provider_error, recording_to_text, refine_transcript};
 use super::LiveBackendState;
+
+/// Extra margin on top of `DEFAULT_REFINE_TIMEOUT` so prompt loading and normal LLM text
+/// refinement never race with the stall watchdog.
+const TEXT_REFINE_WATCHDOG_MARGIN: Duration = Duration::from_secs(15);
 
 pub(super) struct AbortOnDrop(pub(super) JoinHandle<()>);
 
@@ -287,7 +294,7 @@ pub(super) async fn run_session(
             &cancelled_rx,
             run_id,
             PipelineEvent::RefiningStarted {
-                watchdog_timeout: None,
+                watchdog_timeout: Some(DEFAULT_REFINE_TIMEOUT + TEXT_REFINE_WATCHDOG_MARGIN),
             },
         );
         match refine_transcript(
