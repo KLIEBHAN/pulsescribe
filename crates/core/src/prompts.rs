@@ -294,8 +294,10 @@ impl PromptsConfig {
         }
 
         let mut app_contexts = BTreeMap::new();
+        let mut present_apps = Vec::new();
         for (app, ctx) in &self.app_contexts {
             if let Some((normalized_app, normalized_ctx)) = normalize_app_context_entry(app, ctx) {
+                present_apps.push(normalized_app.clone());
                 if defaults
                     .app_contexts
                     .get(&normalized_app)
@@ -305,6 +307,16 @@ impl PromptsConfig {
                     continue;
                 }
                 app_contexts.insert(normalized_app, normalized_ctx.to_string());
+            }
+        }
+        // Record empty-string tombstones for built-in defaults deleted by the user so
+        // `merge_with_defaults` / TOML reload does not reintroduce them.
+        for default_app in defaults.app_contexts.keys() {
+            if !present_apps
+                .iter()
+                .any(|present| present.eq_ignore_ascii_case(default_app))
+            {
+                app_contexts.insert(default_app.clone(), String::new());
             }
         }
 
@@ -340,13 +352,7 @@ impl PromptOverrides {
         }
 
         for (app, ctx) in &self.app_contexts {
-            if let Some((normalized_app, normalized_ctx)) = normalize_app_context_entry(app, ctx) {
-                upsert_app_context_case_insensitive(
-                    &mut merged.app_contexts,
-                    normalized_app,
-                    normalized_ctx,
-                );
-            }
+            apply_app_context_override(&mut merged.app_contexts, app, ctx);
         }
 
         merged
@@ -557,20 +563,30 @@ fn merge_toml_table_with_defaults(user: &toml::Table) -> PromptsConfig {
     if let Some(app_contexts_table) = user.get("app_contexts").and_then(toml::Value::as_table) {
         for (app, val) in app_contexts_table {
             if let Some(ctx_str) = val.as_str() {
-                if let Some((normalized_app, normalized_ctx)) =
-                    normalize_app_context_entry(app, ctx_str)
-                {
-                    upsert_app_context_case_insensitive(
-                        &mut merged.app_contexts,
-                        normalized_app,
-                        normalized_ctx,
-                    );
-                }
+                apply_app_context_override(&mut merged.app_contexts, app, ctx_str);
             }
         }
     }
 
     merged
+}
+
+fn apply_app_context_override(app_contexts: &mut BTreeMap<String, String>, app: &str, ctx: &str) {
+    let normalized_app = app.trim();
+    if normalized_app.is_empty() {
+        return;
+    }
+    if ctx.trim().is_empty() {
+        app_contexts.retain(|existing, _| !existing.eq_ignore_ascii_case(normalized_app));
+        return;
+    }
+    if let Some(normalized_ctx) = normalize_context_name(ctx) {
+        upsert_app_context_case_insensitive(
+            app_contexts,
+            normalized_app.to_string(),
+            normalized_ctx,
+        );
+    }
 }
 
 fn upsert_app_context_case_insensitive(
@@ -947,6 +963,62 @@ mod tests {
         assert!(formatted.contains("Slack = chat"));
         assert!(formatted.contains("\"Build=Agent\" = code"));
         assert_eq!(parse_app_mappings(&formatted), special);
+    }
+
+    #[test]
+    fn deleted_default_app_mapping_persists_via_tombstone_and_reset_restores_all_defaults() {
+        let (store, _dir) = temp_store();
+        let defaults = PromptsConfig::defaults();
+        assert_eq!(defaults.app_contexts.len(), DEFAULT_APP_CONTEXTS.len());
+        assert_eq!(
+            defaults.app_contexts.get("Mail").map(String::as_str),
+            Some("email")
+        );
+
+        // Remove `Mail = email` in the App Mappings editor draft.
+        let mut without_mail = defaults.app_contexts.clone();
+        without_mail.remove("Mail");
+        let editor_text = format_app_mappings(&without_mail);
+        let mut drafts = BTreeMap::new();
+        drafts.insert("app_mappings".to_string(), editor_text);
+
+        let overrides = build_prompt_overrides_from_editor_state(&defaults, &drafts, None, None);
+        assert_eq!(
+            overrides.app_contexts.get("Mail").map(String::as_str),
+            Some("")
+        );
+        assert_eq!(overrides.app_contexts.len(), 1);
+
+        let toml_text = overrides.to_toml_string();
+        assert!(toml_text.contains("\"Mail\" = \"\""));
+        let reparsed = parse_and_merge_prompts_toml(&toml_text).unwrap();
+        assert!(!reparsed.app_contexts.contains_key("Mail"));
+        assert_eq!(
+            reparsed.app_contexts.get("Outlook").map(String::as_str),
+            Some("email")
+        );
+        assert_eq!(reparsed.app_contexts.len(), DEFAULT_APP_CONTEXTS.len() - 1);
+
+        // Save to PromptsStore, reload fresh from disk, confirm `Mail` stays deleted.
+        let saved = store.save_overrides(&overrides).unwrap();
+        assert!(!saved.app_contexts.contains_key("Mail"));
+        let reloaded = store.load();
+        assert!(!reloaded.app_contexts.contains_key("Mail"));
+        assert_eq!(reloaded.app_contexts.len(), DEFAULT_APP_CONTEXTS.len() - 1);
+
+        // Case-insensitive tombstone in TOML also removes the built-in entry.
+        let ci_tombstone =
+            parse_and_merge_prompts_toml("[app_contexts]\n\"mail\" = \"\"\n").unwrap();
+        assert!(!ci_tombstone.app_contexts.contains_key("Mail"));
+
+        // Reset restores all 22 defaults including `Mail`.
+        store.reset_to_defaults().unwrap();
+        let restored = store.load();
+        assert_eq!(restored.app_contexts.len(), DEFAULT_APP_CONTEXTS.len());
+        assert_eq!(
+            restored.app_contexts.get("Mail").map(String::as_str),
+            Some("email")
+        );
     }
 
     #[cfg(unix)]

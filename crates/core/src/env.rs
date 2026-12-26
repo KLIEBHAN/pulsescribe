@@ -324,6 +324,7 @@ pub fn read_env_file_values(path: &Path, first_wins: bool) -> BTreeMap<String, S
 
 /// Parse `.env` text into a sorted map using the lightweight literal parser.
 pub fn parse_env_str(content: &str, first_wins: bool) -> BTreeMap<String, String> {
+    let content = content.strip_prefix('\u{feff}').unwrap_or(content);
     let mut values = BTreeMap::new();
     for line in content.lines() {
         let Some((key, value)) = parse_env_line(line) else {
@@ -343,6 +344,7 @@ pub fn parse_dotenv_str(
     content: &str,
     process_env: &BTreeMap<String, String>,
 ) -> BTreeMap<String, String> {
+    let content = content.strip_prefix('\u{feff}').unwrap_or(content);
     let mut values = BTreeMap::new();
     for line in content.lines() {
         let Some((key, raw_value)) = parse_dotenv_line(line) else {
@@ -453,8 +455,13 @@ pub fn apply_env_updates_to_lines(
     let mut new_lines: Vec<String> = Vec::with_capacity(lines.len() + updates.len());
     let mut changed = false;
 
-    for line in lines {
-        let Some((key, existing_value)) = parse_dotenv_line(line) else {
+    for (idx, line) in lines.iter().enumerate() {
+        let candidate = if idx == 0 {
+            line.strip_prefix('\u{feff}').unwrap_or(line.as_str())
+        } else {
+            line.as_str()
+        };
+        let Some((key, existing_value)) = parse_dotenv_line(candidate) else {
             new_lines.push(line.clone());
             continue;
         };
@@ -896,6 +903,62 @@ mod tests {
                 .map(String::as_str),
             Some("Mic (${HOME})")
         );
+    }
+
+    #[test]
+    fn utf8_bom_on_first_line_is_stripped_when_parsing_and_updating() {
+        let process_env = BTreeMap::new();
+        let bom_content = "\u{feff}PULSESCRIBE_MODE=local\nPULSESCRIBE_REFINE=true\n";
+
+        let dotenv_parsed = parse_dotenv_str(bom_content, &process_env);
+        assert_eq!(
+            dotenv_parsed
+                .get(keys::PULSESCRIBE_MODE)
+                .map(String::as_str),
+            Some("local")
+        );
+        assert_eq!(
+            dotenv_parsed
+                .get(keys::PULSESCRIBE_REFINE)
+                .map(String::as_str),
+            Some("true")
+        );
+
+        let literal_parsed = parse_env_str(bom_content, true);
+        assert_eq!(
+            literal_parsed
+                .get(keys::PULSESCRIBE_MODE)
+                .map(String::as_str),
+            Some("local")
+        );
+
+        let lines = vec![
+            "\u{feff}PULSESCRIBE_MODE=deepgram".to_string(),
+            "PULSESCRIBE_REFINE=false".to_string(),
+        ];
+        let (updated, changed) = apply_env_updates_to_lines(
+            &lines,
+            &[(
+                keys::PULSESCRIBE_MODE.to_string(),
+                Some("local".to_string()),
+            )],
+            false,
+        )
+        .unwrap();
+        assert!(changed);
+        assert_eq!(
+            updated,
+            vec!["PULSESCRIBE_MODE=local", "PULSESCRIBE_REFINE=false"]
+        );
+
+        let (deleted, del_changed) = apply_env_updates_to_lines(
+            &lines,
+            &[(keys::PULSESCRIBE_MODE.to_string(), None)],
+            false,
+        )
+        .unwrap();
+        assert!(del_changed);
+        assert_eq!(deleted, vec!["PULSESCRIBE_REFINE=false"]);
     }
 
     #[cfg(unix)]

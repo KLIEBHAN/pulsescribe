@@ -625,6 +625,14 @@ pub fn run() -> i32 {
     exit_code
 }
 
+struct AbortOnDrop(tokio::task::JoinHandle<()>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
 async fn run_event_bridge(
     app: AppHandle,
     daemon: pulsescribe_daemon::DaemonHandle,
@@ -634,6 +642,17 @@ async fn run_event_bridge(
     tray: Arc<TrayController>,
 ) {
     let mut overlay_enabled = daemon.config().overlay_enabled;
+    let (deepgram_sync_tx, mut deepgram_sync_rx) =
+        tokio::sync::watch::channel::<Option<DaemonConfig>>(None);
+    let deepgram_backend = backend.clone();
+    let _deepgram_sync_worker = AbortOnDrop(tokio::spawn(async move {
+        while deepgram_sync_rx.changed().await.is_ok() {
+            let cfg = deepgram_sync_rx.borrow_and_update().clone();
+            if let Some(cfg) = cfg {
+                deepgram_backend.sync_deepgram_warm_state(&cfg).await;
+            }
+        }
+    }));
 
     let schedule_tray_update =
         |app: &AppHandle,
@@ -692,7 +711,7 @@ async fn run_event_bridge(
                         overlay.dismiss();
                     }
                     backend.sync_local_preload_state(&reloaded);
-                    backend.sync_deepgram_warm_state(&reloaded).await;
+                    let _ = deepgram_sync_tx.send(Some(reloaded));
                     emit_to_main_if_open(&app, DAEMON_EVENT, &event);
                     emit_to_transcribe_if_open(&app, TRANSCRIBE_CONTEXT_CHANGED_EVENT, &());
                 }
@@ -714,14 +733,14 @@ async fn run_event_bridge(
             },
             Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
                 tracing::debug!(skipped, "desktop event bridge lagged; resyncing");
-                let current_state = daemon.state();
+                let (current_state, current_detail, current_error) = daemon.status_snapshot();
                 let current_cfg = daemon.config();
                 overlay_enabled = current_cfg.overlay_enabled;
                 if overlay_enabled {
                     overlay.send(OverlayCommand::ApplyState {
                         state: current_state,
-                        detail: None,
-                        error: None,
+                        detail: current_detail.clone(),
+                        error: current_error.clone(),
                     });
                 } else {
                     overlay.dismiss();
@@ -729,13 +748,31 @@ async fn run_event_bridge(
                 if let Some(st) = app.try_state::<DesktopState>() {
                     st.update_status(|s| {
                         s.state = current_state;
-                        s.detail = None;
-                        s.error = None;
+                        s.detail = current_detail.clone();
+                        s.error = current_error.clone();
                     });
                 }
                 backend.sync_local_preload_state(&current_cfg);
-                backend.sync_deepgram_warm_state(&current_cfg).await;
-                schedule_tray_update(&app, &tray, current_state, None, None);
+                let _ = deepgram_sync_tx.send(Some(current_cfg));
+                schedule_tray_update(
+                    &app,
+                    &tray,
+                    current_state,
+                    current_detail.clone(),
+                    current_error.clone(),
+                );
+                emit_to_main_if_open(
+                    &app,
+                    DAEMON_EVENT,
+                    &DaemonEvent::StateChanged {
+                        state: current_state,
+                        detail: current_detail,
+                        error: current_error,
+                        generation: 0,
+                    },
+                );
+                emit_to_main_if_open(&app, DAEMON_EVENT, &DaemonEvent::ConfigReloaded);
+                emit_to_transcribe_if_open(&app, TRANSCRIBE_CONTEXT_CHANGED_EVENT, &());
             }
             Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
         }

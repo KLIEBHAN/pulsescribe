@@ -291,6 +291,77 @@ fn build_env_updates_validates_and_normalizes_local_preview_mode() {
 }
 
 #[test]
+fn clearing_both_primary_hotkeys_persists_empty_instead_of_restoring_platform_defaults() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = PreferencesStore::new(dir.path());
+
+    // Fresh empty `.env` gets platform defaults.
+    let fresh_env = store.read_env_file();
+    let fresh_mac = DaemonConfig::from_env_map_for_platform(&fresh_env, PlatformKind::MacOs);
+    assert_eq!(fresh_mac.hotkeys.hold.as_deref(), Some("fn"));
+
+    // Clearing both primary hotkeys writes explicit empty values and clears legacy keys.
+    let clear_patch = SaveSettingsInput {
+        toggle_hotkey: Some(String::new()),
+        hold_hotkey: Some("  ".to_owned()),
+        ..SaveSettingsInput::default()
+    };
+    let updates = build_env_updates(&clear_patch).unwrap();
+    store.update_env_settings(&updates).unwrap();
+
+    let saved_env = store.read_env_file();
+    assert_eq!(
+        saved_env
+            .get(env_keys::PULSESCRIBE_TOGGLE_HOTKEY)
+            .map(String::as_str),
+        Some("")
+    );
+    assert_eq!(
+        saved_env
+            .get(env_keys::PULSESCRIBE_HOLD_HOTKEY)
+            .map(String::as_str),
+        Some("")
+    );
+
+    for platform in [PlatformKind::MacOs, PlatformKind::Windows] {
+        let cfg = DaemonConfig::from_env_map_for_platform(&saved_env, platform);
+        assert_eq!(cfg.hotkeys.toggle, None, "platform={platform:?}");
+        assert_eq!(cfg.hotkeys.hold, None, "platform={platform:?}");
+        let payload = build_settings_payload(&store, &cfg);
+        assert_eq!(payload.toggle_hotkey, "");
+        assert_eq!(payload.hold_hotkey, "");
+    }
+}
+
+#[test]
+fn settings_payload_does_not_leak_cloud_model_into_local_or_openai_compatible() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = PreferencesStore::new(dir.path());
+    store
+        .update_env_settings(&[
+            (
+                env_keys::PULSESCRIBE_MODE.to_owned(),
+                Some("local".to_owned()),
+            ),
+            (
+                env_keys::PULSESCRIBE_MODEL.to_owned(),
+                Some("nova-3".to_owned()),
+            ),
+        ])
+        .unwrap();
+
+    let cfg = DaemonConfig::from_env_map(&store.read_env_file());
+    assert_eq!(cfg.model, None);
+    let payload = build_settings_payload(&store, &cfg);
+    assert_eq!(payload.mode, "local");
+    assert_eq!(payload.model, "nova-3");
+    assert_eq!(
+        payload.local_model,
+        pulsescribe_local_asr::DEFAULT_LOCAL_MODEL_ID
+    );
+}
+
+#[test]
 fn format_file_transcription_error_prefers_detail_and_localizes_fallbacks() {
     let with_detail = DaemonStatusError::new(
         DaemonErrorCode::Connection,

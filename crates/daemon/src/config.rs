@@ -326,11 +326,11 @@ impl DaemonConfig {
         };
 
         let model = match mode {
-            DaemonMode::Local => get_trimmed(env, keys::PULSESCRIBE_LOCAL_MODEL)
-                .or_else(|| get_trimmed(env, keys::PULSESCRIBE_MODEL)),
-            DaemonMode::OpenAiCompatible => get_trimmed(env, keys::OPENAI_COMPATIBLE_MODEL)
-                .or_else(|| get_trimmed(env, keys::PULSESCRIBE_MODEL)),
-            _ => get_trimmed(env, keys::PULSESCRIBE_MODEL),
+            DaemonMode::Local => get_trimmed(env, keys::PULSESCRIBE_LOCAL_MODEL),
+            DaemonMode::OpenAiCompatible => get_trimmed(env, keys::OPENAI_COMPATIBLE_MODEL),
+            DaemonMode::Deepgram | DaemonMode::OpenAi | DaemonMode::Groq => {
+                get_trimmed(env, keys::PULSESCRIBE_MODEL)
+            }
         };
 
         let language = get_trimmed(env, keys::PULSESCRIBE_LANGUAGE)
@@ -454,6 +454,12 @@ impl DaemonConfig {
     pub fn uses_transcription(&self) -> bool {
         !self.recording_mode.is_audio_clipboard() || self.hotkeys.has_secondary()
     }
+
+    /// Returns `true` when local offline ASR should stay preloaded: normal/secondary local
+    /// transcription, or `AudioClipboard` with `audio_refine` where local ASR serves as fallback.
+    pub fn uses_local_asr(&self) -> bool {
+        self.mode == DaemonMode::Local && (self.uses_transcription() || self.audio_refine)
+    }
 }
 
 /// Lightweight `.env` file-signature detector for settings hot-reload.
@@ -511,9 +517,12 @@ fn resolve_hotkeys_for_platform(
     let secondary_toggle = get_trimmed(env, keys::PULSESCRIBE_SECONDARY_TOGGLE_HOTKEY);
     let secondary_hold = get_trimmed(env, keys::PULSESCRIBE_SECONDARY_HOLD_HOTKEY);
 
+    let has_explicit_primary_key = env.contains_key(keys::PULSESCRIBE_TOGGLE_HOTKEY)
+        || env.contains_key(keys::PULSESCRIBE_HOLD_HOTKEY);
+
     // Preserve legacy `PULSESCRIBE_HOTKEY` + `PULSESCRIBE_HOTKEY_MODE` fallback when neither
     // modern slot is explicitly configured.
-    if toggle.is_none() && hold.is_none() {
+    if !has_explicit_primary_key && toggle.is_none() && hold.is_none() {
         if let Some(legacy_key) = get_trimmed(env, keys::PULSESCRIBE_HOTKEY) {
             let mode = get_trimmed(env, keys::PULSESCRIBE_HOTKEY_MODE)
                 .map(|m| m.to_ascii_lowercase())
@@ -526,9 +535,9 @@ fn resolve_hotkeys_for_platform(
         }
     }
 
-    // Apply platform defaults only when no primary hotkey slot is configured, skipping any
-    // default that would collide with an explicitly configured secondary hotkey.
-    if toggle.is_none() && hold.is_none() {
+    // Apply platform defaults only on a fresh install where neither primary hotkey key exists in
+    // `env` (and no legacy hotkey is set), skipping any default colliding with a secondary hotkey.
+    if !has_explicit_primary_key && toggle.is_none() && hold.is_none() {
         let conflicts_with_secondary = |candidate: &str| {
             [secondary_toggle.as_deref(), secondary_hold.as_deref()]
                 .into_iter()
@@ -735,5 +744,83 @@ mod tests {
         let mac_sec_fn = resolve_hotkeys_for_platform(&sec_fn, PlatformKind::MacOs);
         assert_eq!(mac_sec_fn.hold, None);
         assert_eq!(mac_sec_fn.secondary_hold.as_deref(), Some("fn"));
+    }
+
+    #[test]
+    fn stale_cloud_model_does_not_leak_into_local_or_openai_compatible() {
+        let mut local_env = BTreeMap::new();
+        local_env.insert("PULSESCRIBE_MODE".into(), "local".into());
+        local_env.insert("PULSESCRIBE_MODEL".into(), "nova-3".into());
+        let local_cfg = DaemonConfig::from_env_map(&local_env);
+        assert_eq!(local_cfg.mode, DaemonMode::Local);
+        assert_eq!(local_cfg.model, None);
+
+        let mut compat_env = BTreeMap::new();
+        compat_env.insert("PULSESCRIBE_MODE".into(), "openai_compatible".into());
+        compat_env.insert("PULSESCRIBE_MODEL".into(), "nova-3".into());
+        let compat_cfg = DaemonConfig::from_env_map(&compat_env);
+        assert_eq!(compat_cfg.mode, DaemonMode::OpenAiCompatible);
+        assert_eq!(compat_cfg.model, None);
+
+        // Cloud modes still read `PULSESCRIBE_MODEL`.
+        for mode in ["deepgram", "openai", "groq"] {
+            let mut cloud_env = BTreeMap::new();
+            cloud_env.insert("PULSESCRIBE_MODE".into(), mode.into());
+            cloud_env.insert("PULSESCRIBE_MODEL".into(), "nova-3".into());
+            let cloud_cfg = DaemonConfig::from_env_map(&cloud_env);
+            assert_eq!(cloud_cfg.model.as_deref(), Some("nova-3"), "mode={mode}");
+        }
+    }
+
+    #[test]
+    fn uses_local_asr_includes_audio_refine_fallback_without_enabling_live_streaming() {
+        let local_audio_refine = DaemonConfig {
+            recording_mode: RecordingMode::AudioClipboard,
+            mode: DaemonMode::Local,
+            audio_refine: true,
+            ..DaemonConfig::default()
+        };
+        assert!(!local_audio_refine.uses_transcription());
+        assert!(local_audio_refine.uses_local_asr());
+        assert!(!local_audio_refine.uses_live_streaming());
+
+        let local_audio_plain = DaemonConfig {
+            recording_mode: RecordingMode::AudioClipboard,
+            mode: DaemonMode::Local,
+            audio_refine: false,
+            ..DaemonConfig::default()
+        };
+        assert!(!local_audio_plain.uses_local_asr());
+
+        let deepgram_audio_refine = DaemonConfig {
+            recording_mode: RecordingMode::AudioClipboard,
+            mode: DaemonMode::Deepgram,
+            streaming: true,
+            audio_refine: true,
+            ..DaemonConfig::default()
+        };
+        assert!(!deepgram_audio_refine.uses_local_asr());
+        assert!(!deepgram_audio_refine.uses_live_streaming());
+    }
+
+    #[test]
+    fn explicitly_empty_primary_hotkeys_do_not_restore_platform_defaults() {
+        let mut cleared = BTreeMap::new();
+        cleared.insert(keys::PULSESCRIBE_TOGGLE_HOTKEY.into(), String::new());
+        cleared.insert(keys::PULSESCRIBE_HOLD_HOTKEY.into(), String::new());
+
+        for platform in [PlatformKind::MacOs, PlatformKind::Windows] {
+            let cfg = DaemonConfig::from_env_map_for_platform(&cleared, platform);
+            assert_eq!(cfg.hotkeys.toggle, None, "platform={platform:?}");
+            assert_eq!(cfg.hotkeys.hold, None, "platform={platform:?}");
+        }
+
+        // Clearing even one explicit primary slot with the other unset must not re-apply defaults.
+        let mut hold_cleared = BTreeMap::new();
+        hold_cleared.insert(keys::PULSESCRIBE_HOLD_HOTKEY.into(), "   ".into());
+        let mac_cleared =
+            DaemonConfig::from_env_map_for_platform(&hold_cleared, PlatformKind::MacOs);
+        assert_eq!(mac_cleared.hotkeys.toggle, None);
+        assert_eq!(mac_cleared.hotkeys.hold, None);
     }
 }

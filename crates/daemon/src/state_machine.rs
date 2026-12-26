@@ -565,6 +565,7 @@ impl DaemonStateMachine {
                     generation: gen,
                     delay: self.timings.no_speech_reset_delay,
                 });
+                self.flush_pending_reload_if_idle(&mut actions);
             }
             return actions;
         }
@@ -589,6 +590,7 @@ impl DaemonStateMachine {
                 generation: gen,
                 delay: self.timings.done_display_hold,
             });
+            self.flush_pending_reload_if_idle(&mut actions);
             return actions;
         }
 
@@ -641,6 +643,7 @@ impl DaemonStateMachine {
                 generation: gen,
                 delay: self.timings.no_speech_reset_delay,
             });
+            self.flush_pending_reload_if_idle(&mut actions);
             return actions;
         };
 
@@ -699,6 +702,7 @@ impl DaemonStateMachine {
                 delay: self.timings.error_reset_delay,
             });
         }
+        self.flush_pending_reload_if_idle(&mut actions);
         actions
     }
 
@@ -762,6 +766,7 @@ impl DaemonStateMachine {
                 delay: self.timings.error_reset_delay,
             });
         }
+        self.flush_pending_reload_if_idle(&mut actions);
         actions
     }
 
@@ -795,6 +800,7 @@ impl DaemonStateMachine {
             generation: gen,
             delay: self.timings.error_reset_delay,
         });
+        self.flush_pending_reload_if_idle(&mut actions);
         actions
     }
 
@@ -919,6 +925,7 @@ impl DaemonStateMachine {
                     generation: gen,
                     delay: self.timings.no_speech_reset_delay,
                 });
+                self.flush_pending_reload_if_idle(&mut actions);
             }
             return actions;
         }
@@ -1325,10 +1332,12 @@ mod tests {
         assert!(sm.on_watchdog_timeout(run1, initial_token).is_empty());
         assert_eq!(sm.state(), AppState::Transcribing);
 
-        // Current watchdog token fires for run1 -> transitions to Error and cancels capture.
+        // Current watchdog token fires for run1 -> transitions to Error, cancels capture, and
+        // flushes the deferred config reload immediately so back-to-back runs pick it up.
         let timed_out = sm.on_watchdog_timeout(run1, refreshed_token);
         assert_eq!(sm.state(), AppState::Error);
         assert!(timed_out.contains(&DaemonAction::CancelCapture { run_id: run1 }));
+        assert!(timed_out.contains(&DaemonAction::ApplyPendingConfigReload));
         assert!(sm.active_run().is_none());
 
         // Start a new run while Error is displayed; stale watchdog from run1 is ignored.
@@ -1337,11 +1346,100 @@ mod tests {
         assert!(sm.on_watchdog_timeout(run1, refreshed_token).is_empty());
         assert_eq!(sm.state(), AppState::Listening);
 
-        // Cancel run2 -> immediately resets to Idle AND flushes deferred config reload!
+        // Request another reload during run2 and cancel -> immediately resets to Idle AND flushes!
+        assert!(sm.on_config_reload_requested().is_empty());
         let cancelled = sm.on_cancel();
         assert_eq!(sm.state(), AppState::Idle);
         assert!(cancelled.contains(&DaemonAction::CancelCapture { run_id: run2 }));
         assert!(cancelled.contains(&DaemonAction::ApplyPendingConfigReload));
+    }
+
+    #[test]
+    fn deferred_config_reload_flushes_immediately_upon_done_no_speech_and_error() {
+        let mut sm = DaemonStateMachine::default();
+
+        // 1. Normal delivery -> Done flushes immediately before Idle reset timer fires.
+        let _ = sm.on_start_recording(None);
+        let r1 = sm.active_run().unwrap().run_id;
+        let _ = sm.on_capture_started(r1);
+        assert!(sm.on_config_reload_requested().is_empty());
+        let _ = sm.on_stop_recording();
+        let _ = sm.on_transcript_ready(r1, "Hallo".into(), Some(0.5));
+        let done = sm.on_delivery_finished(
+            r1,
+            "Hallo".into(),
+            DeliveryOutcome {
+                ok: true,
+                feedback: PASTED.into(),
+            },
+            None,
+            Some(0.5),
+            false,
+        );
+        assert_eq!(sm.state(), AppState::Done);
+        assert!(done.contains(&DaemonAction::ApplyPendingConfigReload));
+
+        // 2. Empty transcript -> NoSpeech flushes immediately.
+        let _ = sm.on_start_recording(None);
+        let r2 = sm.active_run().unwrap().run_id;
+        let _ = sm.on_capture_started(r2);
+        assert!(sm.on_config_reload_requested().is_empty());
+        let _ = sm.on_stop_recording();
+        let no_speech = sm.on_transcript_ready(r2, "   ".into(), None);
+        assert_eq!(sm.state(), AppState::NoSpeech);
+        assert!(no_speech.contains(&DaemonAction::ApplyPendingConfigReload));
+
+        // 3. Test transcript -> Done flushes immediately.
+        let _ = sm.on_start_test();
+        let r3 = sm.active_run().unwrap().run_id;
+        let _ = sm.on_capture_started(r3);
+        assert!(sm.on_config_reload_requested().is_empty());
+        let _ = sm.on_stop_recording();
+        let test_done = sm.on_transcript_ready(r3, "Test".into(), None);
+        assert_eq!(sm.state(), AppState::Done);
+        assert!(test_done.contains(&DaemonAction::ApplyPendingConfigReload));
+
+        // 4. AudioClipboard NoSpeech flushes immediately.
+        sm.set_recording_mode(RecordingMode::AudioClipboard);
+        let _ = sm.on_start_recording(None);
+        let r4 = sm.active_run().unwrap().run_id;
+        let _ = sm.on_capture_started(r4);
+        assert!(sm.on_config_reload_requested().is_empty());
+        let _ = sm.on_stop_recording();
+        let audio_empty = sm.on_audio_file_ready(r4, None, None, None);
+        assert_eq!(sm.state(), AppState::NoSpeech);
+        assert!(audio_empty.contains(&DaemonAction::ApplyPendingConfigReload));
+
+        // 5. AudioClipboard delivery finished -> Done/Error flushes immediately.
+        let _ = sm.on_start_recording(None);
+        let r5 = sm.active_run().unwrap().run_id;
+        let _ = sm.on_capture_started(r5);
+        assert!(sm.on_config_reload_requested().is_empty());
+        let _ = sm.on_stop_recording();
+        let _ = sm.on_audio_file_ready(r5, Some(PathBuf::from("/tmp/clip.wav")), Some(1.0), None);
+        let audio_done = sm.on_audio_delivery_finished(
+            r5,
+            DeliveryOutcome {
+                ok: true,
+                feedback: "Audio copied".into(),
+            },
+            None,
+            Some(1.0),
+            false,
+        );
+        assert_eq!(sm.state(), AppState::Done);
+        assert!(audio_done.contains(&DaemonAction::ApplyPendingConfigReload));
+
+        // 6. Run failed -> Error flushes immediately.
+        let _ = sm.on_start_recording(None);
+        let r6 = sm.active_run().unwrap().run_id;
+        assert!(sm.on_config_reload_requested().is_empty());
+        let failed = sm.on_run_failed(
+            r6,
+            DaemonStatusError::new(DaemonErrorCode::Connection, Some("offline".into())),
+        );
+        assert_eq!(sm.state(), AppState::Error);
+        assert!(failed.contains(&DaemonAction::ApplyPendingConfigReload));
     }
 
     #[test]

@@ -111,10 +111,34 @@ export function draftUsesRefine(draft) {
   return Boolean(draft.refine && draftUsesTranscription(draft)) || draftSendsAudioToModel(draft);
 }
 
+export function inferOnboardingChoice(settingsMode, savedChoice) {
+  if (settingsMode === "groq" || settingsMode === "openai" || settingsMode === "openai_compatible") {
+    return "advanced";
+  }
+  if (settingsMode === "local") return "private";
+  return savedChoice || "fast";
+}
+
+export function buildOnboardingGoalPatch(choice, currentSettings) {
+  if (choice === "advanced") return null;
+  if (choice === "private") {
+    return currentSettings?.mode === "local"
+      ? null
+      : { mode: "local", refine: false, api_keys: {} };
+  }
+  if (choice === "fast") {
+    return currentSettings?.mode === "deepgram"
+      ? null
+      : { mode: "deepgram", api_keys: {} };
+  }
+  return null;
+}
+
 export const state = {
   route: "general",
   navSeq: 0,
   daemonEventSeq: 0,
+  configReloadSeq: 0,
   app: null,
   settings: null,
   draft: null,
@@ -154,6 +178,7 @@ export const state = {
   onboardingChoice: "fast",
   onboardingHotkeys: { toggle: "", hold: "" },
   onboardingHotkeyValidation: { toggle: null, hold: null },
+  dirtyOnboardingHotkeys: false,
   testModeEnabled: false,
   dirtySettings: false,
   settingsRev: 0,

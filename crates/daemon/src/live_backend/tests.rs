@@ -734,3 +734,82 @@ fn batch_capture_stops_at_sample_cap_and_disarms_source() {
     assert_eq!(batch.samples_16k.len(), 2_400);
     assert!(disarmed_flag.load(Ordering::Acquire));
 }
+
+struct TrackingLocalTranscriber {
+    preloads: Arc<Mutex<Vec<Option<String>>>>,
+    unloads: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl LocalTranscriber for TrackingLocalTranscriber {
+    fn transcribe(&self, _request: LocalTranscriptionRequest) -> Result<String, DaemonStatusError> {
+        Ok(String::new())
+    }
+
+    fn preload(
+        &self,
+        model: Option<&str>,
+        _language: Option<&str>,
+        _cancel_flag: &AtomicBool,
+    ) -> Result<bool, DaemonStatusError> {
+        self.preloads
+            .lock()
+            .unwrap()
+            .push(model.map(ToOwned::to_owned));
+        Ok(true)
+    }
+
+    fn unload(&self) {
+        self.unloads.fetch_add(1, Ordering::AcqRel);
+    }
+}
+
+#[tokio::test]
+async fn sync_local_preload_keeps_local_model_warm_for_audio_clipboard_with_audio_refine() {
+    let tmp = tempfile::tempdir().unwrap();
+    let preloads = Arc::new(Mutex::new(Vec::new()));
+    let unloads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let backend = LiveDictationBackend::with_components(
+        tmp.path(),
+        Arc::new(StubPermissions),
+        Arc::new(CpalAudioSourceFactory),
+        Some(Arc::new(TrackingLocalTranscriber {
+            preloads: Arc::clone(&preloads),
+            unloads: Arc::clone(&unloads),
+        })),
+        ProviderEndpoints::default(),
+    )
+    .unwrap();
+
+    let fallback_cfg = DaemonConfig {
+        recording_mode: crate::config::RecordingMode::AudioClipboard,
+        mode: DaemonMode::Local,
+        model: Some("large-v3-turbo".to_owned()),
+        audio_refine: true,
+        ..DaemonConfig::default()
+    };
+    backend.sync_local_preload_state(&fallback_cfg);
+
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while preloads.lock().unwrap().is_empty() {
+        assert!(
+            Instant::now() < deadline,
+            "expected local fallback model preload to run for AudioClipboard + audio_refine"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(
+        *preloads.lock().unwrap(),
+        vec![Some("large-v3-turbo".to_owned())]
+    );
+    assert_eq!(unloads.load(Ordering::Acquire), 0);
+
+    // Turning `audio_refine` off without secondary hotkeys unloads the local model.
+    let audio_only_cfg = DaemonConfig {
+        audio_refine: false,
+        ..fallback_cfg
+    };
+    backend.sync_local_preload_state(&audio_only_cfg);
+    assert_eq!(unloads.load(Ordering::Acquire), 1);
+
+    backend.shutdown().await;
+}
