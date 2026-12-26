@@ -7,6 +7,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.16.3] - 2026-12-26
+
+### Changed
+
+- **Less background activity and smaller memory footprint** – Removed unused File-IPC and `.reload` disk
+  polling in the desktop daemon, halved audio ring buffer memory, and stripped unused preview mock code
+  from the UI bundle (#329, #330, #339).
+- **Consistent German status messages** – The settings window and tray now use the same German status
+  labels and hints from Rust, including all local model loading phases (#334).
+
+### Fixed
+
+- **Settings and `.env` edge cases** – Saving settings no longer overwrites manual `.env` overrides
+  (such as custom context, timeout, or OpenRouter routing) or drops `PULSESCRIBE_INPUT_DEVICE` when
+  using `export` tabs or quoted keys. Concurrent `preferences.json` writes are now serialized, and
+  `.env` edits right after startup trigger hot-reload reliably (#334, #353).
+- **Cloud error handling and truncation checks** – Deepgram `INVALID_AUTH` responses now report a
+  missing or invalid API key instead of a generic connection error, OpenAI Responses and Gemini
+  refinement check for truncated or blocked answers, Deepgram ping-flush errors close the warm socket
+  cleanly, and `.aac` files upload with the right MIME type (#333).
+- **Overlay, file window, and platform stability** – Fixed the floating toast offset and system language
+  detection in the file transcription window, guarded macOS/Windows overlay and local ASR FFI callbacks
+  against panics, respected Reduce Motion on macOS overlay animations, added Windows cursor-monitor
+  fallback, prevented Windows log-rotation thrashing when the backup log is locked, kept macOS hotkey
+  registration retryable after transient errors, and moved local model unloads off async workers (#329,
+  #335, #336, #342, #344, #345).
+- **Credential redaction and checksums** – Replaced the custom SHA-256 implementation in the updater with
+  `sha2`, redacted URL credentials in provider debug output, and redacted Gemini keys from exported
+  diagnostic logs (#331, #333, #334).
+
 ## [2.16.2] - 2026-12-24
 
 ### Fixed
