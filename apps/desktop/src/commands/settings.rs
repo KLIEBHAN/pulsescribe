@@ -168,7 +168,9 @@ pub fn build_settings_payload(store: &PreferencesStore, cfg: &DaemonConfig) -> S
             .unwrap_or_default(),
         local_model: env
             .get(env_keys::PULSESCRIBE_LOCAL_MODEL)
-            .cloned()
+            .map(|v| v.trim())
+            .filter(|v| !v.is_empty())
+            .map(ToOwned::to_owned)
             .or_else(|| {
                 (cfg.mode == pulsescribe_daemon::DaemonMode::Local)
                     .then(|| cfg.model.clone())
@@ -332,17 +334,14 @@ pub fn build_env_updates(
         let trimmed = val.trim().to_ascii_lowercase();
         updates.push((
             env_keys::PULSESCRIBE_TOGGLE_HOTKEY.to_owned(),
-            (!trimmed.is_empty()).then_some(trimmed),
+            Some(trimmed),
         ));
         updates.push((env_keys::PULSESCRIBE_HOTKEY.to_owned(), None));
         updates.push((env_keys::PULSESCRIBE_HOTKEY_MODE.to_owned(), None));
     }
     if let Some(ref val) = patch.hold_hotkey {
         let trimmed = val.trim().to_ascii_lowercase();
-        updates.push((
-            env_keys::PULSESCRIBE_HOLD_HOTKEY.to_owned(),
-            (!trimmed.is_empty()).then_some(trimmed),
-        ));
+        updates.push((env_keys::PULSESCRIBE_HOLD_HOTKEY.to_owned(), Some(trimmed)));
         updates.push((env_keys::PULSESCRIBE_HOTKEY.to_owned(), None));
         updates.push((env_keys::PULSESCRIBE_HOTKEY_MODE.to_owned(), None));
     }
@@ -395,17 +394,30 @@ pub async fn save_settings(
 ) -> Result<SettingsPayload, String> {
     let updates = build_env_updates(&patch)?;
     let prefs = Arc::clone(&state.preferences);
-    let daemon = state.daemon.clone();
     tokio::task::spawn_blocking(move || {
         prefs
             .update_env_settings(&updates)
-            .map_err(|err| format!("Failed to save settings: {err}"))?;
-        daemon.reload_config();
-        let fresh_cfg = DaemonConfig::from_store_reload(&prefs);
-        Ok(build_settings_payload(&prefs, &fresh_cfg))
+            .map_err(|err| format!("Failed to save settings: {err}"))
     })
     .await
-    .map_err(|err| format!("Settings save task failed: {err}"))?
+    .map_err(|err| format!("Settings save task failed: {err}"))??;
+
+    let daemon = state.daemon.clone();
+    let reloaded = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        daemon.reload_config_and_wait(),
+    )
+    .await
+    .ok()
+    .flatten();
+
+    let prefs = Arc::clone(&state.preferences);
+    tokio::task::spawn_blocking(move || {
+        let fresh_cfg = reloaded.unwrap_or_else(|| DaemonConfig::from_store_reload(&prefs));
+        build_settings_payload(&prefs, &fresh_cfg)
+    })
+    .await
+    .map_err(|err| format!("Settings payload task failed: {err}"))
 }
 
 /// Resolve the effective key for `/models` discovery without ever exposing saved credentials to

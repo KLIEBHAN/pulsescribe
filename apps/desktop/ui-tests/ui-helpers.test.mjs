@@ -4,6 +4,7 @@ import test from "node:test";
 import {
   REFINE_SERVER,
   TRANSCRIPTION_SERVER,
+  buildOnboardingGoalPatch,
   draftHasSecondaryHotkeys,
   draftSendsAudioToModel,
   draftUsesAudioClipboard,
@@ -12,6 +13,7 @@ import {
   draftUsesTranscriptionProvider,
   emptyHotkeyValidation,
   emptyServerModels,
+  inferOnboardingChoice,
   resetServerModels,
   state,
 } from "../ui/ui-state.js";
@@ -128,4 +130,32 @@ test("ui-kit formatting helpers format bytes, dates, and times", () => {
   assert.equal(formatTimeOnly(""), "--:--");
   assert.equal(formatReleaseDate("not-a-date"), "not-a-date");
   assert.match(formatReleaseDate("2026-12-20"), /2026/);
+});
+
+test("inferOnboardingChoice preserves custom and local setups instead of defaulting to fast", () => {
+  assert.equal(inferOnboardingChoice("groq", "fast"), "advanced");
+  assert.equal(inferOnboardingChoice("openai", null), "advanced");
+  assert.equal(inferOnboardingChoice("openai_compatible", "private"), "advanced");
+  assert.equal(inferOnboardingChoice("local", "fast"), "private");
+  assert.equal(inferOnboardingChoice("deepgram", "advanced"), "advanced");
+  assert.equal(inferOnboardingChoice("deepgram", null), "fast");
+  assert.equal(inferOnboardingChoice(undefined, undefined), "fast");
+});
+
+test("buildOnboardingGoalPatch never clobbers advanced or already-configured providers", () => {
+  assert.equal(buildOnboardingGoalPatch("advanced", { mode: "groq", refine: true }), null);
+  assert.equal(buildOnboardingGoalPatch("advanced", { mode: "deepgram", refine: false }), null);
+
+  assert.equal(buildOnboardingGoalPatch("private", { mode: "local", refine: true }), null);
+  assert.deepEqual(buildOnboardingGoalPatch("private", { mode: "deepgram", refine: true }), {
+    mode: "local",
+    refine: false,
+    api_keys: {},
+  });
+
+  assert.equal(buildOnboardingGoalPatch("fast", { mode: "deepgram", refine: true }), null);
+  assert.deepEqual(buildOnboardingGoalPatch("fast", { mode: "local", refine: false }), {
+    mode: "deepgram",
+    api_keys: {},
+  });
 });

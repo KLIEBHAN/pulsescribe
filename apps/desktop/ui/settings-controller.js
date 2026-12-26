@@ -283,6 +283,10 @@ let hotkeyCapture = null;
 // Runs start and stop one after the other, so a slow start cannot leave the hotkeys turned off.
 let hotkeyCaptureCalls = Promise.resolve();
 
+export function isHotkeyCaptureActive() {
+  return hotkeyCapture !== null;
+}
+
 function callHotkeyCapture(cmd) {
   const call = hotkeyCaptureCalls.then(() => invoke(cmd));
   hotkeyCaptureCalls = call.catch(() => {});

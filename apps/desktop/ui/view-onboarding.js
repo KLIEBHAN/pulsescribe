@@ -2,7 +2,12 @@
 
 import { invoke } from "./api.js";
 import { localizeHotkeyMessage, t } from "./i18n.js";
-import { ONBOARDING_STEP_IDS, appCallbacks, state } from "./ui-state.js";
+import {
+  ONBOARDING_STEP_IDS,
+  appCallbacks,
+  buildOnboardingGoalPatch,
+  state,
+} from "./ui-state.js";
 import { clearError, el, icon, runSafe, showError, showToast } from "./ui-kit.js";
 import { hotkeyControls, validateAllHotkeys } from "./settings-controller.js";
 
@@ -201,11 +206,11 @@ export function renderOnboardingView() {
           onClick: () => runSafe(async () => {
             clearError();
             if (step === "choose_goal") {
-              const patch = state.onboardingChoice === "private"
-                ? { mode: "local", refine: false, api_keys: {} }
-                : { mode: "deepgram", api_keys: {} };
-              state.settings = await invoke("save_settings", { patch });
-              if (!state.dirtySettings) state.draft = structuredClone(state.settings);
+              const patch = buildOnboardingGoalPatch(state.onboardingChoice, state.settings);
+              if (patch) {
+                state.settings = await invoke("save_settings", { patch });
+                if (!state.dirtySettings) state.draft = structuredClone(state.settings);
+              }
             } else if (step === "hotkey") {
               const toggleVal = state.onboardingHotkeys.toggle;
               const holdVal = state.onboardingHotkeys.hold;

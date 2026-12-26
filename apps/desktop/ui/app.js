@@ -9,6 +9,7 @@ import {
   VALID_ROUTES,
   configureAppCallbacks,
   dom,
+  inferOnboardingChoice,
   initDom,
   state,
 } from "./ui-state.js";
@@ -26,6 +27,7 @@ import {
   discardSettings,
   endHotkeyCapture,
   enqueueUiLanguageSave,
+  isHotkeyCaptureActive,
   onCapturedFnKey,
   requestServerModels,
   saveSettingsAction,
@@ -55,6 +57,8 @@ import {
   renderUpdateButton,
   runUpdateAction,
 } from "./view-system.js";
+
+const HISTORY_LOAD_LIMIT = 200;
 
 function updateDaemonBadge() {
   const app = state.app;
@@ -210,7 +214,7 @@ async function loadRouteData(route, seq) {
       state.vocabulary = vocab;
       if (!state.dirtyVocab) state.vocabKeywords = [...vocab.keywords];
     } else if (route === "history") {
-      const history = await invoke("get_history", { limit: 200 });
+      const history = await invoke("get_history", { limit: HISTORY_LOAD_LIMIT });
       if (seq !== state.navSeq) return;
       state.history = history;
     } else if (route === "onboarding") {
@@ -233,9 +237,7 @@ async function loadRouteData(route, seq) {
       } else {
         state.onboardingStep = "choose_goal";
       }
-      if (app?.onboarding_choice) {
-        state.onboardingChoice = app.onboarding_choice;
-      }
+      state.onboardingChoice = inferOnboardingChoice(settings?.mode, app?.onboarding_choice);
     } else if (route === "diagnostics") {
       const [perms, models] = await Promise.all([
         invoke("check_permissions"),
@@ -341,9 +343,12 @@ function renderTopbarActions() {
           type: "button",
           className: "btn btn-danger-ghost",
           onClick: () => runSafe(async () => {
+            const message = state.history.length >= HISTORY_LOAD_LIMIT
+              ? t("history.clearMessageAll")
+              : t("history.clearMessage", { count: state.history.length });
             const ok = await confirmAction({
               title: t("history.clearTitle"),
-              message: t("history.clearMessage", { count: state.history.length }),
+              message,
               confirmLabel: t("history.clearConfirm"),
               destructive: true,
             });
@@ -478,6 +483,44 @@ export async function bootstrap() {
     }
     // A dictation started elsewhere (menu bar, IPC) needs its hotkeys back to be stopped.
     if (payload.type === "state_changed" && payload.state === "listening") endHotkeyCapture();
+    if (payload.type === "config_reloaded") {
+      const appSeq = ++state.daemonEventSeq;
+      const reloadSeq = ++state.configReloadSeq;
+      const revBefore = state.settingsRev;
+      const [nextApp, nextSettings] = await Promise.all([
+        invoke("get_app_state"),
+        invoke("get_settings"),
+      ]);
+      if (appSeq === state.daemonEventSeq) {
+        state.app = nextApp;
+        updateDaemonBadge();
+      }
+      if (reloadSeq !== state.configReloadSeq) return;
+      state.settings = nextSettings;
+      if (!state.dirtySettings && state.settingsRev === revBefore) {
+        state.draft = structuredClone(nextSettings);
+        const capturing = isHotkeyCaptureActive();
+        if (state.route === "onboarding" && !capturing) {
+          state.onboardingHotkeys = {
+            toggle: nextSettings.toggle_hotkey || "",
+            hold: nextSettings.hold_hotkey || "",
+          };
+          state.onboardingHotkeyValidation = { toggle: null, hold: null };
+        }
+        if (
+          (state.route === "general" && !capturing)
+          || state.route === "models"
+          || (state.route === "onboarding" && !capturing)
+        ) {
+          render();
+          if (state.route === "general") {
+            requestServerModels(TRANSCRIPTION_SERVER);
+            requestServerModels(REFINE_SERVER);
+          }
+        }
+      }
+      return;
+    }
     if (payload.type === "state_changed" || payload.type === "test_transcript" || payload.type === "transcript_delivered") {
       const seq = ++state.daemonEventSeq;
       const nextApp = await invoke("get_app_state");
@@ -486,7 +529,7 @@ export async function bootstrap() {
         updateDaemonBadge();
       }
       if (state.route === "history" && payload.type === "transcript_delivered") {
-        state.history = await invoke("get_history", { limit: 200 });
+        state.history = await invoke("get_history", { limit: HISTORY_LOAD_LIMIT });
         if (state.route !== "history") return;
         const listHost = document.getElementById("history-list");
         if (listHost) {
