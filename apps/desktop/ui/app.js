@@ -232,6 +232,7 @@ async function loadRouteData(route, seq) {
         hold: settings.hold_hotkey || "",
       };
       state.onboardingHotkeyValidation = { toggle: null, hold: null };
+      state.dirtyOnboardingHotkeys = false;
       if (app?.onboarding_step && app.onboarding_step !== "done") {
         state.onboardingStep = app.onboarding_step;
       } else {
@@ -500,17 +501,21 @@ export async function bootstrap() {
       if (!state.dirtySettings && state.settingsRev === revBefore) {
         state.draft = structuredClone(nextSettings);
         const capturing = isHotkeyCaptureActive();
-        if (state.route === "onboarding" && !capturing) {
+        const onboardingHotkeysProtected = state.dirtyOnboardingHotkeys || capturing;
+        if (state.route === "onboarding" && !onboardingHotkeysProtected) {
           state.onboardingHotkeys = {
             toggle: nextSettings.toggle_hotkey || "",
             hold: nextSettings.hold_hotkey || "",
           };
           state.onboardingHotkeyValidation = { toggle: null, hold: null };
         }
+        const canRenderOnboarding = state.route === "onboarding"
+          && !capturing
+          && !(state.onboardingStep === "hotkey" && state.dirtyOnboardingHotkeys);
         if (
           (state.route === "general" && !capturing)
           || state.route === "models"
-          || (state.route === "onboarding" && !capturing)
+          || canRenderOnboarding
         ) {
           render();
           if (state.route === "general") {

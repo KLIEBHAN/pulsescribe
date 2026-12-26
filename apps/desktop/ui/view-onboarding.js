@@ -119,6 +119,7 @@ export function renderOnboardingView() {
         onChange: (value) => {
           state.onboardingHotkeys[slot] = value;
           state.onboardingHotkeyValidation[slot] = null;
+          state.dirtyOnboardingHotkeys = true;
           document.getElementById(`wiz-hotkey-note-${slot}`)?.replaceChildren();
         },
       })),
@@ -242,6 +243,7 @@ export function renderOnboardingView() {
                 },
               });
               state.onboardingHotkeyValidation = { toggle: null, hold: null };
+              state.dirtyOnboardingHotkeys = false;
               if (!state.dirtySettings) state.draft = structuredClone(state.settings);
             }
             await setOnboardingStepAction(ONBOARDING_STEP_IDS[currentIdx + 1]);
@@ -254,6 +256,7 @@ export function renderOnboardingView() {
           onClick: () => runSafe(async () => {
             await invoke("set_onboarding_state", { step: "done", choice: state.onboardingChoice });
             state.onboardingStep = "choose_goal";
+            state.dirtyOnboardingHotkeys = false;
             state.app = await invoke("get_app_state");
             showToast(t("onboarding.completeToast"));
             await appCallbacks.navigate("general");

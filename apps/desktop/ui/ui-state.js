@@ -178,6 +178,7 @@ export const state = {
   onboardingChoice: "fast",
   onboardingHotkeys: { toggle: "", hold: "" },
   onboardingHotkeyValidation: { toggle: null, hold: null },
+  dirtyOnboardingHotkeys: false,
   testModeEnabled: false,
   dirtySettings: false,
   settingsRev: 0,
