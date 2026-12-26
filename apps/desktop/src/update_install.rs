@@ -11,18 +11,35 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 #[cfg(target_os = "macos")]
-use std::time::{Duration, Instant};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::Instant;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use pulsescribe_core::lock_unpoisoned;
+use tokio::sync::Notify;
 
 use crate::updates::{
     download_verified_asset, fetch_latest_offer, is_newer_version, UpdateErrorContext, UpdateOffer,
     UpdatePhase, UpdateStateSnapshot, UpdaterHttpClient, IS_FULL_VARIANT,
 };
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", test))]
 const BUNDLE_IDENTIFIER: &str = "com.kliebhan.pulsescribe";
+
+/// Pinned leaf signing certificate SHA-1 (must match `MACOS_SIGNING_CERT_SHA1` in
+/// `.github/workflows/rust-installers.yml`).
+#[cfg(any(target_os = "macos", test))]
+const MACOS_SIGNING_CERT_SHA1: &str = "7241EB994E2F876853BEEE24D56EF802F9AE2AB0";
+
+#[cfg(any(target_os = "macos", test))]
+fn macos_codesign_requirement() -> String {
+    format!(
+        "=identifier \"{BUNDLE_IDENTIFIER}\" and certificate leaf = H\"{}\"",
+        MACOS_SIGNING_CERT_SHA1.to_ascii_lowercase()
+    )
+}
+
+const ORPHAN_STAGING_MAX_AGE: Duration = Duration::from_secs(15 * 60);
+const ORPHAN_ERROR_LOG_MAX_AGE: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// Detached POSIX shell helper waiting for the running PulseScribe PID to exit,
 /// atomically swapping the verified `.app` bundle with automatic rollback on failure,
@@ -55,24 +72,34 @@ fi
 
 /// Detached PowerShell helper waiting for the running PulseScribe PID to exit,
 /// invoking the verified Tauri v2 NSIS installer with `/S /UPDATE /D=<dir>`,
-/// and relaunching `pulsescribe-desktop.exe` even if the installer fails.
-#[cfg(target_os = "windows")]
+/// and relaunching `pulsescribe-desktop.exe` even if waiting times out or the installer fails.
+#[cfg(any(target_os = "windows", test))]
 pub const WINDOWS_INSTALL_SCRIPT: &str = r#"param([int]$AppPid, [string]$Installer, [string]$Target)
 $ErrorActionPreference = "Stop"
-if (Get-Process -Id $AppPid -ErrorAction SilentlyContinue) {
-    Wait-Process -Id $AppPid -Timeout 60
-}
 $directory = Split-Path -Parent $Target
 $workDir = Split-Path -Parent $Installer
 $succeeded = $false
 try {
+    $deadline = (Get-Date).AddSeconds(60)
+    while ($true) {
+        $running = Get-Process -Id $AppPid -ErrorAction SilentlyContinue
+        if (-not $running) {
+            break
+        }
+        if ((Get-Date) -ge $deadline) {
+            throw "Timed out waiting for PulseScribe (PID $AppPid) to exit."
+        }
+        Start-Sleep -Milliseconds 100
+    }
     $process = Start-Process -FilePath $Installer -ArgumentList "/S /UPDATE /D=$directory" -Wait -PassThru
     if ($process.ExitCode -ne 0) {
         throw "Installer failed with exit code $($process.ExitCode)"
     }
     $succeeded = $true
 } catch {
-    $_ | Out-String | Set-Content -Path (Join-Path $workDir "error.txt") -Encoding utf8
+    $errorFile = Join-Path $workDir "error.txt"
+    $_ | Out-String | Set-Content -Path $errorFile -Encoding utf8
+    Start-Process -FilePath $errorFile -ErrorAction SilentlyContinue
 } finally {
     Start-Process -FilePath $Target
 }
@@ -440,9 +467,17 @@ pub fn prepare_update(
             }
 
             let mounted_str = mounted_app.to_string_lossy().into_owned();
+            let requirement = macos_codesign_requirement();
             run_child_checked(
                 "/usr/bin/codesign",
-                &["--verify", "--deep", "--strict", &mounted_str],
+                &[
+                    "--verify",
+                    "--deep",
+                    "--strict",
+                    "-R",
+                    &requirement,
+                    &mounted_str,
+                ],
                 Duration::from_secs(60),
                 Some(cancelled),
             )?;
@@ -559,6 +594,10 @@ pub fn launch_prepared_update(prepared: &PreparedUpdate) -> Result<(), String> {
             return Ok(());
         }
 
+        use std::os::unix::process::CommandExt;
+
+        // Place the swap helper into its own process group so macOS `launchd` does not terminate
+        // it with the exiting LaunchAgent job before it can replace and relaunch the app.
         Command::new("/bin/sh")
             .arg("-c")
             .arg(MAC_SWAP_SCRIPT)
@@ -571,6 +610,7 @@ pub fn launch_prepared_update(prepared: &PreparedUpdate) -> Result<(), String> {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
+            .process_group(0)
             .spawn()
             .map_err(|err| format!("Could not launch macOS update helper: {err}"))?;
         Ok(())
@@ -656,6 +696,7 @@ pub struct UpdateController {
     inner: Mutex<UpdateInner>,
     stopped: Arc<AtomicBool>,
     check_failed: AtomicBool,
+    idle_notify: Notify,
 }
 
 impl UpdateController {
@@ -680,11 +721,36 @@ impl UpdateController {
             }),
             stopped: Arc::new(AtomicBool::new(false)),
             check_failed: AtomicBool::new(false),
+            idle_notify: Notify::new(),
         }
     }
 
     pub fn has_installed_target(&self) -> bool {
         self.target.is_some()
+    }
+
+    /// Wait cooperatively until no update check, download, or staging preparation is in flight.
+    pub async fn wait_until_idle(&self) {
+        loop {
+            let notified = self.idle_notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if !lock_unpoisoned(&self.inner).in_flight {
+                return;
+            }
+            notified.await;
+        }
+    }
+
+    /// Remove stale updater staging directories left behind by crashed or interrupted updates.
+    pub fn sweep_orphaned_staging_dirs(&self) -> usize {
+        let current_pid = std::process::id();
+        sweep_orphaned_update_dirs(
+            self.target.as_deref(),
+            &std::env::temp_dir(),
+            SystemTime::now(),
+            &|pid| pid == current_pid || pulsescribe_platform::is_process_alive(pid),
+        )
     }
 
     pub fn snapshot(&self) -> UpdateStateSnapshot {
@@ -877,11 +943,14 @@ impl UpdateController {
     }
 
     fn finish_in_flight(&self) {
-        let mut guard = lock_unpoisoned(&self.inner);
-        guard.in_flight = false;
-        if self.stopped.load(Ordering::Acquire) && !guard.installing {
-            Self::discard_prepared_locked(&mut guard);
+        {
+            let mut guard = lock_unpoisoned(&self.inner);
+            guard.in_flight = false;
+            if self.stopped.load(Ordering::Acquire) && !guard.installing {
+                Self::discard_prepared_locked(&mut guard);
+            }
         }
+        self.idle_notify.notify_waiters();
     }
 
     /// Stage `offer` and show every step.
@@ -1021,6 +1090,103 @@ impl UpdateController {
             Self::discard_prepared_locked(&mut guard);
         }
     }
+}
+
+fn parse_staging_creator_pid(dir_name: &str, prefix: &str) -> Option<u32> {
+    let suffix = dir_name.strip_prefix(prefix)?;
+    let (pid_str, _rest) = suffix.split_once('-')?;
+    pid_str.parse::<u32>().ok().filter(|&pid| pid > 0)
+}
+
+fn dir_effective_mtime(dir: &Path, dir_meta: &fs::Metadata) -> Option<(SystemTime, bool)> {
+    let mut mtime = dir_meta.modified().ok()?;
+    if let Ok(err_meta) = fs::symlink_metadata(dir.join("error.txt")) {
+        if err_meta.is_file() {
+            if let Ok(err_mtime) = err_meta.modified() {
+                if err_mtime > mtime {
+                    mtime = err_mtime;
+                }
+            }
+            return Some((mtime, true));
+        }
+    }
+    Some((mtime, false))
+}
+
+fn sweep_stale_prefixed_dirs(
+    parent: &Path,
+    prefix: &str,
+    now: SystemTime,
+    is_pid_alive: &impl Fn(u32) -> bool,
+) -> usize {
+    let Ok(entries) = fs::read_dir(parent) else {
+        return 0;
+    };
+    let mut removed = 0;
+    for entry in entries.flatten() {
+        let file_name = entry.file_name();
+        let Some(name) = file_name.to_str() else {
+            continue;
+        };
+        if !name.starts_with(prefix) {
+            continue;
+        }
+        // Protect staging directories created by a still-running PulseScribe instance (e.g. a
+        // second instance using a different `PULSESCRIBE_CONFIG_DIR` with a Ready update).
+        if parse_staging_creator_pid(name, prefix).is_some_and(is_pid_alive) {
+            continue;
+        }
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        // Never follow symlinks or delete regular files in shared temp/application directories.
+        if !file_type.is_dir() {
+            continue;
+        }
+        let path = entry.path();
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        let Some((mtime, has_error_log)) = dir_effective_mtime(&path, &meta) else {
+            continue;
+        };
+        let Ok(age) = now.duration_since(mtime) else {
+            continue;
+        };
+        let max_age = if has_error_log {
+            ORPHAN_ERROR_LOG_MAX_AGE
+        } else {
+            ORPHAN_STAGING_MAX_AGE
+        };
+        if age >= max_age && fs::remove_dir_all(&path).is_ok() {
+            removed += 1;
+        }
+    }
+    removed
+}
+
+fn sweep_orphaned_update_dirs(
+    target: Option<&Path>,
+    temp_dir: &Path,
+    now: SystemTime,
+    is_pid_alive: &impl Fn(u32) -> bool,
+) -> usize {
+    let temp_removed =
+        sweep_stale_prefixed_dirs(temp_dir, "pulsescribe-update-", now, is_pid_alive);
+    let mac_removed = {
+        #[cfg(any(target_os = "macos", test))]
+        {
+            target.and_then(Path::parent).map_or(0, |parent| {
+                sweep_stale_prefixed_dirs(parent, ".PulseScribe-update-", now, is_pid_alive)
+            })
+        }
+        #[cfg(not(any(target_os = "macos", test)))]
+        {
+            let _ = target;
+            0
+        }
+    };
+    temp_removed + mac_removed
 }
 
 fn show_offer(snapshot: &mut UpdateStateSnapshot, offer: &UpdateOffer) {
@@ -1312,5 +1478,235 @@ mod tests {
             "previous bundle must be restored on failure"
         );
         assert!(work2.join("error.txt").is_file());
+    }
+
+    #[test]
+    fn windows_install_script_guards_pid_wait_in_try_always_relaunches_and_shows_errors() {
+        let try_pos = WINDOWS_INSTALL_SCRIPT
+            .find("try {")
+            .expect("script must contain a try block");
+        let catch_pos = WINDOWS_INSTALL_SCRIPT
+            .find("} catch {")
+            .expect("script must contain a catch block");
+        let finally_pos = WINDOWS_INSTALL_SCRIPT
+            .find("} finally {")
+            .expect("script must contain a finally block");
+        assert!(try_pos < catch_pos && catch_pos < finally_pos);
+
+        // Avoid bare `Wait-Process` (especially outside `try`), which crashes on TOCTOU exit.
+        assert!(!WINDOWS_INSTALL_SCRIPT.contains("Wait-Process"));
+        let before_try = &WINDOWS_INSTALL_SCRIPT[..try_pos];
+        assert!(!before_try.contains("Get-Process"));
+
+        let try_body = &WINDOWS_INSTALL_SCRIPT[try_pos..catch_pos];
+        assert!(try_body.contains("Get-Process -Id $AppPid -ErrorAction SilentlyContinue"));
+        assert!(try_body.contains("AddSeconds(60)"));
+        assert!(try_body.contains("Timed out waiting"));
+
+        let catch_body = &WINDOWS_INSTALL_SCRIPT[catch_pos..finally_pos];
+        assert!(catch_body.contains(r#"$errorFile = Join-Path $workDir "error.txt""#));
+        assert!(catch_body.contains("Set-Content -Path $errorFile"));
+        assert!(catch_body.contains("Start-Process -FilePath $errorFile"));
+
+        let finally_body = &WINDOWS_INSTALL_SCRIPT[finally_pos..];
+        assert!(finally_body.contains("Start-Process -FilePath $Target"));
+    }
+
+    #[test]
+    fn macos_signing_cert_sha1_matches_ci_workflow() {
+        let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let workflow =
+            fs::read_to_string(manifest_dir.join("../../.github/workflows/rust-installers.yml"))
+                .expect("read .github/workflows/rust-installers.yml");
+        let expected_env = format!("MACOS_SIGNING_CERT_SHA1: {MACOS_SIGNING_CERT_SHA1}");
+        assert!(
+            workflow.lines().any(|line| line.trim() == expected_env),
+            "MACOS_SIGNING_CERT_SHA1 in update_install.rs must match `{expected_env}` in rust-installers.yml"
+        );
+        assert_eq!(
+            macos_codesign_requirement(),
+            format!(
+                "=identifier \"{BUNDLE_IDENTIFIER}\" and certificate leaf = H\"{}\"",
+                MACOS_SIGNING_CERT_SHA1.to_ascii_lowercase()
+            )
+        );
+    }
+
+    #[tokio::test]
+    async fn wait_until_idle_returns_immediately_when_idle_and_wakes_on_finish_in_flight() {
+        let ctrl = Arc::new(UpdateController::with_target("2.16.3", None));
+        // Already idle: resolves immediately.
+        tokio::time::timeout(Duration::from_secs(1), ctrl.wait_until_idle())
+            .await
+            .expect("idle controller should resolve immediately");
+
+        ctrl.inner.lock().unwrap().in_flight = true;
+        let waiter_ctrl = Arc::clone(&ctrl);
+        let waiter = tokio::spawn(async move {
+            waiter_ctrl.wait_until_idle().await;
+        });
+
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert!(
+            !waiter.is_finished(),
+            "wait_until_idle must wait while in_flight is true"
+        );
+
+        ctrl.finish_in_flight();
+        tokio::time::timeout(Duration::from_secs(1), waiter)
+            .await
+            .expect("wait_until_idle must wake when finish_in_flight runs")
+            .unwrap();
+    }
+
+    #[test]
+    fn sweep_orphaned_update_dirs_respects_age_prefixes_and_error_logs() {
+        let apps_dir = tempfile::tempdir().unwrap();
+        let temp_dir = tempfile::tempdir().unwrap();
+        let target = apps_dir.path().join("PulseScribe.app");
+        fs::create_dir_all(&target).unwrap();
+
+        let mac_stale = apps_dir.path().join(".PulseScribe-update-stale");
+        let mac_error = apps_dir.path().join(".PulseScribe-update-error");
+        let mac_other = apps_dir.path().join("OtherApp.app");
+        let tmp_stale = temp_dir.path().join("pulsescribe-update-stale");
+        let tmp_error = temp_dir.path().join("pulsescribe-update-error");
+        let tmp_file = temp_dir.path().join("pulsescribe-update-file");
+        let tmp_other = temp_dir.path().join("unrelated-dir");
+
+        for dir in [
+            &mac_stale, &mac_error, &mac_other, &tmp_stale, &tmp_error, &tmp_other,
+        ] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        fs::write(mac_error.join("error.txt"), "swap failed").unwrap();
+        fs::write(tmp_error.join("error.txt"), "installer failed").unwrap();
+        fs::write(&tmp_file, "not a directory").unwrap();
+
+        let base = SystemTime::now();
+        let none_alive = |_: u32| false;
+
+        // At +10 min: everything is younger than 15 min, so nothing is deleted.
+        assert_eq!(
+            sweep_orphaned_update_dirs(
+                Some(&target),
+                temp_dir.path(),
+                base + Duration::from_secs(10 * 60),
+                &none_alive,
+            ),
+            0
+        );
+        assert!(mac_stale.is_dir() && tmp_stale.is_dir());
+
+        // At +20 min: plain stale staging dirs are removed, error.txt dirs and unrelated items stay.
+        assert_eq!(
+            sweep_orphaned_update_dirs(
+                Some(&target),
+                temp_dir.path(),
+                base + Duration::from_secs(20 * 60),
+                &none_alive,
+            ),
+            2
+        );
+        assert!(!mac_stale.exists());
+        assert!(!tmp_stale.exists());
+        assert!(mac_error.is_dir());
+        assert!(tmp_error.is_dir());
+        assert!(mac_other.is_dir());
+        assert!(tmp_other.is_dir());
+        assert!(tmp_file.is_file());
+
+        // At +25 hours: error.txt dirs expire too, while unrelated dirs/files remain untouched.
+        assert_eq!(
+            sweep_orphaned_update_dirs(
+                Some(&target),
+                temp_dir.path(),
+                base + Duration::from_secs(25 * 60 * 60),
+                &none_alive,
+            ),
+            2
+        );
+        assert!(!mac_error.exists());
+        assert!(!tmp_error.exists());
+        assert!(mac_other.is_dir());
+        assert!(tmp_other.is_dir());
+        assert!(tmp_file.is_file());
+    }
+
+    #[test]
+    fn sweep_orphaned_update_dirs_skips_directories_owned_by_live_pids() {
+        assert_eq!(
+            parse_staging_creator_pid(".PulseScribe-update-4242-1000-0", ".PulseScribe-update-"),
+            Some(4242)
+        );
+        assert_eq!(
+            parse_staging_creator_pid("pulsescribe-update-9999-2000-1", "pulsescribe-update-"),
+            Some(9999)
+        );
+        assert_eq!(
+            parse_staging_creator_pid("pulsescribe-update-0-2000-1", "pulsescribe-update-"),
+            None
+        );
+        assert_eq!(
+            parse_staging_creator_pid("pulsescribe-update-stale", "pulsescribe-update-"),
+            None
+        );
+
+        let apps_dir = tempfile::tempdir().unwrap();
+        let temp_dir = tempfile::tempdir().unwrap();
+        let target = apps_dir.path().join("PulseScribe.app");
+        fs::create_dir_all(&target).unwrap();
+
+        let mac_live = apps_dir.path().join(".PulseScribe-update-4242-1000-0");
+        let mac_live_err = apps_dir.path().join(".PulseScribe-update-4242-2000-1");
+        let mac_dead = apps_dir.path().join(".PulseScribe-update-9999-3000-0");
+        let tmp_live = temp_dir.path().join("pulsescribe-update-4242-4000-0");
+        let tmp_dead_err = temp_dir.path().join("pulsescribe-update-9999-5000-0");
+
+        for dir in [
+            &mac_live,
+            &mac_live_err,
+            &mac_dead,
+            &tmp_live,
+            &tmp_dead_err,
+        ] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        fs::write(mac_live_err.join("error.txt"), "swap failed").unwrap();
+        fs::write(tmp_dead_err.join("error.txt"), "installer failed").unwrap();
+
+        let base = SystemTime::now();
+        let is_alive = |pid: u32| pid == 4242;
+
+        // Past 15 min: only the dead-PID plain staging dir is removed; live PID dirs survive.
+        assert_eq!(
+            sweep_orphaned_update_dirs(
+                Some(&target),
+                temp_dir.path(),
+                base + Duration::from_secs(20 * 60),
+                &is_alive,
+            ),
+            1
+        );
+        assert!(!mac_dead.exists());
+        assert!(mac_live.is_dir());
+        assert!(mac_live_err.is_dir());
+        assert!(tmp_live.is_dir());
+        assert!(tmp_dead_err.is_dir());
+
+        // Past 24 h: dead-PID error dir expires, while all live-PID dirs remain protected.
+        assert_eq!(
+            sweep_orphaned_update_dirs(
+                Some(&target),
+                temp_dir.path(),
+                base + Duration::from_secs(25 * 60 * 60),
+                &is_alive,
+            ),
+            1
+        );
+        assert!(!tmp_dead_err.exists());
+        assert!(mac_live.is_dir());
+        assert!(mac_live_err.is_dir());
+        assert!(tmp_live.is_dir());
     }
 }

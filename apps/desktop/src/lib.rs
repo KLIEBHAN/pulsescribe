@@ -460,8 +460,32 @@ pub fn run() -> i32 {
         .await;
     }));
 
+    if cfg!(target_os = "macos") {
+        tokio_rt.spawn_blocking(|| {
+            match pulsescribe_platform::autostart::refresh_autostart_if_needed() {
+                Ok(true) => {
+                    tracing::info!("refreshed macOS LaunchAgent plist with AbandonProcessGroup");
+                }
+                Ok(false) => {}
+                Err(err) => {
+                    tracing::warn!(error = %err, "could not refresh macOS LaunchAgent plist");
+                }
+            }
+        });
+    }
+
     let update_stop = Arc::new(tokio::sync::Notify::new());
     let mut update_task = if updater.has_installed_target() {
+        let sweep_ctrl = Arc::clone(&updater);
+        tokio_rt.spawn_blocking(move || {
+            let removed = sweep_ctrl.sweep_orphaned_staging_dirs();
+            if removed > 0 {
+                tracing::info!(
+                    removed,
+                    "cleaned up orphaned updater staging directories from previous run"
+                );
+            }
+        });
         let upd_app = app.handle().clone();
         let upd_ctrl = Arc::clone(&updater);
         let upd_stop = Arc::clone(&update_stop);
@@ -563,14 +587,15 @@ pub fn run() -> i32 {
             drop(overlay_owner.take());
             let task = bridge_task.take();
             let upd = update_task.take();
+            let upd_ctrl = Arc::clone(&updater);
             let runtime = daemon_runtime.take();
             tokio_rt.block_on(async {
+                let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+                // Wait cooperatively so any in-flight check/download/DMG cleanup (background
+                // timer, tray menu, or Settings UI) finishes before process exit.
+                let _ = tokio::time::timeout_at(deadline, upd_ctrl.wait_until_idle()).await;
                 if let Some(mut t) = upd {
-                    // Wait cooperatively so in-flight download/DMG cleanup finishes before exit.
-                    if tokio::time::timeout(Duration::from_secs(10), &mut t)
-                        .await
-                        .is_err()
-                    {
+                    if tokio::time::timeout_at(deadline, &mut t).await.is_err() {
                         t.abort();
                         let _ = t.await;
                     }

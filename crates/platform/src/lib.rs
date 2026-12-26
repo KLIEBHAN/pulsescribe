@@ -31,7 +31,7 @@ pub use permissions::{
     is_permission_related_message, CachedPermissionsChecker, DefaultPermissionsChecker,
     MicrophonePermissionStatus, PermissionKind, PermissionSnapshot, PermissionsChecker,
 };
-pub use single_instance::{SingleInstanceGuard, SingleInstanceOutcome};
+pub use single_instance::{is_process_alive, SingleInstanceGuard, SingleInstanceOutcome};
 pub use sound::{NoopSoundPlayer, SoundName, SoundPlayer};
 
 /// Operating system family recognized by PulseScribe's platform layer.

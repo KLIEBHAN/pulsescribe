@@ -2,7 +2,8 @@
 //!
 //! - **macOS:** Manages `~/Library/LaunchAgents/com.kliebhan.pulsescribe.plist` atomically and
 //!   refuses executables located inside macOS TCC-protected folders (`Documents`, `Desktop`,
-//!   `Downloads`) so launchd never stalls TCC prompts across the machine.
+//!   `Downloads`) or ephemeral mount/translocation paths (`/Volumes/`, `/AppTranslocation/`)
+//!   so launchd never stalls TCC prompts or points at a non-persistent path.
 //! - **Windows:** Manages `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` value
 //!   `"PulseScribe"` (identical key/name to legacy Inno Setup so upgrading replaces stale entries
 //!   instead of duplicating them).
@@ -51,6 +52,56 @@ fn escape_xml(raw: &str) -> String {
     out
 }
 
+/// Unescape the five standard XML character entities used in generated LaunchAgent plists.
+#[cfg(any(target_os = "macos", test))]
+fn unescape_xml(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut rest = raw;
+    while let Some(idx) = rest.find('&') {
+        out.push_str(&rest[..idx]);
+        let after = &rest[idx..];
+        if let Some(tail) = after.strip_prefix("&amp;") {
+            out.push('&');
+            rest = tail;
+        } else if let Some(tail) = after.strip_prefix("&lt;") {
+            out.push('<');
+            rest = tail;
+        } else if let Some(tail) = after.strip_prefix("&gt;") {
+            out.push('>');
+            rest = tail;
+        } else if let Some(tail) = after.strip_prefix("&quot;") {
+            out.push('"');
+            rest = tail;
+        } else if let Some(tail) = after.strip_prefix("&apos;") {
+            out.push('\'');
+            rest = tail;
+        } else {
+            out.push('&');
+            rest = &after[1..];
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Extract the executable path from a generated LaunchAgent plist when `ProgramArguments`
+/// contains a single `<string>` entry.
+#[cfg(any(target_os = "macos", test))]
+fn extract_single_program_argument(plist: &str) -> Option<PathBuf> {
+    let after_key = plist.split_once("<key>ProgramArguments</key>")?.1;
+    let array_body = after_key.split_once("<array>")?.1.split_once("</array>")?.0;
+    let after_open = array_body.split_once("<string>")?.1;
+    let (raw_arg, trailing) = after_open.split_once("</string>")?;
+    if trailing.contains("<string>") {
+        return None;
+    }
+    let trimmed = raw_arg.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    Some(PathBuf::from(unescape_xml(trimmed)))
+}
+
 /// Render a per-user macOS LaunchAgent `.plist` launching `exe_path` at login.
 #[cfg(any(target_os = "macos", test))]
 fn render_macos_launch_agent_plist(label: &str, exe_path: &Path) -> String {
@@ -71,6 +122,8 @@ fn render_macos_launch_agent_plist(label: &str, exe_path: &Path) -> String {
   <true/>
   <key>KeepAlive</key>
   <false/>
+  <key>AbandonProcessGroup</key>
+  <true/>
   <key>ProcessType</key>
   <string>Interactive</string>
 </dict>
@@ -115,6 +168,34 @@ fn is_macos_tcc_protected_dir(exe_path: &Path, home_dir: &Path) -> bool {
         .any(|folder| resolved_exe.starts_with(resolved_home.join(folder)))
 }
 
+/// Return `true` when `exe_path` resides inside a mounted disk image (`/Volumes/`) or a
+/// Gatekeeper App Translocation path (`/AppTranslocation/`), neither of which persists across
+/// reboots for a LaunchAgent.
+#[cfg(any(target_os = "macos", test))]
+fn is_macos_ephemeral_dir(exe_path: &Path) -> bool {
+    let is_ephemeral = |path: &Path| {
+        let s = path.to_string_lossy();
+        s.starts_with("/Volumes/") || s.contains("/AppTranslocation/")
+    };
+    is_ephemeral(exe_path) || is_ephemeral(&normalize_path_for_prefix(exe_path))
+}
+
+/// Reject macOS executable locations that are unsafe or non-persistent for a LaunchAgent.
+#[cfg(any(target_os = "macos", test))]
+fn validate_macos_autostart_exe(exe_path: &Path, home_dir: &Path) -> Result<(), PlatformError> {
+    if is_macos_ephemeral_dir(exe_path) {
+        return Err(PlatformError::Autostart(
+            "Move PulseScribe.app to /Applications before enabling Launch at Login (cannot enable Launch at Login from a mounted disk image or translocated path).".to_owned(),
+        ));
+    }
+    if is_macos_tcc_protected_dir(exe_path, home_dir) {
+        return Err(PlatformError::Autostart(
+            "Move PulseScribe.app to /Applications before enabling Launch at Login (macOS TCC restricts LaunchAgents inside Documents, Desktop, or Downloads).".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
 /// Compute `~/Library/LaunchAgents/com.kliebhan.pulsescribe.plist` beneath `home_dir`.
 #[cfg(any(target_os = "macos", test))]
 fn macos_launch_agent_path(home_dir: &Path) -> PathBuf {
@@ -145,11 +226,7 @@ fn set_macos_autostart_in(
 ) -> Result<AutostartStatus, PlatformError> {
     let plist_path = macos_launch_agent_path(home_dir);
     if enabled {
-        if is_macos_tcc_protected_dir(exe_path, home_dir) {
-            return Err(PlatformError::Autostart(
-                "Move PulseScribe.app to /Applications before enabling Launch at Login (macOS TCC restricts LaunchAgents inside Documents, Desktop, or Downloads).".to_owned(),
-            ));
-        }
+        validate_macos_autostart_exe(exe_path, home_dir)?;
         if let Some(parent) = plist_path.parent() {
             std::fs::create_dir_all(parent)?;
         }
@@ -161,6 +238,57 @@ fn set_macos_autostart_in(
         }
     }
     Ok(get_macos_autostart_in(home_dir))
+}
+
+/// Migrate an existing macOS LaunchAgent plist that predates `AbandonProcessGroup` so `launchd`
+/// does not terminate the detached in-app update helper when PulseScribe exits.
+///
+/// Transitional migration for plists written by v2.16.3 and earlier; removable once active macOS
+/// installations have upgraded past v2.16.3.
+#[cfg(any(target_os = "macos", test))]
+fn refresh_macos_autostart_plist_in(
+    home_dir: &Path,
+    current_exe: &Path,
+) -> Result<bool, PlatformError> {
+    let plist_path = macos_launch_agent_path(home_dir);
+    if !plist_path.is_file() {
+        return Ok(false);
+    }
+    let existing = std::fs::read_to_string(&plist_path)?;
+    if existing.contains("<key>AbandonProcessGroup</key>") {
+        return Ok(false);
+    }
+    let Some(plist_exe) = extract_single_program_argument(&existing) else {
+        return Ok(false);
+    };
+    let matches_current =
+        normalize_path_for_prefix(&plist_exe) == normalize_path_for_prefix(current_exe);
+    if !matches_current && !plist_exe.is_file() {
+        return Ok(false);
+    }
+    if validate_macos_autostart_exe(&plist_exe, home_dir).is_err() {
+        return Ok(false);
+    }
+    let updated = render_macos_launch_agent_plist(MACOS_LAUNCH_AGENT_LABEL, &plist_exe);
+    pulsescribe_core::atomic_io::write_text_atomic_restricted(&plist_path, &updated)?;
+    Ok(true)
+}
+
+/// Refresh an existing per-user autostart entry if it lacks required keys (e.g., macOS
+/// `AbandonProcessGroup` from pre-v2.17 plists). Returns `Ok(true)` when rewritten.
+pub fn refresh_autostart_if_needed() -> Result<bool, PlatformError> {
+    #[cfg(target_os = "macos")]
+    {
+        let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else {
+            return Ok(false);
+        };
+        let exe = std::env::current_exe()?;
+        refresh_macos_autostart_plist_in(&home, &exe)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Ok(false)
+    }
 }
 
 /// Query the current OS autostart state for PulseScribe.
@@ -303,12 +431,120 @@ mod tests {
     use std::fs;
 
     #[test]
-    fn plist_escapes_xml_special_characters() {
-        let plist = render_macos_launch_agent_plist(
-            MACOS_LAUNCH_AGENT_LABEL,
-            Path::new("/Applications/Pulse & <Scribe>.app/Contents/MacOS/pulsescribe-desktop"),
-        );
+    fn plist_escapes_xml_special_characters_and_sets_abandon_process_group() {
+        let exe =
+            Path::new("/Applications/Pulse & <Scribe>.app/Contents/MacOS/pulsescribe-desktop");
+        let plist = render_macos_launch_agent_plist(MACOS_LAUNCH_AGENT_LABEL, exe);
         assert!(plist.contains("Pulse &amp; &lt;Scribe&gt;.app"));
+        assert!(plist.contains("<key>AbandonProcessGroup</key>\n  <true/>"));
+        assert_eq!(
+            extract_single_program_argument(&plist),
+            Some(exe.to_path_buf())
+        );
+    }
+
+    #[test]
+    fn macos_ephemeral_guard_rejects_volumes_and_app_translocation() {
+        let home = tempfile::tempdir().unwrap();
+        let dmg_exe =
+            Path::new("/Volumes/PulseScribe/PulseScribe.app/Contents/MacOS/pulsescribe-desktop");
+        let translocated_exe = Path::new(
+            "/private/var/folders/xx/AppTranslocation/ABC/d/PulseScribe.app/Contents/MacOS/pulsescribe-desktop",
+        );
+        let app_exe = Path::new("/Applications/PulseScribe.app/Contents/MacOS/pulsescribe-desktop");
+
+        assert!(is_macos_ephemeral_dir(dmg_exe));
+        assert!(is_macos_ephemeral_dir(translocated_exe));
+        assert!(!is_macos_ephemeral_dir(app_exe));
+
+        let dmg_err = set_macos_autostart_in(home.path(), dmg_exe, true).unwrap_err();
+        assert!(dmg_err.to_string().contains("/Applications"));
+
+        let translocated_err =
+            set_macos_autostart_in(home.path(), translocated_exe, true).unwrap_err();
+        assert!(translocated_err.to_string().contains("/Applications"));
+    }
+
+    #[test]
+    fn refresh_macos_autostart_plist_upgrades_legacy_plist_and_skips_unsafe_or_current() {
+        let home = tempfile::tempdir().unwrap();
+        let exe = Path::new("/Applications/PulseScribe.app/Contents/MacOS/pulsescribe-desktop");
+        let plist_path = macos_launch_agent_path(home.path());
+
+        // Missing plist is a no-op.
+        assert!(!refresh_macos_autostart_plist_in(home.path(), exe).unwrap());
+
+        // Legacy plist without AbandonProcessGroup pointing at current_exe gets upgraded.
+        fs::create_dir_all(plist_path.parent().unwrap()).unwrap();
+        let legacy = r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.kliebhan.pulsescribe</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/Applications/PulseScribe.app/Contents/MacOS/pulsescribe-desktop</string>
+  </array>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <false/>
+  <key>ProcessType</key>
+  <string>Interactive</string>
+</dict>
+</plist>
+"#;
+        fs::write(&plist_path, legacy).unwrap();
+
+        assert!(refresh_macos_autostart_plist_in(home.path(), exe).unwrap());
+        let upgraded = fs::read_to_string(&plist_path).unwrap();
+        assert!(upgraded.contains("<key>AbandonProcessGroup</key>\n  <true/>"));
+        assert_eq!(
+            extract_single_program_argument(&upgraded),
+            Some(exe.to_path_buf())
+        );
+
+        // Already-upgraded plist is not rewritten again.
+        assert!(!refresh_macos_autostart_plist_in(home.path(), exe).unwrap());
+
+        // Legacy plist pointing to an ephemeral /Volumes path is left untouched.
+        let bad_dmg_plist = legacy.replace(
+            "/Applications/PulseScribe.app/Contents/MacOS/pulsescribe-desktop",
+            "/Volumes/PulseScribe/PulseScribe.app/Contents/MacOS/pulsescribe-desktop",
+        );
+        fs::write(&plist_path, &bad_dmg_plist).unwrap();
+        assert!(!refresh_macos_autostart_plist_in(home.path(), exe).unwrap());
+        assert!(!fs::read_to_string(&plist_path)
+            .unwrap()
+            .contains("AbandonProcessGroup"));
+
+        // Legacy plist pointing to a TCC-protected folder is left untouched.
+        let downloads_exe = home.path().join("Downloads/pulsescribe-desktop");
+        let bad_tcc_plist = legacy.replace(
+            "/Applications/PulseScribe.app/Contents/MacOS/pulsescribe-desktop",
+            &downloads_exe.to_string_lossy(),
+        );
+        fs::write(&plist_path, &bad_tcc_plist).unwrap();
+        assert!(!refresh_macos_autostart_plist_in(home.path(), &downloads_exe).unwrap());
+        assert!(!fs::read_to_string(&plist_path)
+            .unwrap()
+            .contains("AbandonProcessGroup"));
+
+        // Legacy plist pointing to a different existing valid executable preserves that target.
+        let valid_bin_dir = home.path().join("workspace/bin");
+        fs::create_dir_all(&valid_bin_dir).unwrap();
+        let valid_bin = valid_bin_dir.join("pulsescribe-desktop");
+        fs::write(&valid_bin, b"bin").unwrap();
+        let other_valid_plist = legacy.replace(
+            "/Applications/PulseScribe.app/Contents/MacOS/pulsescribe-desktop",
+            &valid_bin.to_string_lossy(),
+        );
+        fs::write(&plist_path, &other_valid_plist).unwrap();
+        assert!(refresh_macos_autostart_plist_in(home.path(), exe).unwrap());
+        let preserved = fs::read_to_string(&plist_path).unwrap();
+        assert!(preserved.contains("<key>AbandonProcessGroup</key>\n  <true/>"));
+        assert_eq!(extract_single_program_argument(&preserved), Some(valid_bin));
     }
 
     #[test]

@@ -18,6 +18,62 @@ pub enum SingleInstanceOutcome {
     AlreadyRunning,
 }
 
+/// Return `true` when an OS process with `pid` is currently alive.
+pub fn is_process_alive(pid: u32) -> bool {
+    if pid == 0 {
+        return false;
+    }
+
+    #[cfg(unix)]
+    {
+        let Ok(raw_pid) = i32::try_from(pid) else {
+            return false;
+        };
+        #[allow(unsafe_code)]
+        let res = {
+            extern "C" {
+                fn kill(pid: i32, sig: i32) -> i32;
+            }
+            // SAFETY: POSIX `kill(pid, 0)` checks process existence without sending a signal
+            // and is valid for any positive `pid <= i32::MAX`.
+            unsafe { kill(raw_pid, 0) }
+        };
+        res == 0 || std::io::Error::last_os_error().kind() == std::io::ErrorKind::PermissionDenied
+    }
+
+    #[cfg(windows)]
+    {
+        use windows::Win32::Foundation::{ERROR_ACCESS_DENIED, WIN32_ERROR};
+        use windows::Win32::System::Threading::{
+            GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+        };
+
+        const STILL_ACTIVE: u32 = 259;
+
+        #[allow(unsafe_code)]
+        // SAFETY: `OpenProcess` requests read-only query rights and the returned handle is
+        // immediately wrapped in `OwnedHandle`, which closes it on drop via `CloseHandle`.
+        let open_result = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) };
+        match open_result {
+            Ok(raw_handle) => {
+                let handle = crate::windows::OwnedHandle(raw_handle);
+                let mut exit_code: u32 = 0;
+                #[allow(unsafe_code)]
+                // SAFETY: `handle.0` is a valid process handle opened with
+                // `PROCESS_QUERY_LIMITED_INFORMATION` and `&mut exit_code` is writable.
+                let ok = unsafe { GetExitCodeProcess(handle.0, &mut exit_code) }.is_ok();
+                ok && exit_code == STILL_ACTIVE
+            }
+            Err(err) => WIN32_ERROR::from_error(&err) == Some(ERROR_ACCESS_DENIED),
+        }
+    }
+
+    #[cfg(not(any(unix, windows)))]
+    {
+        false
+    }
+}
+
 /// Deterministic 64-bit FNV-1a hash used to scope single-instance names to `config_dir`.
 pub(crate) fn hash_config_dir(config_dir: &Path) -> u64 {
     let normalized = std::fs::canonicalize(config_dir).unwrap_or_else(|_| config_dir.to_path_buf());
@@ -531,6 +587,12 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
     use std::time::Duration;
+
+    #[test]
+    fn is_process_alive_reports_current_process_and_rejects_pid_zero() {
+        assert!(is_process_alive(std::process::id()));
+        assert!(!is_process_alive(0));
+    }
 
     #[test]
     fn single_instance_blocks_duplicate_signals_existing_and_releases_on_drop() {
