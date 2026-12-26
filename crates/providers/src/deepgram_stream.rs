@@ -320,12 +320,21 @@ impl DeepgramStreamClient {
     pub async fn transcribe_stream(
         &self,
         config: &DeepgramStreamConfig,
-        audio_rx: mpsc::Receiver<Bytes>,
+        mut audio_rx: mpsc::Receiver<Bytes>,
         event_tx: Option<mpsc::Sender<DeepgramStreamEvent>>,
     ) -> Result<DeepgramStreamResult, ProviderError> {
         let url = self.stream_ws_url(config)?;
         let ws = self.connect_url(&url, config.timeouts.connect).await?;
-        run_stream_session(ws, config, audio_rx, event_tx, false).await
+        run_stream_session_with_retry_info(
+            ws,
+            config,
+            &mut audio_rx,
+            None,
+            event_tx.as_ref(),
+            false,
+        )
+        .await
+        .map_err(StreamSessionFailure::into_error)
     }
 
     pub(crate) fn stream_ws_url(
@@ -421,32 +430,83 @@ async fn send_with_timeout(
     }
 }
 
-pub(crate) async fn run_stream_session(
+pub(crate) enum StreamSessionFailure {
+    /// Prewarmed socket failed before transmitting any audio or receiving any transcript/server
+    /// error; callers can retry once on a fresh connection, replaying `unsent_chunk` first.
+    StalePrewarmed {
+        error: ProviderError,
+        unsent_chunk: Option<Bytes>,
+    },
+    Fatal(ProviderError),
+}
+
+impl StreamSessionFailure {
+    pub(crate) fn into_error(self) -> ProviderError {
+        match self {
+            Self::StalePrewarmed { error, .. } | Self::Fatal(error) => error,
+        }
+    }
+}
+
+pub(crate) async fn run_stream_session_with_retry_info(
     mut ws: DeepgramWsStream,
     config: &DeepgramStreamConfig,
-    mut audio_rx: mpsc::Receiver<Bytes>,
-    event_tx: Option<mpsc::Sender<DeepgramStreamEvent>>,
+    audio_rx: &mut mpsc::Receiver<Bytes>,
+    initial_chunk: Option<Bytes>,
+    event_tx: Option<&mpsc::Sender<DeepgramStreamEvent>>,
     used_prewarmed_connection: bool,
-) -> Result<DeepgramStreamResult, ProviderError> {
+) -> Result<DeepgramStreamResult, StreamSessionFailure> {
     let mut state = SessionState::default();
     let mut bytes_sent: u64 = 0;
     let mut connection_usable = true;
     let mut audio_open = true;
+    let mut pending_chunk = initial_chunk.filter(|chunk| !chunk.is_empty());
+    let mut unsent_first_chunk: Option<Bytes> = None;
 
     // 1. Stream live PCM chunks while concurrently processing Deepgram transcript frames.
     while audio_open && connection_usable && !state.socket_closed {
+        if let Some(chunk) = pending_chunk.take() {
+            let len = chunk.len() as u64;
+            let retry_copy = (used_prewarmed_connection && bytes_sent == 0).then(|| chunk.clone());
+            match send_with_timeout(&mut ws, Message::Binary(chunk), config.timeouts.send_media)
+                .await
+            {
+                SendOutcome::Sent => bytes_sent = bytes_sent.saturating_add(len),
+                SendOutcome::Failed(err) => {
+                    unsent_first_chunk = retry_copy;
+                    connection_usable = false;
+                    record_transport_error(&mut state, err);
+                }
+                SendOutcome::TimedOut => {
+                    unsent_first_chunk = retry_copy;
+                    connection_usable = false;
+                    state.transport_error = Some(ProviderError::WebSocket {
+                        provider: DeepgramStreamClient::NAME,
+                        detail: format!(
+                            "timed out sending PCM chunk after {:?}",
+                            config.timeouts.send_media
+                        ),
+                    });
+                }
+            }
+            continue;
+        }
         tokio::select! {
             maybe_chunk = audio_rx.recv() => {
                 match maybe_chunk {
                     Some(chunk) if !chunk.is_empty() => {
                         let len = chunk.len() as u64;
+                        let retry_copy = (used_prewarmed_connection && bytes_sent == 0)
+                            .then(|| chunk.clone());
                         match send_with_timeout(&mut ws, Message::Binary(chunk), config.timeouts.send_media).await {
                             SendOutcome::Sent => bytes_sent = bytes_sent.saturating_add(len),
                             SendOutcome::Failed(err) => {
+                                unsent_first_chunk = retry_copy;
                                 connection_usable = false;
                                 record_transport_error(&mut state, err);
                             }
                             SendOutcome::TimedOut => {
+                                unsent_first_chunk = retry_copy;
                                 connection_usable = false;
                                 state.transport_error = Some(ProviderError::WebSocket {
                                     provider: DeepgramStreamClient::NAME,
@@ -460,7 +520,7 @@ pub(crate) async fn run_stream_session(
                 }
             }
             maybe_msg = ws.next() => {
-                handle_incoming_message(&mut ws, maybe_msg, &mut state, event_tx.as_ref(), config.timeouts.send_media).await;
+                handle_incoming_message(&mut ws, maybe_msg, &mut state, event_tx, config.timeouts.send_media).await;
                 if state.socket_closed {
                     connection_usable = false;
                 }
@@ -530,7 +590,7 @@ pub(crate) async fn run_stream_session(
         let acked = drain_until(
             &mut ws,
             &mut state,
-            event_tx.as_ref(),
+            event_tx,
             Instant::now() + config.timeouts.finalize,
             config.timeouts.close_stream_send,
             |s| s.finalize_ack_received,
@@ -551,7 +611,7 @@ pub(crate) async fn run_stream_session(
             let _ = drain_until(
                 &mut ws,
                 &mut state,
-                event_tx.as_ref(),
+                event_tx,
                 Instant::now() + config.timeouts.empty_finalize_grace,
                 config.timeouts.close_stream_send,
                 |s| s.late_final_after_finalize,
@@ -573,13 +633,7 @@ pub(crate) async fn run_stream_session(
         .await
         {
             SendOutcome::Sent => {
-                close_session_websocket(
-                    &mut ws,
-                    &mut state,
-                    event_tx.as_ref(),
-                    config.timeouts.close,
-                )
-                .await;
+                close_session_websocket(&mut ws, &mut state, event_tx, config.timeouts.close).await;
             }
             SendOutcome::Failed(err) => {
                 tracing::debug!(error = %err, "Deepgram CloseStream send failed");
@@ -595,7 +649,34 @@ pub(crate) async fn run_stream_session(
 
     // 6. Resolve final transcript or surface errors.
     if let Some(err) = state.server_error {
-        return Err(err);
+        return Err(StreamSessionFailure::Fatal(err));
+    }
+
+    if used_prewarmed_connection
+        && bytes_sent == 0
+        && !state.has_any_transcript()
+        && (audio_open || unsent_first_chunk.is_some())
+        && (state.transport_error.is_some() || state.socket_closed)
+    {
+        let error = state
+            .transport_error
+            .unwrap_or_else(|| ProviderError::WebSocket {
+                provider: DeepgramStreamClient::NAME,
+                detail: "prewarmed WebSocket closed before audio transmission".to_string(),
+            });
+        return Err(StreamSessionFailure::StalePrewarmed {
+            error,
+            unsent_chunk: unsent_first_chunk,
+        });
+    }
+
+    // If transport broke while audio was still open (mid-recording or mid-flush before all user
+    // PCM chunks reached Deepgram), fail explicitly instead of silently returning a truncated
+    // partial transcript. Post-audio teardown issues (`!audio_open`) still preserve collected text.
+    if audio_open {
+        if let Some(err) = state.transport_error {
+            return Err(StreamSessionFailure::Fatal(err));
+        }
     }
 
     let (transcript, used_interim_fallback) = if !state.final_transcripts.is_empty() {
@@ -604,7 +685,7 @@ pub(crate) async fn run_stream_session(
         tracing::debug!("using Deepgram interim transcript fallback");
         (state.last_interim_text, true)
     } else if let Some(err) = state.transport_error {
-        return Err(err);
+        return Err(StreamSessionFailure::Fatal(err));
     } else {
         (String::new(), false)
     };
