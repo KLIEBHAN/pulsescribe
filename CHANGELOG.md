@@ -7,6 +7,44 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.16.4] - 2026-12-26
+
+### Fixed
+
+- **Updater and Launch-at-Login reliability** – Fixed macOS in-app updates under Launch at Login by
+  detaching the updater with `process_group(0)` and migrating existing LaunchAgent plists to
+  `AbandonProcessGroup`, fixed a Windows `Wait-Process` TOCTOU race and surfaced `error.txt` on update
+  failure, waited cooperatively for active manual update checks and downloads on exit, guarded orphan
+  staging sweeps by PID, verified the pinned macOS signing certificate before installing updates, and
+  blocked `/Volumes/` and `/AppTranslocation/` paths in macOS autostart (#355).
+- **Audio privacy, capture safety, and cloud providers** – Disarmed the microphone immediately on Stop
+  even under Deepgram backpressure, made text delivery cancellable to prevent post-cancel pastes,
+  stopped capture cleanly at the 10-minute batch buffer limit instead of silently truncating, refreshed
+  the watchdog when entering text refinement, preserved recorded WAV files when clipboard copy or paste
+  fails, rejected malformed audio-refinement JSON objects instead of treating them as silence, added
+  Deepgram warm-socket sleep/wake recovery with a fresh-socket retry, rejected HTML/JSON error pages
+  from OpenAI-compatible servers, reported transport errors on cut-off PCM streams, and made Opus
+  encoding tracked and cancellable (#356).
+- **Global hotkeys, paste, and macOS overlay** – Dispatched macOS Carbon hotkey FFI calls on the main
+  queue (deferred to `RunEvent::Ready` with synchronous main-thread unregister on shutdown), kept
+  working Carbon toggles active when macOS Input Monitoring is missing with automatic retry once
+  permission is granted, reconciled stuck keys in macOS `CGEventTap` (`TapDisabled*` handling and an
+  active-only 250 ms timer), enforced exact modifier matching on macOS and Windows (without swallowing
+  modified single-key hotkeys on Windows), waited for held hotkey modifiers before Windows `SendInput`,
+  preserved the original clipboard across back-to-back dictations, and aligned the macOS overlay to the
+  cursor monitor's `visibleFrame()` (#358).
+- **Local offline ASR stability** – Zero-padded short clips under 300 ms for CoreML Parakeet
+  (`parakeet-ultra` and `parakeet-v3`), cached `sherpa-onnx` and `onnxruntime` for the process lifetime
+  across model and language switches, and safely cleaned up orphaned `.part` download files (#357).
+- **Settings, Setup Wizard, and event bridge** – Protected already configured providers in the Setup
+  Wizard, isolated `PULSESCRIBE_MODEL` from `local` and `openai_compatible` modes, awaited daemon
+  reloads in `save_settings` and handled `config_reloaded` in the UI without overwriting unsaved edits,
+  made the desktop event bridge non-blocking while preserving `Lagged` status updates, kept the local
+  fallback model preloaded in `AudioClipboard` plus Audio Refinement mode, flushed deferred config
+  reloads on `Done`, `NoSpeech`, and `Error`, persisted deleted default prompt app mappings, allowed
+  both primary hotkeys to remain cleared, stripped UTF-8 BOMs from `.env`, and fixed History "Clear all"
+  confirmation copy above 200 entries (#359).
+
 ## [2.16.3] - 2026-12-26
 
 ### Changed
