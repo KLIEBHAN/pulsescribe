@@ -744,10 +744,12 @@ impl UpdateController {
 
     /// Remove stale updater staging directories left behind by crashed or interrupted updates.
     pub fn sweep_orphaned_staging_dirs(&self) -> usize {
+        let current_pid = std::process::id();
         sweep_orphaned_update_dirs(
             self.target.as_deref(),
             &std::env::temp_dir(),
             SystemTime::now(),
+            &|pid| pid == current_pid || pulsescribe_platform::is_process_alive(pid),
         )
     }
 
@@ -1090,6 +1092,12 @@ impl UpdateController {
     }
 }
 
+fn parse_staging_creator_pid(dir_name: &str, prefix: &str) -> Option<u32> {
+    let suffix = dir_name.strip_prefix(prefix)?;
+    let (pid_str, _rest) = suffix.split_once('-')?;
+    pid_str.parse::<u32>().ok().filter(|&pid| pid > 0)
+}
+
 fn dir_effective_mtime(dir: &Path, dir_meta: &fs::Metadata) -> Option<(SystemTime, bool)> {
     let mut mtime = dir_meta.modified().ok()?;
     if let Ok(err_meta) = fs::symlink_metadata(dir.join("error.txt")) {
@@ -1105,7 +1113,12 @@ fn dir_effective_mtime(dir: &Path, dir_meta: &fs::Metadata) -> Option<(SystemTim
     Some((mtime, false))
 }
 
-fn sweep_stale_prefixed_dirs(parent: &Path, prefix: &str, now: SystemTime) -> usize {
+fn sweep_stale_prefixed_dirs(
+    parent: &Path,
+    prefix: &str,
+    now: SystemTime,
+    is_pid_alive: &impl Fn(u32) -> bool,
+) -> usize {
     let Ok(entries) = fs::read_dir(parent) else {
         return 0;
     };
@@ -1116,6 +1129,11 @@ fn sweep_stale_prefixed_dirs(parent: &Path, prefix: &str, now: SystemTime) -> us
             continue;
         };
         if !name.starts_with(prefix) {
+            continue;
+        }
+        // Protect staging directories created by a still-running PulseScribe instance (e.g. a
+        // second instance using a different `PULSESCRIBE_CONFIG_DIR` with a Ready update).
+        if parse_staging_creator_pid(name, prefix).is_some_and(is_pid_alive) {
             continue;
         }
         let Ok(file_type) = entry.file_type() else {
@@ -1147,15 +1165,28 @@ fn sweep_stale_prefixed_dirs(parent: &Path, prefix: &str, now: SystemTime) -> us
     removed
 }
 
-fn sweep_orphaned_update_dirs(target: Option<&Path>, temp_dir: &Path, now: SystemTime) -> usize {
-    let mut removed = sweep_stale_prefixed_dirs(temp_dir, "pulsescribe-update-", now);
-    #[cfg(any(target_os = "macos", test))]
-    if let Some(parent) = target.and_then(Path::parent) {
-        removed += sweep_stale_prefixed_dirs(parent, ".PulseScribe-update-", now);
-    }
-    #[cfg(not(any(target_os = "macos", test)))]
-    let _ = target;
-    removed
+fn sweep_orphaned_update_dirs(
+    target: Option<&Path>,
+    temp_dir: &Path,
+    now: SystemTime,
+    is_pid_alive: &impl Fn(u32) -> bool,
+) -> usize {
+    let temp_removed =
+        sweep_stale_prefixed_dirs(temp_dir, "pulsescribe-update-", now, is_pid_alive);
+    let mac_removed = {
+        #[cfg(any(target_os = "macos", test))]
+        {
+            target.and_then(Path::parent).map_or(0, |parent| {
+                sweep_stale_prefixed_dirs(parent, ".PulseScribe-update-", now, is_pid_alive)
+            })
+        }
+        #[cfg(not(any(target_os = "macos", test)))]
+        {
+            let _ = target;
+            0
+        }
+    };
+    temp_removed + mac_removed
 }
 
 fn show_offer(snapshot: &mut UpdateStateSnapshot, offer: &UpdateOffer) {
@@ -1553,6 +1584,7 @@ mod tests {
         fs::write(&tmp_file, "not a directory").unwrap();
 
         let base = SystemTime::now();
+        let none_alive = |_: u32| false;
 
         // At +10 min: everything is younger than 15 min, so nothing is deleted.
         assert_eq!(
@@ -1560,6 +1592,7 @@ mod tests {
                 Some(&target),
                 temp_dir.path(),
                 base + Duration::from_secs(10 * 60),
+                &none_alive,
             ),
             0
         );
@@ -1571,6 +1604,7 @@ mod tests {
                 Some(&target),
                 temp_dir.path(),
                 base + Duration::from_secs(20 * 60),
+                &none_alive,
             ),
             2
         );
@@ -1588,6 +1622,7 @@ mod tests {
                 Some(&target),
                 temp_dir.path(),
                 base + Duration::from_secs(25 * 60 * 60),
+                &none_alive,
             ),
             2
         );
@@ -1596,5 +1631,82 @@ mod tests {
         assert!(mac_other.is_dir());
         assert!(tmp_other.is_dir());
         assert!(tmp_file.is_file());
+    }
+
+    #[test]
+    fn sweep_orphaned_update_dirs_skips_directories_owned_by_live_pids() {
+        assert_eq!(
+            parse_staging_creator_pid(".PulseScribe-update-4242-1000-0", ".PulseScribe-update-"),
+            Some(4242)
+        );
+        assert_eq!(
+            parse_staging_creator_pid("pulsescribe-update-9999-2000-1", "pulsescribe-update-"),
+            Some(9999)
+        );
+        assert_eq!(
+            parse_staging_creator_pid("pulsescribe-update-0-2000-1", "pulsescribe-update-"),
+            None
+        );
+        assert_eq!(
+            parse_staging_creator_pid("pulsescribe-update-stale", "pulsescribe-update-"),
+            None
+        );
+
+        let apps_dir = tempfile::tempdir().unwrap();
+        let temp_dir = tempfile::tempdir().unwrap();
+        let target = apps_dir.path().join("PulseScribe.app");
+        fs::create_dir_all(&target).unwrap();
+
+        let mac_live = apps_dir.path().join(".PulseScribe-update-4242-1000-0");
+        let mac_live_err = apps_dir.path().join(".PulseScribe-update-4242-2000-1");
+        let mac_dead = apps_dir.path().join(".PulseScribe-update-9999-3000-0");
+        let tmp_live = temp_dir.path().join("pulsescribe-update-4242-4000-0");
+        let tmp_dead_err = temp_dir.path().join("pulsescribe-update-9999-5000-0");
+
+        for dir in [
+            &mac_live,
+            &mac_live_err,
+            &mac_dead,
+            &tmp_live,
+            &tmp_dead_err,
+        ] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        fs::write(mac_live_err.join("error.txt"), "swap failed").unwrap();
+        fs::write(tmp_dead_err.join("error.txt"), "installer failed").unwrap();
+
+        let base = SystemTime::now();
+        let is_alive = |pid: u32| pid == 4242;
+
+        // Past 15 min: only the dead-PID plain staging dir is removed; live PID dirs survive.
+        assert_eq!(
+            sweep_orphaned_update_dirs(
+                Some(&target),
+                temp_dir.path(),
+                base + Duration::from_secs(20 * 60),
+                &is_alive,
+            ),
+            1
+        );
+        assert!(!mac_dead.exists());
+        assert!(mac_live.is_dir());
+        assert!(mac_live_err.is_dir());
+        assert!(tmp_live.is_dir());
+        assert!(tmp_dead_err.is_dir());
+
+        // Past 24 h: dead-PID error dir expires, while all live-PID dirs remain protected.
+        assert_eq!(
+            sweep_orphaned_update_dirs(
+                Some(&target),
+                temp_dir.path(),
+                base + Duration::from_secs(25 * 60 * 60),
+                &is_alive,
+            ),
+            1
+        );
+        assert!(!tmp_dead_err.exists());
+        assert!(mac_live.is_dir());
+        assert!(mac_live_err.is_dir());
+        assert!(tmp_live.is_dir());
     }
 }
