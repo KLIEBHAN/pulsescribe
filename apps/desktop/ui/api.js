@@ -1,6 +1,6 @@
 // Thin Tauri v2 IPC client for the PulseScribe desktop WebViews.
 
-export const FALLBACK_APP_VERSION = "2.16.3";
+export const FALLBACK_APP_VERSION = "2.16.4";
 
 export async function invoke(cmd, args) {
   if (typeof window.__TAURI__?.core?.invoke !== "function") {
