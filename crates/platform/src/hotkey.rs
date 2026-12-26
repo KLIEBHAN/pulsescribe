@@ -176,6 +176,15 @@ pub(crate) fn invoke_hotkey_callback_guarded(cb: &HotkeyCallback, event: HotkeyE
 /// Implementations should also clean up OS registrations in `Drop`.
 pub trait HotkeyRegistration: Send {
     fn unregister(&mut self) -> Result<(), PlatformError>;
+
+    /// Returns `true` when every configured hotkey slot is actively registered.
+    ///
+    /// Backends that keep partial registrations active (for example macOS Carbon toggles while
+    /// Input Monitoring permission is still missing for `CGEventTap` slots) return `false` so
+    /// callers can retry once permissions are granted.
+    fn is_complete(&self) -> bool {
+        true
+    }
 }
 
 /// Boundary for registering global toggle and hold hotkeys.

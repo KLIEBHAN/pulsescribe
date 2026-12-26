@@ -1,12 +1,10 @@
 //! Native macOS clipboard (`NSPasteboard` + `pbcopy` fallback) and layout-aware `Cmd+V` injector
 //! (`CGEventPost` + `osascript` fallback).
 
-use std::ffi::{c_int, c_void};
+use std::ffi::c_void;
 use std::io::Write;
-use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::mpsc;
 use std::time::Duration;
 
 use objc2::rc::autoreleasepool;
@@ -60,17 +58,6 @@ extern "C" {
 extern "C" {
     fn CFRelease(cf: *const c_void);
     fn CFDataGetBytePtr(the_data: *const c_void) -> *const u8;
-}
-
-#[allow(unsafe_code)]
-extern "C" {
-    fn pthread_main_np() -> c_int;
-    static _dispatch_main_q: c_void;
-    fn dispatch_async_f(
-        queue: *const c_void,
-        context: *mut c_void,
-        work: unsafe extern "C" fn(*mut c_void),
-    );
 }
 
 /// Releases an owned CoreFoundation object on drop.
@@ -167,19 +154,6 @@ fn resolve_paste_keycode_on_main_thread() -> u16 {
         .unwrap_or(KVK_ANSI_V)
 }
 
-#[allow(unsafe_code)]
-unsafe extern "C" fn dispatch_resolve_keycode_work(context: *mut c_void) {
-    if context.is_null() {
-        return;
-    }
-    // SAFETY: `context` was created with `Box::into_raw` by `resolve_paste_keycode_with_timeout`
-    // and is reclaimed exactly once on the main dispatch queue.
-    let tx = unsafe { Box::from_raw(context.cast::<mpsc::SyncSender<u16>>()) };
-    if let Ok(keycode) = catch_unwind(AssertUnwindSafe(resolve_paste_keycode_on_main_thread)) {
-        let _ = tx.send(keycode);
-    }
-}
-
 /// Resolves the active layout's `Cmd+V` virtual key code strictly on the macOS main thread.
 ///
 /// - On the main thread: queries TIS synchronously (~10 µs).
@@ -187,26 +161,7 @@ unsafe extern "C" fn dispatch_resolve_keycode_work(context: *mut c_void) {
 ///   `timeout`. Returns `None` if no main run loop is pumping so callers fall back to `osascript`
 ///   without deadlocking or violating macOS TIS main-thread assertions.
 fn resolve_paste_keycode_with_timeout(timeout: Duration) -> Option<u16> {
-    #[allow(unsafe_code)]
-    // SAFETY: `pthread_main_np` is a thread-safe libSystem predicate taking no arguments.
-    let is_main = unsafe { pthread_main_np() != 0 };
-    if is_main {
-        return Some(resolve_paste_keycode_on_main_thread());
-    }
-
-    let (tx, rx) = mpsc::sync_channel::<u16>(1);
-    let ctx = Box::into_raw(Box::new(tx)).cast::<c_void>();
-    #[allow(unsafe_code)]
-    // SAFETY: `_dispatch_main_q` is libdispatch's static main queue; `dispatch_resolve_keycode_work`
-    // always reclaims `ctx` via `Box::from_raw` even if the caller times out and drops `rx`.
-    unsafe {
-        dispatch_async_f(
-            &raw const _dispatch_main_q,
-            ctx,
-            dispatch_resolve_keycode_work,
-        );
-    }
-    rx.recv_timeout(timeout).ok()
+    super::run_on_main_thread_with_timeout(timeout, resolve_paste_keycode_on_main_thread)
 }
 
 /// In-process macOS clipboard via `NSPasteboard` with UTF-8 `pbcopy` fallback.

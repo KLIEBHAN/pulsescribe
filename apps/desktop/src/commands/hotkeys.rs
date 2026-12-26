@@ -199,7 +199,11 @@ pub fn validate_hotkey(
 
 #[tauri::command]
 pub fn check_permissions(state: State<'_, DesktopState>) -> PermissionSnapshot {
-    state.permissions.snapshot()
+    let snapshot = state.permissions.snapshot();
+    if snapshot.input_monitoring {
+        state.daemon.ensure_hotkeys_registered();
+    }
+    snapshot
 }
 
 #[tauri::command]
@@ -208,7 +212,11 @@ pub fn request_permission(state: State<'_, DesktopState>, kind: String) -> Resul
     state
         .permissions
         .request_permission(parsed)
-        .map_err(|err| err.to_string())
+        .map_err(|err| err.to_string())?;
+    if parsed == PermissionKind::InputMonitoring && state.permissions.has_input_monitoring() {
+        state.daemon.ensure_hotkeys_registered();
+    }
+    Ok(())
 }
 
 #[tauri::command]

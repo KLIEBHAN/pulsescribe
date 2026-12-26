@@ -11,14 +11,16 @@ use std::ptr::{null_mut, NonNull};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{mpsc, Mutex, OnceLock};
 use std::thread::{self, JoinHandle};
+use std::time::Duration;
 
 use objc2_core_foundation::{
-    kCFRunLoopCommonModes, kCFRunLoopDefaultMode, CFMachPort, CFRetained, CFRunLoop,
-    CFRunLoopActivity, CFRunLoopObserver, CFRunLoopObserverContext,
+    kCFRunLoopCommonModes, kCFRunLoopDefaultMode, CFAbsoluteTimeGetCurrent, CFMachPort, CFRetained,
+    CFRunLoop, CFRunLoopActivity, CFRunLoopObserver, CFRunLoopObserverContext, CFRunLoopTimer,
+    CFRunLoopTimerContext,
 };
 use objc2_core_graphics::{
-    CGEvent, CGEventField, CGEventFlags, CGEventTapLocation, CGEventTapOptions,
-    CGEventTapPlacement, CGEventTapProxy, CGEventType,
+    CGEvent, CGEventField, CGEventFlags, CGEventSource, CGEventSourceStateID, CGEventTapLocation,
+    CGEventTapOptions, CGEventTapPlacement, CGEventTapProxy, CGEventType,
 };
 use pulsescribe_core::hotkey::{
     macos_hotkeys_conflict, parse_macos_hotkey, CARBON_CMD_KEY, CARBON_CONTROL_KEY,
@@ -26,6 +28,7 @@ use pulsescribe_core::hotkey::{
 };
 use pulsescribe_core::{lock_unpoisoned, CarbonHotkey};
 
+use super::run_on_main_thread_with_timeout;
 use crate::hotkey::invoke_hotkey_callback_guarded;
 use crate::{
     HotkeyBackend, HotkeyBinding, HotkeyCallback, HotkeyEvent, HotkeyRegistration, HotkeySource,
@@ -40,6 +43,18 @@ const K_EVENT_HOT_KEY_PRESSED: u32 = 5;
 const K_EVENT_PARAM_DIRECT_OBJECT: u32 = u32::from_be_bytes(*b"----");
 const TYPE_EVENT_HOT_KEY_ID: u32 = u32::from_be_bytes(*b"hkid");
 const EVENT_NOT_HANDLED_ERR: i32 = -9874;
+const CARBON_MAIN_QUEUE_TIMEOUT: Duration = Duration::from_millis(500);
+/// Reconciliation cadence while any `CGEventTap` rule is active (0 wakeups while idle).
+const RECONCILE_INTERVAL_SECS: f64 = 0.25;
+/// Standard keyboard modifiers matched strictly. Intentionally excludes `MaskAlphaShift` so Caps
+/// Lock state never breaks shortcuts, and `MaskSecondaryFn` because macOS sets it automatically on
+/// F-keys (like `F19`) and navigation keys.
+const STANDARD_MODIFIER_MASK: CGEventFlags = CGEventFlags::from_bits_retain(
+    CGEventFlags::MaskCommand.bits()
+        | CGEventFlags::MaskShift.bits()
+        | CGEventFlags::MaskAlternate.bits()
+        | CGEventFlags::MaskControl.bits(),
+);
 
 type ReadySender = mpsc::SyncSender<Result<SendRunLoop, PlatformError>>;
 
@@ -139,13 +154,13 @@ fn ensure_carbon_handler_installed_with<F>(
     install: F,
 ) -> Result<(), PlatformError>
 where
-    F: FnOnce() -> i32,
+    F: FnOnce() -> Result<i32, PlatformError>,
 {
     let mut guard = lock_unpoisoned(installed);
     if *guard {
         return Ok(());
     }
-    let status = install();
+    let status = install()?;
     if status == 0 {
         *guard = true;
         Ok(())
@@ -158,58 +173,112 @@ where
 
 fn ensure_carbon_handler_installed() -> Result<(), PlatformError> {
     ensure_carbon_handler_installed_with(&CARBON_INSTALLED, || {
-        let spec = EventTypeSpec {
-            event_class: K_EVENT_CLASS_KEYBOARD,
-            event_kind: K_EVENT_HOT_KEY_PRESSED,
-        };
-        let mut handler_ref: *mut c_void = null_mut();
-        #[allow(unsafe_code)]
-        // SAFETY: `GetEventDispatcherTarget` returns the process dispatcher target; the handler
-        // function has `'static` lifetime and uses no raw `user_data` pointer.
-        unsafe {
-            InstallEventHandler(
-                GetEventDispatcherTarget(),
-                carbon_hotkey_callback,
-                1,
-                &spec,
-                null_mut(),
-                &mut handler_ref,
+        run_on_main_thread_with_timeout(CARBON_MAIN_QUEUE_TIMEOUT, || {
+            let spec = EventTypeSpec {
+                event_class: K_EVENT_CLASS_KEYBOARD,
+                event_kind: K_EVENT_HOT_KEY_PRESSED,
+            };
+            let mut handler_ref: *mut c_void = null_mut();
+            #[allow(unsafe_code)]
+            // SAFETY: `GetEventDispatcherTarget` returns the process dispatcher target; the
+            // handler function has `'static` lifetime, uses no raw `user_data` pointer, and runs
+            // strictly on the macOS main thread.
+            unsafe {
+                InstallEventHandler(
+                    GetEventDispatcherTarget(),
+                    carbon_hotkey_callback,
+                    1,
+                    &spec,
+                    null_mut(),
+                    &mut handler_ref,
+                )
+            }
+        })
+        .ok_or_else(|| {
+            PlatformError::Hotkey(
+                "main run loop unavailable while installing Carbon hotkey handler".into(),
             )
-        }
+        })
     })
 }
 
 /// Probe whether macOS Carbon `RegisterEventHotKey` currently accepts `hotkey`.
 ///
-/// Immediately unregisters on success so no stray binding remains active.
+/// Always dispatches onto the macOS main thread and immediately unregisters on success so no stray
+/// binding remains active.
 pub fn probe_carbon_hotkey(hotkey: pulsescribe_core::CarbonHotkey) -> bool {
-    let id = NEXT_CARBON_ID.fetch_add(1, Ordering::Relaxed);
-    let hk_id = EventHotKeyID {
-        signature: CARBON_SIGNATURE,
-        id,
-    };
-    let mut raw_ref: *mut c_void = null_mut();
-    #[allow(unsafe_code)]
-    // SAFETY: `raw_ref` is a valid out-pointer; any registered handle is unregistered immediately.
-    let status = unsafe {
-        RegisterEventHotKey(
-            u32::from(hotkey.virtual_key),
-            hotkey.modifier_mask,
-            hk_id,
-            GetEventDispatcherTarget(),
-            0,
-            &mut raw_ref,
-        )
-    };
-    if status == 0 && !raw_ref.is_null() {
+    run_on_main_thread_with_timeout(CARBON_MAIN_QUEUE_TIMEOUT, move || {
+        let id = NEXT_CARBON_ID.fetch_add(1, Ordering::Relaxed);
+        let hk_id = EventHotKeyID {
+            signature: CARBON_SIGNATURE,
+            id,
+        };
+        let mut raw_ref: *mut c_void = null_mut();
         #[allow(unsafe_code)]
-        // SAFETY: `raw_ref` was returned by `RegisterEventHotKey` immediately above.
-        unsafe {
-            let _ = UnregisterEventHotKey(raw_ref);
+        // SAFETY: `raw_ref` is a valid out-pointer; executed on the macOS main thread and
+        // unregistered immediately on success.
+        let status = unsafe {
+            RegisterEventHotKey(
+                u32::from(hotkey.virtual_key),
+                hotkey.modifier_mask,
+                hk_id,
+                GetEventDispatcherTarget(),
+                0,
+                &mut raw_ref,
+            )
+        };
+        if status == 0 && !raw_ref.is_null() {
+            #[allow(unsafe_code)]
+            // SAFETY: `raw_ref` was returned by `RegisterEventHotKey` immediately above.
+            unsafe {
+                let _ = UnregisterEventHotKey(raw_ref);
+            }
+            true
+        } else {
+            false
         }
-        true
-    } else {
-        false
+    })
+    .unwrap_or(false)
+}
+
+struct SendHotKeyRef(*mut c_void);
+
+#[allow(unsafe_code)]
+// SAFETY: `EventHotKeyRef` is an opaque HIToolbox handle transferred exclusively between threads
+// and only passed to `UnregisterEventHotKey` on the macOS main thread.
+unsafe impl Send for SendHotKeyRef {}
+
+/// Owns a newly registered `EventHotKeyRef` while in transit back from `_dispatch_main_q`.
+///
+/// If the calling thread times out and drops its channel receiver before the main-queue block
+/// finishes, this guard drops immediately on the main thread and unregisters the orphaned hotkey.
+struct PendingCarbonRef(*mut c_void);
+
+#[allow(unsafe_code)]
+// SAFETY: Owned exclusively until `.into_raw()` transfers ownership to `CarbonRegistration`.
+unsafe impl Send for PendingCarbonRef {}
+
+impl PendingCarbonRef {
+    fn into_raw(mut self) -> *mut c_void {
+        std::mem::replace(&mut self.0, null_mut())
+    }
+}
+
+impl Drop for PendingCarbonRef {
+    fn drop(&mut self) {
+        let raw_ref = std::mem::replace(&mut self.0, null_mut());
+        if !raw_ref.is_null() {
+            let send_ref = SendHotKeyRef(raw_ref);
+            let _ = run_on_main_thread_with_timeout(CARBON_MAIN_QUEUE_TIMEOUT, move || {
+                let raw = send_ref;
+                #[allow(unsafe_code)]
+                // SAFETY: `raw.0` was returned by `RegisterEventHotKey` and is unregistered once
+                // on the macOS main thread.
+                unsafe {
+                    let _ = UnregisterEventHotKey(raw.0);
+                }
+            });
+        }
     }
 }
 
@@ -220,7 +289,7 @@ struct CarbonRegistration {
 
 #[allow(unsafe_code)]
 // SAFETY: `raw_ref` is an opaque Carbon `EventHotKeyRef` owned exclusively by this struct
-// and released once via `UnregisterEventHotKey`.
+// and released once via `UnregisterEventHotKey` on the macOS main thread.
 unsafe impl Send for CarbonRegistration {}
 
 impl CarbonRegistration {
@@ -238,38 +307,61 @@ impl CarbonRegistration {
             signature: CARBON_SIGNATURE,
             id,
         };
-        let mut raw_ref: *mut c_void = null_mut();
-        #[allow(unsafe_code)]
-        // SAFETY: `raw_ref` is a valid out-pointer; failure cleans up the handler map entry.
-        let status = unsafe {
-            RegisterEventHotKey(
-                u32::from(virtual_key),
-                modifier_mask,
-                hk_id,
-                GetEventDispatcherTarget(),
-                0,
-                &mut raw_ref,
-            )
-        };
-        if status != 0 || raw_ref.is_null() {
-            lock_unpoisoned(carbon_handlers()).remove(&id);
-            return Err(PlatformError::Hotkey(format!(
-                "RegisterEventHotKey failed (OSStatus={status})"
-            )));
+        let registered = run_on_main_thread_with_timeout(CARBON_MAIN_QUEUE_TIMEOUT, move || {
+            let mut raw_ref: *mut c_void = null_mut();
+            #[allow(unsafe_code)]
+            // SAFETY: `raw_ref` is a valid out-pointer; executed on the macOS main thread.
+            let status = unsafe {
+                RegisterEventHotKey(
+                    u32::from(virtual_key),
+                    modifier_mask,
+                    hk_id,
+                    GetEventDispatcherTarget(),
+                    0,
+                    &mut raw_ref,
+                )
+            };
+            if status == 0 && !raw_ref.is_null() {
+                Ok(PendingCarbonRef(raw_ref))
+            } else {
+                Err(status)
+            }
+        });
+        match registered {
+            Some(Ok(pending_ref)) => Ok(Self {
+                id,
+                raw_ref: pending_ref.into_raw(),
+            }),
+            Some(Err(status)) => {
+                lock_unpoisoned(carbon_handlers()).remove(&id);
+                Err(PlatformError::Hotkey(format!(
+                    "RegisterEventHotKey failed (OSStatus={status})"
+                )))
+            }
+            None => {
+                lock_unpoisoned(carbon_handlers()).remove(&id);
+                Err(PlatformError::Hotkey(
+                    "main run loop unavailable while registering Carbon hotkey".into(),
+                ))
+            }
         }
-        Ok(Self { id, raw_ref })
     }
 
     fn unregister(&mut self) {
+        lock_unpoisoned(carbon_handlers()).remove(&self.id);
         let raw_ref = std::mem::replace(&mut self.raw_ref, null_mut());
         if !raw_ref.is_null() {
-            #[allow(unsafe_code)]
-            // SAFETY: `raw_ref` was returned by `RegisterEventHotKey` and is unregistered once.
-            unsafe {
-                let _ = UnregisterEventHotKey(raw_ref);
-            }
+            let send_ref = SendHotKeyRef(raw_ref);
+            let _ = run_on_main_thread_with_timeout(CARBON_MAIN_QUEUE_TIMEOUT, move || {
+                let raw = send_ref;
+                #[allow(unsafe_code)]
+                // SAFETY: `raw.0` was returned by `RegisterEventHotKey` and is unregistered once
+                // on the macOS main thread.
+                unsafe {
+                    let _ = UnregisterEventHotKey(raw.0);
+                }
+            });
         }
-        lock_unpoisoned(carbon_handlers()).remove(&self.id);
     }
 }
 
@@ -326,7 +418,7 @@ impl EventTapRule {
         keycode: u16,
         flags: CGEventFlags,
     ) -> Option<HotkeyEvent> {
-        let mods_ok = flags.contains(self.required_flags);
+        let mods_ok = (flags & STANDARD_MODIFIER_MASK) == self.required_flags;
         if let Some(mod_flag) = self.modifier_flag {
             if event_type != CGEventType::FlagsChanged {
                 return None;
@@ -405,6 +497,31 @@ impl EventTapRule {
             _ => None,
         }
     }
+
+    /// Reconciles an active rule against live `CGEventSource` state when a release event was lost
+    /// (for example due to `TapDisabled*`, Secure Input, or Sleep/Wake).
+    fn reconcile<F>(&mut self, flags: CGEventFlags, is_key_down: F) -> Option<HotkeyEvent>
+    where
+        F: Fn(u16) -> bool,
+    {
+        if !self.active {
+            return None;
+        }
+        let mods_ok = (flags & STANDARD_MODIFIER_MASK) == self.required_flags;
+        let still_held = if let Some(mod_flag) = self.modifier_flag {
+            flags.contains(mod_flag) && mods_ok
+        } else {
+            mods_ok && is_key_down(self.keycode)
+        };
+        if still_held {
+            return None;
+        }
+        self.active = false;
+        self.is_hold.then_some(HotkeyEvent::hold_up(
+            HotkeySource::EventTap,
+            self.is_secondary,
+        ))
+    }
 }
 
 fn carbon_modifiers_to_cg_flags(mask: u32) -> CGEventFlags {
@@ -428,6 +545,92 @@ struct EventTapContext {
     rules: Vec<EventTapRule>,
     on_event: HotkeyCallback,
     tap_port: Option<CFRetained<CFMachPort>>,
+    run_loop: Option<CFRetained<CFRunLoop>>,
+    reconcile_timer: Option<CFRetained<CFRunLoopTimer>>,
+}
+
+impl EventTapContext {
+    fn has_active_rule(&self) -> bool {
+        self.rules.iter().any(|rule| rule.active)
+    }
+
+    fn reconcile_active_rules(&mut self) {
+        if !self.has_active_rule() {
+            return;
+        }
+        let flags = CGEventSource::flags_state(CGEventSourceStateID::CombinedSessionState);
+        let events: Vec<HotkeyEvent> = self
+            .rules
+            .iter_mut()
+            .filter_map(|rule| {
+                rule.reconcile(flags, |keycode| {
+                    CGEventSource::key_state(CGEventSourceStateID::CombinedSessionState, keycode)
+                })
+            })
+            .collect();
+        for event in events {
+            invoke_hotkey_callback_guarded(&self.on_event, event);
+        }
+    }
+
+    fn stop_reconcile_timer(&mut self) {
+        if let Some(timer) = self.reconcile_timer.take() {
+            if let Some(ref run_loop) = self.run_loop {
+                #[allow(unsafe_code)]
+                // SAFETY: `kCFRunLoopCommonModes` is a CoreFoundation constant string.
+                unsafe {
+                    run_loop.remove_timer(Some(&timer), kCFRunLoopCommonModes);
+                }
+            }
+            timer.invalidate();
+        }
+    }
+
+    /// Runs a 250 ms reconcile timer strictly while any rule is active, stopping it immediately
+    /// once all rules return to idle so idle wakeups stay 0.
+    fn sync_reconcile_timer(&mut self, ctx_ptr: *mut c_void) {
+        if self.has_active_rule() {
+            if self.reconcile_timer.is_some() {
+                return;
+            }
+            let Some(ref run_loop) = self.run_loop else {
+                return;
+            };
+            let mut timer_ctx = CFRunLoopTimerContext {
+                version: 0,
+                info: ctx_ptr,
+                retain: None,
+                release: None,
+                copyDescription: None,
+            };
+            let fire_date = CFAbsoluteTimeGetCurrent() + RECONCILE_INTERVAL_SECS;
+            #[allow(unsafe_code)]
+            // SAFETY: `timer_ctx` is a valid v0 `CFRunLoopTimerContext` whose `info` points to
+            // `EventTapContext`; `stop_reconcile_timer` invalidates it before `RawEventTapContext`
+            // drops.
+            let timer = unsafe {
+                CFRunLoopTimer::new(
+                    None,
+                    fire_date,
+                    RECONCILE_INTERVAL_SECS,
+                    0,
+                    0,
+                    Some(event_tap_reconcile_timer_callback),
+                    &mut timer_ctx,
+                )
+            };
+            if let Some(timer) = timer {
+                #[allow(unsafe_code)]
+                // SAFETY: `kCFRunLoopCommonModes` is a CoreFoundation constant string.
+                unsafe {
+                    run_loop.add_timer(Some(&timer), kCFRunLoopCommonModes);
+                }
+                self.reconcile_timer = Some(timer);
+            }
+        } else {
+            self.stop_reconcile_timer();
+        }
+    }
 }
 
 /// Owns a heap-allocated `EventTapContext` strictly via raw pointer so `CGEvent::tap_create`
@@ -443,6 +646,21 @@ impl Drop for RawEventTapContext {
             drop(Box::from_raw(self.0));
         }
     }
+}
+
+#[allow(unsafe_code)]
+unsafe extern "C-unwind" fn event_tap_reconcile_timer_callback(
+    _timer: *mut CFRunLoopTimer,
+    info: *mut c_void,
+) {
+    if info.is_null() {
+        return;
+    }
+    // SAFETY: `info` points to `EventTapContext` exclusively accessed on this run-loop thread
+    // until `stop_reconcile_timer` and `tap.invalidate()` run after `CFRunLoop::run()` returns.
+    let ctx = unsafe { &mut *info.cast::<EventTapContext>() };
+    ctx.reconcile_active_rules();
+    ctx.sync_reconcile_timer(info);
 }
 
 #[allow(unsafe_code)]
@@ -465,6 +683,8 @@ unsafe extern "C-unwind" fn event_tap_callback(
         if let Some(ref port) = ctx.tap_port {
             CGEvent::tap_enable(port, true);
         }
+        ctx.reconcile_active_rules();
+        ctx.sync_reconcile_timer(user_info);
         return event.as_ptr();
     }
 
@@ -479,6 +699,7 @@ unsafe extern "C-unwind" fn event_tap_callback(
             invoke_hotkey_callback_guarded(&ctx.on_event, hotkey_event);
         }
     }
+    ctx.sync_reconcile_timer(user_info);
     event.as_ptr()
 }
 
@@ -556,6 +777,8 @@ impl EventTapRegistration {
             rules,
             on_event,
             tap_port: None,
+            run_loop: None,
+            reconcile_timer: None,
         })));
 
         #[allow(unsafe_code)]
@@ -596,6 +819,11 @@ impl EventTapRegistration {
             )));
             return;
         };
+        #[allow(unsafe_code)]
+        // SAFETY: Run loop has not started yet, so no callback can access `ctx.0` concurrently.
+        unsafe {
+            (*ctx.0).run_loop = Some(run_loop.clone());
+        }
 
         let mut ready_tx = Some(tx);
         #[allow(unsafe_code)]
@@ -622,6 +850,8 @@ impl EventTapRegistration {
             let Some(obs) = obs else {
                 run_loop.remove_source(Some(&source), kCFRunLoopCommonModes);
                 tap.invalidate();
+                (*ctx.0).tap_port = None;
+                (*ctx.0).run_loop = None;
                 if let Some(tx) = ready_tx.take() {
                     let _ = tx.send(Err(PlatformError::Hotkey(
                         "CFRunLoopObserverCreate failed".into(),
@@ -636,12 +866,14 @@ impl EventTapRegistration {
         CFRunLoop::run();
 
         #[allow(unsafe_code)]
-        // SAFETY: Tear down observer, source, and mach port before `ctx` drops.
+        // SAFETY: Tear down timer, observer, source, and mach port before `ctx` drops.
         unsafe {
+            (*ctx.0).stop_reconcile_timer();
             run_loop.remove_observer(Some(&observer), kCFRunLoopDefaultMode);
             run_loop.remove_source(Some(&source), kCFRunLoopCommonModes);
             tap.invalidate();
             (*ctx.0).tap_port = None;
+            (*ctx.0).run_loop = None;
         }
     }
 
@@ -664,6 +896,7 @@ impl Drop for EventTapRegistration {
 struct MacOsHotkeyHandle {
     carbon: Vec<CarbonRegistration>,
     event_tap: Option<EventTapRegistration>,
+    missing_event_tap: bool,
 }
 
 impl HotkeyRegistration for MacOsHotkeyHandle {
@@ -675,6 +908,36 @@ impl HotkeyRegistration for MacOsHotkeyHandle {
             tap.stop();
         }
         Ok(())
+    }
+
+    fn is_complete(&self) -> bool {
+        !self.missing_event_tap
+    }
+}
+
+fn resolve_event_tap_registration<C, Tap, F>(
+    carbon: Vec<C>,
+    has_tap_rules: bool,
+    start_event_tap: F,
+) -> Result<(Vec<C>, Option<Tap>, bool), PlatformError>
+where
+    F: FnOnce() -> Result<Tap, PlatformError>,
+{
+    if !has_tap_rules {
+        return Ok((carbon, None, false));
+    }
+    match start_event_tap() {
+        Ok(tap) => Ok((carbon, Some(tap), false)),
+        Err(PlatformError::PermissionDenied(PermissionKind::InputMonitoring))
+            if !carbon.is_empty() =>
+        {
+            tracing::warn!(
+                carbon_count = carbon.len(),
+                "macOS Input Monitoring missing; keeping Carbon toggle hotkeys active until granted"
+            );
+            Ok((carbon, None, true))
+        }
+        Err(err) => Err(err),
     }
 }
 
@@ -724,13 +987,17 @@ impl HotkeyBackend for MacOsHotkeyBackend {
             }
         }
 
-        let event_tap = if tap_rules.is_empty() {
-            None
-        } else {
-            Some(EventTapRegistration::start(tap_rules, on_event)?)
-        };
+        let has_tap_rules = !tap_rules.is_empty();
+        let (carbon, event_tap, missing_event_tap) =
+            resolve_event_tap_registration(carbon, has_tap_rules, || {
+                EventTapRegistration::start(tap_rules, on_event)
+            })?;
 
-        Ok(Box::new(MacOsHotkeyHandle { carbon, event_tap }))
+        Ok(Box::new(MacOsHotkeyHandle {
+            carbon,
+            event_tap,
+            missing_event_tap,
+        }))
     }
 }
 
@@ -897,26 +1164,259 @@ mod tests {
 
         let err = ensure_carbon_handler_installed_with(&installed, || {
             calls += 1;
-            -50
+            Ok(-50)
         })
         .unwrap_err();
         assert!(err.to_string().contains("-50"));
         assert!(!*lock_unpoisoned(&installed));
         assert_eq!(calls, 1);
 
-        ensure_carbon_handler_installed_with(&installed, || {
+        let timeout_err = ensure_carbon_handler_installed_with(&installed, || {
             calls += 1;
-            0
+            Err(PlatformError::Hotkey("main run loop unavailable".into()))
         })
-        .unwrap();
-        assert!(*lock_unpoisoned(&installed));
+        .unwrap_err();
+        assert!(timeout_err.to_string().contains("unavailable"));
+        assert!(!*lock_unpoisoned(&installed));
         assert_eq!(calls, 2);
 
         ensure_carbon_handler_installed_with(&installed, || {
             calls += 1;
-            -1
+            Ok(0)
         })
         .unwrap();
-        assert_eq!(calls, 2);
+        assert!(*lock_unpoisoned(&installed));
+        assert_eq!(calls, 3);
+
+        ensure_carbon_handler_installed_with(&installed, || {
+            calls += 1;
+            Ok(-1)
+        })
+        .unwrap();
+        assert_eq!(calls, 3);
+    }
+
+    #[test]
+    fn event_tap_rule_requires_exact_standard_modifiers_and_ignores_caps_and_fn_on_f_keys() {
+        // `f19` receives `MaskSecondaryFn` automatically on macOS and may also have Caps Lock on.
+        let mut f19_toggle = EventTapRule::from_hotkey("f19", false, false).unwrap();
+        let f19_keycode = f19_toggle.keycode;
+        assert_eq!(
+            f19_toggle.handle(
+                CGEventType::KeyDown,
+                f19_keycode,
+                CGEventFlags::MaskCommand | CGEventFlags::MaskSecondaryFn
+            ),
+            None
+        );
+        assert_eq!(
+            f19_toggle.handle(
+                CGEventType::KeyDown,
+                f19_keycode,
+                CGEventFlags::MaskSecondaryFn | CGEventFlags::MaskAlphaShift
+            ),
+            Some(HotkeyEvent::Toggle)
+        );
+        assert_eq!(
+            f19_toggle.handle(CGEventType::KeyUp, f19_keycode, CGEventFlags::empty()),
+            None
+        );
+
+        // `cmd+shift+r` ignores Caps Lock but rejects extra Alt/Ctrl modifiers.
+        let mut cmd_shift_r = EventTapRule::from_hotkey("cmd+shift+r", false, false).unwrap();
+        let r_keycode = cmd_shift_r.keycode;
+        assert_eq!(
+            cmd_shift_r.handle(
+                CGEventType::KeyDown,
+                r_keycode,
+                CGEventFlags::MaskCommand | CGEventFlags::MaskShift | CGEventFlags::MaskAlternate
+            ),
+            None
+        );
+        assert_eq!(
+            cmd_shift_r.handle(
+                CGEventType::KeyDown,
+                r_keycode,
+                CGEventFlags::MaskCommand | CGEventFlags::MaskShift | CGEventFlags::MaskAlphaShift
+            ),
+            Some(HotkeyEvent::Toggle)
+        );
+
+        // `alt+space` must not fire on `cmd+alt+space`, while `cmd+alt+space` fires only on exact match.
+        let mut alt_space = EventTapRule::from_hotkey("alt+space", true, false).unwrap();
+        let mut cmd_alt_space = EventTapRule::from_hotkey("cmd+alt+space", true, true).unwrap();
+        assert_eq!(
+            alt_space.handle(
+                CGEventType::KeyDown,
+                49,
+                CGEventFlags::MaskCommand | CGEventFlags::MaskAlternate
+            ),
+            None
+        );
+        assert_eq!(
+            cmd_alt_space.handle(CGEventType::KeyDown, 49, CGEventFlags::MaskAlternate),
+            None
+        );
+        assert_eq!(
+            cmd_alt_space.handle(
+                CGEventType::KeyDown,
+                49,
+                CGEventFlags::MaskCommand | CGEventFlags::MaskAlternate
+            ),
+            Some(HotkeyEvent::SecondaryHoldDown {
+                source: HotkeySource::EventTap
+            })
+        );
+        assert_eq!(
+            alt_space.handle(CGEventType::KeyDown, 49, CGEventFlags::MaskAlternate),
+            Some(HotkeyEvent::HoldDown {
+                source: HotkeySource::EventTap
+            })
+        );
+
+        // Plain `fn` hold ignores Caps Lock but must not fire on `cmd+fn`.
+        let mut fn_hold = EventTapRule::from_hotkey("fn", true, false).unwrap();
+        assert_eq!(
+            fn_hold.handle(
+                CGEventType::FlagsChanged,
+                KVK_FUNCTION,
+                CGEventFlags::MaskCommand | CGEventFlags::MaskSecondaryFn
+            ),
+            None
+        );
+        assert_eq!(
+            fn_hold.handle(
+                CGEventType::FlagsChanged,
+                KVK_FUNCTION,
+                CGEventFlags::MaskSecondaryFn | CGEventFlags::MaskAlphaShift
+            ),
+            Some(HotkeyEvent::HoldDown {
+                source: HotkeySource::EventTap
+            })
+        );
+
+        // Plain `capslock` toggle must not fire on `shift+capslock`.
+        let mut caps_toggle = EventTapRule::from_hotkey("capslock", false, false).unwrap();
+        assert_eq!(
+            caps_toggle.handle(
+                CGEventType::FlagsChanged,
+                KVK_CAPS_LOCK,
+                CGEventFlags::MaskShift | CGEventFlags::MaskAlphaShift
+            ),
+            None
+        );
+        assert_eq!(
+            caps_toggle.handle(
+                CGEventType::FlagsChanged,
+                KVK_CAPS_LOCK,
+                CGEventFlags::empty()
+            ),
+            Some(HotkeyEvent::Toggle)
+        );
+    }
+
+    #[test]
+    fn event_tap_rule_reconcile_emits_hold_up_and_unsticks_toggle_rules() {
+        // 1. Stuck `fn` hold emits HoldUp once the Fn flag is gone.
+        let mut fn_hold = EventTapRule::from_hotkey("fn", true, false).unwrap();
+        assert_eq!(
+            fn_hold.handle(
+                CGEventType::FlagsChanged,
+                KVK_FUNCTION,
+                CGEventFlags::MaskSecondaryFn
+            ),
+            Some(HotkeyEvent::HoldDown {
+                source: HotkeySource::EventTap
+            })
+        );
+        // Still held -> no event.
+        assert_eq!(
+            fn_hold.reconcile(CGEventFlags::MaskSecondaryFn, |_| true),
+            None
+        );
+        // Released while tap disabled / Secure Input -> emits HoldUp once.
+        assert_eq!(
+            fn_hold.reconcile(CGEventFlags::empty(), |_| false),
+            Some(HotkeyEvent::HoldUp {
+                source: HotkeySource::EventTap
+            })
+        );
+        assert_eq!(fn_hold.reconcile(CGEventFlags::empty(), |_| false), None);
+
+        // 2. Stuck `alt+space` secondary hold emits SecondaryHoldUp when key or modifier is released.
+        let mut combo_hold = EventTapRule::from_hotkey("alt+space", true, true).unwrap();
+        assert_eq!(
+            combo_hold.handle(CGEventType::KeyDown, 49, CGEventFlags::MaskAlternate),
+            Some(HotkeyEvent::SecondaryHoldDown {
+                source: HotkeySource::EventTap
+            })
+        );
+        assert_eq!(
+            combo_hold.reconcile(CGEventFlags::MaskAlternate, |kc| kc == 49),
+            None
+        );
+        assert_eq!(
+            combo_hold.reconcile(CGEventFlags::MaskAlternate, |_| false),
+            Some(HotkeyEvent::SecondaryHoldUp {
+                source: HotkeySource::EventTap
+            })
+        );
+
+        // 3. Stuck EventTap toggle rule (e.g. `f19` fallback) clears `active` without spurious
+        //    events so the next KeyDown triggers Toggle again.
+        let mut f19_toggle = EventTapRule::from_hotkey("f19", false, false).unwrap();
+        let f19_kc = f19_toggle.keycode;
+        assert_eq!(
+            f19_toggle.handle(CGEventType::KeyDown, f19_kc, CGEventFlags::MaskSecondaryFn),
+            Some(HotkeyEvent::Toggle)
+        );
+        // KeyUp lost during TapDisabled; repeated KeyDown would stay stuck without reconcile.
+        assert_eq!(
+            f19_toggle.handle(CGEventType::KeyDown, f19_kc, CGEventFlags::MaskSecondaryFn),
+            None
+        );
+        assert_eq!(f19_toggle.reconcile(CGEventFlags::empty(), |_| false), None);
+        assert_eq!(
+            f19_toggle.handle(CGEventType::KeyDown, f19_kc, CGEventFlags::MaskSecondaryFn),
+            Some(HotkeyEvent::Toggle)
+        );
+    }
+
+    #[test]
+    fn resolve_event_tap_registration_preserves_carbon_toggles_when_input_monitoring_missing() {
+        let (carbon, tap, missing_tap) =
+            resolve_event_tap_registration(vec!["f19"], true, || -> Result<(), PlatformError> {
+                Err(PlatformError::PermissionDenied(
+                    PermissionKind::InputMonitoring,
+                ))
+            })
+            .expect("working Carbon toggles must be preserved");
+        assert_eq!(carbon, vec!["f19"]);
+        assert!(tap.is_none());
+        assert!(missing_tap);
+
+        // Without any working Carbon registration, InputMonitoring denial must still propagate.
+        let err = resolve_event_tap_registration(
+            Vec::<&str>::new(),
+            true,
+            || -> Result<(), PlatformError> {
+                Err(PlatformError::PermissionDenied(
+                    PermissionKind::InputMonitoring,
+                ))
+            },
+        )
+        .unwrap_err();
+        assert!(matches!(
+            err,
+            PlatformError::PermissionDenied(PermissionKind::InputMonitoring)
+        ));
+
+        // Complete registration marks `missing_event_tap = false`.
+        let (carbon, tap, missing_tap) =
+            resolve_event_tap_registration(vec!["f19"], true, || Ok("tap"))
+                .expect("complete registration succeeds");
+        assert_eq!(carbon, vec!["f19"]);
+        assert_eq!(tap, Some("tap"));
+        assert!(!missing_tap);
     }
 }

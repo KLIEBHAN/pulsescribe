@@ -133,6 +133,10 @@ pub struct DaemonRuntimeOptions {
     pub reload_poll_interval: Duration,
     pub clipboard_watch_interval: Duration,
     pub clipboard_audio_delete_delay: Duration,
+    /// Defer initial hotkey registration until [`DaemonHandle::ensure_hotkeys_registered`] is
+    /// called (used on macOS desktop startup so Carbon FFI never dispatches before AppKit's main
+    /// run loop is pumping `_dispatch_main_q`).
+    pub defer_hotkey_registration: bool,
 }
 
 impl Default for DaemonRuntimeOptions {
@@ -142,6 +146,7 @@ impl Default for DaemonRuntimeOptions {
             reload_poll_interval: DEFAULT_RELOAD_POLL_INTERVAL,
             clipboard_watch_interval: DEFAULT_CLIPBOARD_WATCH_INTERVAL,
             clipboard_audio_delete_delay: DEFAULT_CLIPBOARD_AUDIO_DELETE_DELAY,
+            defer_hotkey_registration: false,
         }
     }
 }
@@ -200,6 +205,7 @@ enum RuntimeCommand {
     SetTestHotkeyMode(bool),
     StartHotkeyCapture(oneshot::Sender<HotkeyCaptureStart>),
     StopHotkeyCapture,
+    EnsureHotkeysRegistered,
     SetLoading(Option<String>),
     FinishLoading,
     ReloadConfig,
@@ -317,6 +323,12 @@ impl DaemonHandle {
         let _ = self.cmd_tx.send(RuntimeCommand::StopHotkeyCapture);
     }
 
+    /// Retry global hotkey registration if configured hotkeys are not completely registered
+    /// (for example after macOS Input Monitoring permission is granted).
+    pub fn ensure_hotkeys_registered(&self) {
+        let _ = self.cmd_tx.send(RuntimeCommand::EnsureHotkeysRegistered);
+    }
+
     /// Enter or update `AppState::Loading` (e.g., while downloading/loading a local ASR model).
     pub fn set_loading(&self, detail: Option<String>) {
         let _ = self.cmd_tx.send(RuntimeCommand::SetLoading(detail));
@@ -364,7 +376,7 @@ impl DaemonHandle {
 /// Running dictation daemon actor and its background task handle.
 pub struct DaemonRuntime {
     handle: DaemonHandle,
-    join_handle: JoinHandle<()>,
+    join_handle: JoinHandle<Option<Box<dyn HotkeyRegistration>>>,
 }
 
 impl DaemonRuntime {
@@ -510,6 +522,7 @@ impl DaemonRuntime {
             reload_shutdown_tx,
             reload_task,
             hotkey_registration: None,
+            hotkeys_deferred: options.defer_hotkey_registration,
             capturing_hotkey: false,
             sessions: HashMap::new(),
             delivery_cancels: HashMap::new(),
@@ -527,7 +540,9 @@ impl DaemonRuntime {
         };
 
         actor.adopt_existing_clipboard_audio().await;
-        actor.register_hotkeys().await;
+        if !actor.hotkeys_deferred {
+            actor.register_hotkeys().await;
+        }
         let join_handle = tokio::spawn(actor.run(cmd_rx, pipeline_rx));
 
         Self {
@@ -540,10 +555,15 @@ impl DaemonRuntime {
         self.handle.clone()
     }
 
-    /// Shut down the daemon actor cleanly and await completion of all background tasks.
+    /// Shut down the daemon actor cleanly, await completion of all background tasks, and
+    /// unregister active global hotkeys directly on the caller's thread.
     pub async fn shutdown(self) {
         self.handle.shutdown().await;
-        let _ = self.join_handle.await;
+        if let Ok(Some(mut reg)) = self.join_handle.await {
+            if let Err(err) = reg.unregister() {
+                tracing::warn!(error = %err, "failed to unregister global hotkeys on shutdown");
+            }
+        }
     }
 }
 
@@ -566,6 +586,7 @@ struct DaemonActor {
     reload_shutdown_tx: watch::Sender<bool>,
     reload_task: Option<JoinHandle<()>>,
     hotkey_registration: Option<Box<dyn HotkeyRegistration>>,
+    hotkeys_deferred: bool,
     capturing_hotkey: bool,
     sessions: HashMap<u64, ActiveSession>,
     delivery_cancels: HashMap<u64, Arc<AtomicBool>>,
@@ -588,7 +609,7 @@ impl DaemonActor {
         mut self,
         mut cmd_rx: mpsc::UnboundedReceiver<RuntimeCommand>,
         mut pipeline_rx: mpsc::UnboundedReceiver<(u64, PipelineEvent)>,
-    ) {
+    ) -> Option<Box<dyn HotkeyRegistration>> {
         let mut shutdown_ack: Option<oneshot::Sender<()>> = None;
 
         loop {
@@ -615,10 +636,11 @@ impl DaemonActor {
             }
         }
 
-        self.cleanup_on_shutdown().await;
+        let hotkey_registration = self.cleanup_on_shutdown().await;
         if let Some(ack) = shutdown_ack {
             let _ = ack.send(());
         }
+        hotkey_registration
     }
 
     async fn handle_command(&mut self, cmd: RuntimeCommand) {
@@ -636,6 +658,7 @@ impl DaemonActor {
                 let start = if self.state_machine.active_run().is_some() {
                     HotkeyCaptureStart::Busy
                 } else {
+                    self.hotkeys_deferred = false;
                     self.capturing_hotkey = true;
                     self.register_hotkeys().await;
                     // Only macOS needs a listener here, see `fn_key_capture`.
@@ -650,7 +673,15 @@ impl DaemonActor {
                 Vec::new()
             }
             RuntimeCommand::StopHotkeyCapture => {
+                self.hotkeys_deferred = false;
                 if std::mem::take(&mut self.capturing_hotkey) {
+                    self.register_hotkeys().await;
+                }
+                Vec::new()
+            }
+            RuntimeCommand::EnsureHotkeysRegistered => {
+                self.hotkeys_deferred = false;
+                if !self.capturing_hotkey && self.needs_hotkey_registration() {
                     self.register_hotkeys().await;
                 }
                 Vec::new()
@@ -1202,6 +1233,14 @@ impl DaemonActor {
         });
     }
 
+    fn needs_hotkey_registration(&self) -> bool {
+        !self.config.hotkeys.is_empty()
+            && !self
+                .hotkey_registration
+                .as_ref()
+                .is_some_and(|reg| reg.is_complete())
+    }
+
     async fn apply_reloaded_config(&mut self, new_cfg: DaemonConfig) {
         let hotkeys_changed = new_cfg.hotkeys != self.config.hotkeys;
         self.state_machine.update_timings(new_cfg.timings);
@@ -1210,7 +1249,9 @@ impl DaemonActor {
         self.config = new_cfg.clone();
         let _ = self.config_tx.send(new_cfg);
 
-        if hotkeys_changed {
+        if !self.hotkeys_deferred
+            && (hotkeys_changed || (!self.capturing_hotkey && self.needs_hotkey_registration()))
+        {
             self.register_hotkeys().await;
         }
         self.event_bus.publish(DaemonEvent::ConfigReloaded);
@@ -1361,7 +1402,7 @@ impl DaemonActor {
         self.delivery_tasks.retain(|handle| !handle.is_finished());
     }
 
-    async fn cleanup_on_shutdown(&mut self) {
+    async fn cleanup_on_shutdown(&mut self) -> Option<Box<dyn HotkeyRegistration>> {
         self.shutting_down = true;
         self.reload_pending_after_flight = false;
 
@@ -1431,11 +1472,270 @@ impl DaemonActor {
         if let Some(task) = self.sound_task.take() {
             let _ = task.await;
         }
-        if let Some(mut reg) = self.hotkey_registration.take() {
-            let _ = tokio::task::spawn_blocking(move || {
-                let _ = reg.unregister();
-            })
-            .await;
+        // Return the active hotkey registration to `DaemonRuntime::shutdown` so it unregisters
+        // directly on the caller's thread (avoiding a macOS main-queue deadlock during `RunEvent::Exit`).
+        self.hotkey_registration.take()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pulsescribe_platform::{
+        DefaultPermissionsChecker, HotkeyBackend, NoopAppDetector, NoopSoundPlayer, PermissionKind,
+        PlatformError, PlatformKind,
+    };
+    use std::sync::atomic::AtomicUsize;
+
+    #[derive(Default)]
+    struct NoopClipboard;
+
+    impl TranscriptClipboardBackend for NoopClipboard {
+        fn paste_transcript(&mut self, _text: &str) -> bool {
+            true
         }
+
+        fn copy_transcript(&mut self, _text: &str) -> bool {
+            true
+        }
+    }
+
+    struct NoopBackend;
+
+    impl DictationBackend for NoopBackend {
+        fn start_session(
+            &self,
+            _run_id: u64,
+            _config: DaemonConfig,
+            _is_test: bool,
+            _app_detector: Arc<dyn AppDetector>,
+            _event_tx: mpsc::UnboundedSender<(u64, PipelineEvent)>,
+        ) -> ActiveSession {
+            ActiveSession::default()
+        }
+    }
+
+    #[derive(Clone, Copy)]
+    enum StubRegisterMode {
+        FailInputMonitoring,
+        Partial,
+        Complete,
+    }
+
+    struct StubRegistration {
+        complete: bool,
+        unregistered_on: Arc<Mutex<Vec<std::thread::ThreadId>>>,
+    }
+
+    impl HotkeyRegistration for StubRegistration {
+        fn unregister(&mut self) -> Result<(), PlatformError> {
+            lock_unpoisoned(&self.unregistered_on).push(std::thread::current().id());
+            Ok(())
+        }
+
+        fn is_complete(&self) -> bool {
+            self.complete
+        }
+    }
+
+    struct RetryingHotkeyBackend {
+        mode: Mutex<StubRegisterMode>,
+        attempts: AtomicUsize,
+        unregistered_on: Arc<Mutex<Vec<std::thread::ThreadId>>>,
+    }
+
+    impl RetryingHotkeyBackend {
+        fn new(mode: StubRegisterMode) -> Self {
+            Self {
+                mode: Mutex::new(mode),
+                attempts: AtomicUsize::new(0),
+                unregistered_on: Arc::new(Mutex::new(Vec::new())),
+            }
+        }
+
+        fn set_mode(&self, mode: StubRegisterMode) {
+            *lock_unpoisoned(&self.mode) = mode;
+        }
+
+        fn attempts(&self) -> usize {
+            self.attempts.load(Ordering::Acquire)
+        }
+
+        fn unregistered_threads(&self) -> Vec<std::thread::ThreadId> {
+            lock_unpoisoned(&self.unregistered_on).clone()
+        }
+    }
+
+    impl HotkeyBackend for RetryingHotkeyBackend {
+        fn register(
+            &self,
+            _binding: &HotkeyBinding,
+            _on_event: HotkeyCallback,
+        ) -> Result<Box<dyn HotkeyRegistration>, PlatformError> {
+            self.attempts.fetch_add(1, Ordering::AcqRel);
+            match *lock_unpoisoned(&self.mode) {
+                StubRegisterMode::FailInputMonitoring => Err(PlatformError::PermissionDenied(
+                    PermissionKind::InputMonitoring,
+                )),
+                StubRegisterMode::Partial => Ok(Box::new(StubRegistration {
+                    complete: false,
+                    unregistered_on: Arc::clone(&self.unregistered_on),
+                })),
+                StubRegisterMode::Complete => Ok(Box::new(StubRegistration {
+                    complete: true,
+                    unregistered_on: Arc::clone(&self.unregistered_on),
+                })),
+            }
+        }
+    }
+
+    async fn spawn_test_runtime_with_defer(
+        hotkeys: Arc<RetryingHotkeyBackend>,
+        defer_hotkey_registration: bool,
+    ) -> (DaemonRuntime, tempfile::TempDir) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(PreferencesStore::new(dir.path()));
+        let config = DaemonConfig::from_store_reload(&store);
+        assert!(
+            !config.hotkeys.is_empty(),
+            "default config should configure at least one hotkey"
+        );
+        let platform = DaemonPlatform {
+            app_detector: Arc::new(NoopAppDetector),
+            sound: Arc::new(NoopSoundPlayer),
+            hotkeys,
+            permissions: Arc::new(DefaultPermissionsChecker),
+            clipboard: Arc::new(Mutex::new(NoopClipboard)),
+            platform_kind: PlatformKind::MacOs,
+        };
+        let runtime = DaemonRuntime::spawn(
+            store,
+            config,
+            platform,
+            Arc::new(NoopBackend),
+            DaemonRuntimeOptions {
+                enable_reload_watcher: false,
+                defer_hotkey_registration,
+                ..DaemonRuntimeOptions::default()
+            },
+        )
+        .await;
+        (runtime, dir)
+    }
+
+    async fn spawn_test_runtime(
+        hotkeys: Arc<RetryingHotkeyBackend>,
+    ) -> (DaemonRuntime, tempfile::TempDir) {
+        spawn_test_runtime_with_defer(hotkeys, false).await
+    }
+
+    #[tokio::test]
+    async fn defer_hotkey_registration_waits_for_ensure_and_unregisters_on_caller_thread() {
+        let hotkeys = Arc::new(RetryingHotkeyBackend::new(StubRegisterMode::Complete));
+        let (runtime, dir) = spawn_test_runtime_with_defer(Arc::clone(&hotkeys), true).await;
+        let handle = runtime.handle();
+        let mut events = handle.subscribe();
+
+        // Spawn must not register while deferred.
+        assert_eq!(hotkeys.attempts(), 0);
+
+        // Even a config reload changing hotkeys while deferred must not register early.
+        std::fs::write(
+            dir.path().join(".env"),
+            "PULSESCRIBE_TOGGLE_HOTKEY=cmd+shift+r\n",
+        )
+        .unwrap();
+        handle.reload_config();
+        tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                if matches!(events.recv().await, Ok(DaemonEvent::ConfigReloaded)) {
+                    break;
+                }
+            }
+        })
+        .await
+        .expect("ConfigReloaded event should arrive");
+        assert_eq!(hotkeys.attempts(), 0);
+
+        // Calling `ensure_hotkeys_registered` clears deferral and registers hotkeys.
+        handle.ensure_hotkeys_registered();
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while hotkeys.attempts() < 1 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("ensure_hotkeys_registered should register deferred hotkeys");
+        assert_eq!(hotkeys.attempts(), 1);
+        assert!(hotkeys.unregistered_threads().is_empty());
+
+        // Shutdown must unregister the active registration directly on the caller's thread.
+        let caller_thread = std::thread::current().id();
+        runtime.shutdown().await;
+        assert_eq!(hotkeys.unregistered_threads(), vec![caller_thread]);
+    }
+
+    #[tokio::test]
+    async fn ensure_hotkeys_registered_retries_partial_registration_until_complete() {
+        let hotkeys = Arc::new(RetryingHotkeyBackend::new(StubRegisterMode::Partial));
+        let (runtime, _dir) = spawn_test_runtime(Arc::clone(&hotkeys)).await;
+        let handle = runtime.handle();
+        assert_eq!(hotkeys.attempts(), 1);
+
+        // Partial registration retries when `ensure_hotkeys_registered` is called.
+        hotkeys.set_mode(StubRegisterMode::Complete);
+        handle.ensure_hotkeys_registered();
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while hotkeys.attempts() < 2 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("partial registration should retry");
+
+        // Once complete, further calls must be no-ops.
+        handle.ensure_hotkeys_registered();
+        let _ = handle.copy_last_transcript().await;
+        assert_eq!(hotkeys.attempts(), 2);
+
+        runtime.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn reload_config_retries_failed_registration_even_when_hotkeys_unchanged() {
+        let hotkeys = Arc::new(RetryingHotkeyBackend::new(
+            StubRegisterMode::FailInputMonitoring,
+        ));
+        let (runtime, _dir) = spawn_test_runtime(Arc::clone(&hotkeys)).await;
+        let handle = runtime.handle();
+        let mut events = handle.subscribe();
+        assert_eq!(hotkeys.attempts(), 1);
+
+        // Unchanged config reload still retries because prior registration failed (`None`).
+        hotkeys.set_mode(StubRegisterMode::Complete);
+        handle.reload_config();
+        tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                if matches!(events.recv().await, Ok(DaemonEvent::ConfigReloaded)) {
+                    break;
+                }
+            }
+        })
+        .await
+        .expect("ConfigReloaded event should arrive");
+        assert_eq!(hotkeys.attempts(), 2);
+
+        // While capturing hotkeys (even if fn-capture registration failed -> `None`),
+        // `ensure_hotkeys_registered` must not disturb capture.
+        hotkeys.set_mode(StubRegisterMode::FailInputMonitoring);
+        let capture = handle.start_hotkey_capture().await;
+        assert_eq!(capture, HotkeyCaptureStart::ReadyWithoutFn);
+        assert_eq!(hotkeys.attempts(), 3);
+        hotkeys.set_mode(StubRegisterMode::Complete);
+        handle.ensure_hotkeys_registered();
+        let _ = handle.copy_last_transcript().await;
+        assert_eq!(hotkeys.attempts(), 3);
+
+        runtime.shutdown().await;
     }
 }

@@ -297,7 +297,10 @@ pub fn run() -> i32 {
             initial_config,
             platform,
             Arc::new(backend.clone()),
-            DaemonRuntimeOptions::default(),
+            DaemonRuntimeOptions {
+                defer_hotkey_registration: cfg!(target_os = "macos"),
+                ..DaemonRuntimeOptions::default()
+            },
         )
         .await
     });
@@ -519,6 +522,9 @@ pub fn run() -> i32 {
 
     let exit_code = app.run_return(move |app_handle, event| match event {
         RunEvent::Ready => {
+            if let Some(state) = app_handle.try_state::<DesktopState>() {
+                state.daemon.ensure_hotkeys_registered();
+            }
             if open_onboarding_on_ready {
                 let _ = open_or_focus_window(app_handle, "onboarding");
             }

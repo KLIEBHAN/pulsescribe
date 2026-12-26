@@ -23,10 +23,10 @@ use objc2::runtime::AnyObject;
 use objc2::{define_class, msg_send, sel, AnyThread, DefinedClass, MainThreadOnly};
 use objc2_app_kit::{
     NSAttributedStringNSStringDrawing, NSBackingStoreType, NSBaselineOffsetAttributeName, NSButton,
-    NSCellImagePosition, NSColor, NSFont, NSFontAttributeName, NSFontWeight, NSFontWeightMedium,
-    NSFontWeightRegular, NSFontWeightSemibold, NSForegroundColorAttributeName, NSImage,
-    NSImageSymbolConfiguration, NSImageView, NSLineBreakMode, NSMutableParagraphStyle, NSPanel,
-    NSParagraphStyleAttributeName, NSScreen, NSTextAlignment, NSTextField, NSView,
+    NSCellImagePosition, NSColor, NSEvent, NSFont, NSFontAttributeName, NSFontWeight,
+    NSFontWeightMedium, NSFontWeightRegular, NSFontWeightSemibold, NSForegroundColorAttributeName,
+    NSImage, NSImageSymbolConfiguration, NSImageView, NSLineBreakMode, NSMutableParagraphStyle,
+    NSPanel, NSParagraphStyleAttributeName, NSScreen, NSTextAlignment, NSTextField, NSView,
     NSWindowCollectionBehavior, NSWindowStyleMask, NSWorkspace,
 };
 use objc2_core_foundation::{
@@ -59,8 +59,9 @@ use crate::model::{
 };
 use crate::{OverlayHandle, OverlaySink};
 
-/// Distance above the bottom edge of the active display (clears the macOS Dock).
-const OVERLAY_MARGIN_BOTTOM: f64 = 110.0;
+/// Distance above the bottom edge of the active display's visible area (Dock/menu bar excluded),
+/// matching `WINDOWS_MARGIN_BOTTOM_DIPS` on Windows.
+const OVERLAY_MARGIN_BOTTOM: f64 = 60.0;
 
 /// Floating level above normal and fullscreen windows (`kCGStatusWindowLevel` = 25).
 const OVERLAY_WINDOW_LEVEL: isize = 25;
@@ -1279,15 +1280,59 @@ fn styled_text(
     styled
 }
 
-fn active_screen_frame(mtm: MainThreadMarker) -> CGRect {
-    if let Some(screen) = NSScreen::mainScreen(mtm) {
-        return screen.frame();
+fn rect_contains_point(rect: CGRect, point: CGPoint, inclusive_max: bool) -> bool {
+    let max_x = rect.origin.x + rect.size.width;
+    let max_y = rect.origin.y + rect.size.height;
+    let in_x = if inclusive_max {
+        point.x >= rect.origin.x && point.x <= max_x
+    } else {
+        point.x >= rect.origin.x && point.x < max_x
+    };
+    let in_y = if inclusive_max {
+        point.y >= rect.origin.y && point.y <= max_y
+    } else {
+        point.y >= rect.origin.y && point.y < max_y
+    };
+    in_x && in_y
+}
+
+fn select_screen_visible_frame(
+    screens: &[(CGRect, CGRect)],
+    cursor: CGPoint,
+    main_visible_frame: Option<CGRect>,
+) -> CGRect {
+    if let Some((_, visible)) = screens
+        .iter()
+        .find(|(frame, _)| rect_contains_point(*frame, cursor, false))
+    {
+        return *visible;
     }
-    let screens = NSScreen::screens(mtm);
-    if !screens.is_empty() {
-        return screens.objectAtIndex(0).frame();
+    if let Some((_, visible)) = screens
+        .iter()
+        .find(|(frame, _)| rect_contains_point(*frame, cursor, true))
+    {
+        return *visible;
+    }
+    if let Some(visible) = main_visible_frame {
+        return visible;
+    }
+    if let Some((_, visible)) = screens.first() {
+        return *visible;
     }
     CGRect::new(CGPoint::new(0.0, 0.0), CGSize::new(1440.0, 900.0))
+}
+
+fn active_screen_frame(mtm: MainThreadMarker) -> CGRect {
+    let screens = NSScreen::screens(mtm);
+    let frames: Vec<(CGRect, CGRect)> = (0..screens.len())
+        .map(|i| {
+            let screen = screens.objectAtIndex(i);
+            (screen.frame(), screen.visibleFrame())
+        })
+        .collect();
+    let cursor = NSEvent::mouseLocation();
+    let main_visible = NSScreen::mainScreen(mtm).map(|screen| screen.visibleFrame());
+    select_screen_visible_frame(&frames, cursor, main_visible)
 }
 
 fn reduce_motion_enabled() -> bool {
@@ -1351,5 +1396,71 @@ mod tests {
 
         queue.push(OverlayCommand::InterimText("after-close".to_owned()));
         assert!(queue.drain().is_empty());
+    }
+
+    #[test]
+    fn select_screen_visible_frame_prefers_cursor_monitor_and_uses_visible_area() {
+        let primary_frame = CGRect::new(CGPoint::new(0.0, 0.0), CGSize::new(1440.0, 900.0));
+        let primary_visible = CGRect::new(CGPoint::new(0.0, 72.0), CGSize::new(1440.0, 803.0));
+        let secondary_frame = CGRect::new(CGPoint::new(1440.0, 0.0), CGSize::new(2560.0, 1440.0));
+        let secondary_visible = CGRect::new(CGPoint::new(1440.0, 0.0), CGSize::new(2560.0, 1415.0));
+        let screens = [
+            (primary_frame, primary_visible),
+            (secondary_frame, secondary_visible),
+        ];
+
+        // Cursor on secondary display picks secondary visibleFrame even when primary is mainScreen.
+        assert_eq!(
+            select_screen_visible_frame(
+                &screens,
+                CGPoint::new(2000.0, 500.0),
+                Some(primary_visible)
+            ),
+            secondary_visible
+        );
+
+        // Cursor on shared seam picks secondary display cleanly.
+        assert_eq!(
+            select_screen_visible_frame(
+                &screens,
+                CGPoint::new(1440.0, 500.0),
+                Some(primary_visible)
+            ),
+            secondary_visible
+        );
+
+        // Cursor on outer right edge still matches secondary display instead of falling back.
+        assert_eq!(
+            select_screen_visible_frame(
+                &screens,
+                CGPoint::new(4000.0, 500.0),
+                Some(primary_visible)
+            ),
+            secondary_visible
+        );
+
+        // Cursor on primary display returns visibleFrame (Dock excluded).
+        assert_eq!(
+            select_screen_visible_frame(&screens, CGPoint::new(500.0, 30.0), Some(primary_visible)),
+            primary_visible
+        );
+
+        // Cursor outside all monitors falls back to mainScreen visibleFrame, then screens[0], then default.
+        assert_eq!(
+            select_screen_visible_frame(
+                &screens,
+                CGPoint::new(-500.0, -500.0),
+                Some(primary_visible)
+            ),
+            primary_visible
+        );
+        assert_eq!(
+            select_screen_visible_frame(&screens, CGPoint::new(-500.0, -500.0), None),
+            primary_visible
+        );
+        assert_eq!(
+            select_screen_visible_frame(&[], CGPoint::new(0.0, 0.0), None),
+            CGRect::new(CGPoint::new(0.0, 0.0), CGSize::new(1440.0, 900.0))
+        );
     }
 }
