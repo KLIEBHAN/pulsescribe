@@ -37,6 +37,7 @@ mod ffi {
     }
 }
 
+use std::borrow::Cow;
 use std::ffi::{c_char, c_void, CStr, CString};
 use std::ptr::{self, NonNull};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -57,6 +58,24 @@ const VERSION_CODE_ULTRA: i32 = 1;
 
 /// Return code matching `psFluidCancelled` in `FluidBridge.swift`.
 const PS_FLUID_CANCELLED: i32 = -3;
+
+/// Minimum audio buffer length required by FluidAudio 0.18.4
+/// (`ASRConstants.minimumAudioDurationSeconds = 0.3`, 4 800 samples at 16 kHz).
+/// Non-empty buffers shorter than this threshold fail with `ASRError.invalidAudioData`.
+const COREML_MIN_SAMPLES: usize = (LOCAL_ASR_SAMPLE_RATE as usize * 3) / 10;
+
+/// Zero-pad non-empty clips shorter than [`COREML_MIN_SAMPLES`] so FluidAudio accepts quick
+/// utterances without throwing `ASRError.invalidAudioData`.
+fn pad_coreml_samples(trimmed: &[f32]) -> Cow<'_, [f32]> {
+    if trimmed.is_empty() || trimmed.len() >= COREML_MIN_SAMPLES {
+        Cow::Borrowed(trimmed)
+    } else {
+        let mut padded = Vec::with_capacity(COREML_MIN_SAMPLES);
+        padded.extend_from_slice(trimmed);
+        padded.resize(COREML_MIN_SAMPLES, 0.0);
+        Cow::Owned(padded)
+    }
+}
 
 // SAFETY: Invoked synchronously by Swift (`FluidBridge.swift`) during `ps_fluid_transcribe` with
 // `user_data` pointing to the caller's live `AtomicBool` cancel flag (or null).
@@ -196,7 +215,8 @@ impl LocalAsrEngine for CoreMlParakeetEngine {
             return Ok(String::new());
         }
 
-        let sample_count = i32::try_from(trimmed.len()).map_err(|_| {
+        let samples = pad_coreml_samples(trimmed);
+        let sample_count = i32::try_from(samples.len()).map_err(|_| {
             LocalAsrError::Inference("audio buffer exceeds maximum CoreML sample count".to_owned())
         })?;
 
@@ -208,14 +228,14 @@ impl LocalAsrEngine for CoreMlParakeetEngine {
         let mut text_ptr: *mut c_char = ptr::null_mut();
         let mut err_ptr: *mut c_char = ptr::null_mut();
         let cancel_ctx = std::ptr::from_ref(request.cancel_flag.as_ref()) as *mut c_void;
-        // SAFETY: `guard.0` is a valid live handle serialized by `self.handle`, `trimmed` points
+        // SAFETY: `guard.0` is a valid live handle serialized by `self.handle`, `samples` points
         // to `sample_count` readable `f32` samples, `cancel_ctx` points to `request.cancel_flag`
         // which outlives this synchronous call, and `text_ptr`/`err_ptr` are valid out-pointers.
         #[allow(unsafe_code)]
         let rc = unsafe {
             ffi::ps_fluid_transcribe(
                 guard.0.as_ptr(),
-                trimmed.as_ptr(),
+                samples.as_ptr(),
                 sample_count,
                 Some(fluid_cancel_cb),
                 cancel_ctx,
@@ -264,5 +284,37 @@ mod tests {
             matches!(err, LocalAsrError::Inference(_)),
             "expected Inference error, got {err:?}"
         );
+    }
+
+    #[test]
+    fn pad_coreml_samples_handles_empty_short_exact_and_longer_clips() {
+        assert_eq!(COREML_MIN_SAMPLES, 4_800);
+
+        // Empty slice stays borrowed and empty.
+        let empty = pad_coreml_samples(&[]);
+        assert!(matches!(empty, Cow::Borrowed(_)));
+        assert!(empty.is_empty());
+
+        // Short non-empty slice preserves prefix and zero-pads to 4 800 samples.
+        let short = [0.25_f32, -0.5, 0.75, 0.125];
+        let padded = pad_coreml_samples(&short);
+        assert!(matches!(padded, Cow::Owned(_)));
+        assert_eq!(padded.len(), COREML_MIN_SAMPLES);
+        assert_eq!(&padded[..short.len()], &short);
+        assert!(padded[short.len()..].iter().all(|&s| s == 0.0));
+
+        // Exact threshold slice is borrowed without allocation.
+        let exact = vec![0.1_f32; COREML_MIN_SAMPLES];
+        let exact_out = pad_coreml_samples(&exact);
+        assert!(matches!(exact_out, Cow::Borrowed(_)));
+        assert_eq!(exact_out.as_ptr(), exact.as_ptr());
+        assert_eq!(exact_out.len(), COREML_MIN_SAMPLES);
+
+        // Longer slice is borrowed without allocation.
+        let longer = vec![0.2_f32; COREML_MIN_SAMPLES + 320];
+        let longer_out = pad_coreml_samples(&longer);
+        assert!(matches!(longer_out, Cow::Borrowed(_)));
+        assert_eq!(longer_out.as_ptr(), longer.as_ptr());
+        assert_eq!(longer_out.len(), longer.len());
     }
 }
