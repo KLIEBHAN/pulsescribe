@@ -5,7 +5,7 @@ use pulsescribe_core::lock_unpoisoned;
 use pulsescribe_local_asr::{resolve_model_spec, DownloadProgress, LocalAsrError};
 use tokio::task::JoinHandle;
 
-use crate::config::{DaemonConfig, DaemonMode, LocalPreviewMode};
+use crate::config::{DaemonConfig, LocalPreviewMode};
 
 use super::local::LocalPreloadObserver;
 use super::{LiveBackendState, LiveDictationBackend};
@@ -157,7 +157,7 @@ impl LiveDictationBackend {
         if *self.inner.shutdown_tx.borrow() {
             return;
         }
-        if !config.uses_transcription() || config.mode != DaemonMode::Local {
+        if !config.uses_local_asr() {
             self.unload_local_model();
             return;
         }

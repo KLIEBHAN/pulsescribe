@@ -209,6 +209,7 @@ enum RuntimeCommand {
     SetLoading(Option<String>),
     FinishLoading,
     ReloadConfig,
+    ReloadConfigSync(oneshot::Sender<Option<DaemonConfig>>),
     RecordLastTranscript(String),
     CopyLastTranscript(oneshot::Sender<&'static str>),
     DeliveryFinished {
@@ -255,6 +256,8 @@ pub enum HotkeyCaptureStart {
     Busy,
 }
 
+type DaemonStatusSnapshot = (AppState, Option<String>, Option<DaemonStatusError>);
+
 /// Thread-safe, cheap-to-clone handle used by Tray, Native Overlay, Tauri WebView, and CLI to
 /// control and observe a running [`DaemonRuntime`].
 #[derive(Clone)]
@@ -262,6 +265,7 @@ pub struct DaemonHandle {
     cmd_tx: mpsc::UnboundedSender<RuntimeCommand>,
     event_bus: DaemonEventBus,
     state_rx: watch::Receiver<AppState>,
+    status_rx: watch::Receiver<DaemonStatusSnapshot>,
     config_rx: watch::Receiver<DaemonConfig>,
     history: Arc<HistoryStore>,
 }
@@ -277,6 +281,10 @@ impl DaemonHandle {
 
     pub fn state(&self) -> AppState {
         *self.state_rx.borrow()
+    }
+
+    pub fn status_snapshot(&self) -> (AppState, Option<String>, Option<DaemonStatusError>) {
+        self.status_rx.borrow().clone()
     }
 
     pub fn config(&self) -> DaemonConfig {
@@ -343,6 +351,21 @@ impl DaemonHandle {
         let _ = self.cmd_tx.send(RuntimeCommand::ReloadConfig);
     }
 
+    /// Trigger a configuration reload and wait until the reloaded [`DaemonConfig`] has been
+    /// applied to [`Self::config`]. Returns `None` immediately when a dictation run is active
+    /// (marking the reload pending) or if the runtime shuts down.
+    pub async fn reload_config_and_wait(&self) -> Option<DaemonConfig> {
+        let (tx, rx) = oneshot::channel();
+        if self
+            .cmd_tx
+            .send(RuntimeCommand::ReloadConfigSync(tx))
+            .is_err()
+        {
+            return None;
+        }
+        rx.await.ok().flatten()
+    }
+
     /// Store a transcript produced outside live dictation (e.g., audio-file transcription)
     /// so [`Self::copy_last_transcript`] can recover it without modifying the clipboard now.
     pub fn record_last_transcript(&self, text: impl Into<String>) {
@@ -392,6 +415,7 @@ impl DaemonRuntime {
         let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
         let (pipeline_tx, pipeline_rx) = mpsc::unbounded_channel();
         let (state_tx, state_rx) = watch::channel(AppState::Idle);
+        let (status_tx, status_rx) = watch::channel((AppState::Idle, None, None));
         let (config_tx, config_rx) = watch::channel(initial_config.clone());
 
         let history = Arc::new(HistoryStore::new(store.paths().config_dir()));
@@ -400,6 +424,7 @@ impl DaemonRuntime {
             cmd_tx: cmd_tx.clone(),
             event_bus: event_bus.clone(),
             state_rx,
+            status_rx,
             config_rx,
             history: Arc::clone(&history),
         };
@@ -514,6 +539,7 @@ impl DaemonRuntime {
             cmd_tx,
             pipeline_tx,
             state_tx,
+            status_tx,
             config_tx,
             history_tx: Some(history_tx),
             history_writer_task: Some(history_writer_task),
@@ -536,6 +562,8 @@ impl DaemonRuntime {
             idle_reset_task: None,
             reload_in_flight: false,
             reload_pending_after_flight: false,
+            reload_waiters: Vec::new(),
+            next_reload_waiters: Vec::new(),
             shutting_down: false,
         };
 
@@ -578,6 +606,7 @@ struct DaemonActor {
     cmd_tx: mpsc::UnboundedSender<RuntimeCommand>,
     pipeline_tx: mpsc::UnboundedSender<(u64, PipelineEvent)>,
     state_tx: watch::Sender<AppState>,
+    status_tx: watch::Sender<DaemonStatusSnapshot>,
     config_tx: watch::Sender<DaemonConfig>,
     history_tx: Option<mpsc::UnboundedSender<PendingHistoryEntry>>,
     history_writer_task: Option<JoinHandle<()>>,
@@ -601,6 +630,8 @@ struct DaemonActor {
     idle_reset_task: Option<JoinHandle<()>>,
     reload_in_flight: bool,
     reload_pending_after_flight: bool,
+    reload_waiters: Vec<oneshot::Sender<Option<DaemonConfig>>>,
+    next_reload_waiters: Vec<oneshot::Sender<Option<DaemonConfig>>>,
     shutting_down: bool,
 }
 
@@ -689,6 +720,24 @@ impl DaemonActor {
             RuntimeCommand::SetLoading(detail) => self.state_machine.on_loading_started(detail),
             RuntimeCommand::FinishLoading => self.state_machine.on_loading_finished(),
             RuntimeCommand::ReloadConfig => self.state_machine.on_config_reload_requested(),
+            RuntimeCommand::ReloadConfigSync(reply_tx) => {
+                if !self.state_machine.can_reload_config() {
+                    let _ = reply_tx.send(None);
+                    self.state_machine.on_config_reload_requested()
+                } else {
+                    let _ = self.state_machine.on_config_reload_requested();
+                    if self.shutting_down {
+                        let _ = reply_tx.send(None);
+                    } else if self.reload_in_flight {
+                        self.reload_pending_after_flight = true;
+                        self.next_reload_waiters.push(reply_tx);
+                    } else {
+                        self.reload_waiters.push(reply_tx);
+                        self.spawn_config_reload();
+                    }
+                    Vec::new()
+                }
+            }
             RuntimeCommand::RecordLastTranscript(text) => {
                 let mut d = lock_unpoisoned(&self.delivery);
                 d.record_last(text);
@@ -811,16 +860,26 @@ impl DaemonActor {
                 self.reload_in_flight = false;
                 if self.shutting_down {
                     self.reload_pending_after_flight = false;
+                    self.fail_reload_waiters();
                     Vec::new()
                 } else if self.state_machine.can_reload_config() {
-                    self.apply_reloaded_config(*new_cfg).await;
-                    if std::mem::take(&mut self.reload_pending_after_flight) {
+                    let applied = *new_cfg;
+                    self.apply_reloaded_config(applied.clone()).await;
+                    for waiter in self.reload_waiters.drain(..) {
+                        let _ = waiter.send(Some(applied.clone()));
+                    }
+                    if std::mem::take(&mut self.reload_pending_after_flight)
+                        || !self.next_reload_waiters.is_empty()
+                    {
+                        self.reload_waiters.append(&mut self.next_reload_waiters);
                         self.spawn_config_reload();
                     }
                     Vec::new()
                 } else {
-                    // A dictation started while `.env` was loading; defer reload until Idle.
+                    // A dictation started while `.env` was loading; defer reload until Idle and
+                    // release waiters immediately so callers never block on an active dictation.
                     self.reload_pending_after_flight = false;
+                    self.fail_reload_waiters();
                     self.state_machine.on_config_reload_requested()
                 }
             }
@@ -934,6 +993,23 @@ impl DaemonActor {
         for action in actions {
             match action {
                 DaemonAction::PublishEvent(event) => {
+                    if let DaemonEvent::StateChanged {
+                        state,
+                        detail,
+                        error,
+                        ..
+                    } = &event
+                    {
+                        let next = (*state, detail.clone(), error.clone());
+                        let _ = self.status_tx.send_if_modified(|current| {
+                            if *current != next {
+                                *current = next;
+                                true
+                            } else {
+                                false
+                            }
+                        });
+                    }
                     self.event_bus.publish(event);
                 }
                 DaemonAction::PlaySound(sound) => {
@@ -1223,6 +1299,16 @@ impl DaemonActor {
         }
     }
 
+    fn fail_reload_waiters(&mut self) {
+        for waiter in self
+            .reload_waiters
+            .drain(..)
+            .chain(self.next_reload_waiters.drain(..))
+        {
+            let _ = waiter.send(None);
+        }
+    }
+
     fn spawn_config_reload(&mut self) {
         self.reload_in_flight = true;
         let store = Arc::clone(&self.store);
@@ -1405,6 +1491,7 @@ impl DaemonActor {
     async fn cleanup_on_shutdown(&mut self) -> Option<Box<dyn HotkeyRegistration>> {
         self.shutting_down = true;
         self.reload_pending_after_flight = false;
+        self.fail_reload_waiters();
 
         let actions = self.state_machine.on_cancel();
         self.execute_actions(actions).await;
@@ -1735,6 +1822,82 @@ mod tests {
         handle.ensure_hotkeys_registered();
         let _ = handle.copy_last_transcript().await;
         assert_eq!(hotkeys.attempts(), 3);
+
+        runtime.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn reload_config_and_wait_updates_config_synchronously_and_defers_during_dictation() {
+        let hotkeys = Arc::new(RetryingHotkeyBackend::new(StubRegisterMode::Complete));
+        let (runtime, dir) = spawn_test_runtime(Arc::clone(&hotkeys)).await;
+        let handle = runtime.handle();
+
+        // Update `.env` and await synchronous reload: `handle.config()` must already reflect it.
+        std::fs::write(
+            dir.path().join(".env"),
+            "PULSESCRIBE_MODE=local\nPULSESCRIBE_LOCAL_MODEL=large-v3-turbo\n",
+        )
+        .unwrap();
+        let reloaded =
+            tokio::time::timeout(Duration::from_secs(2), handle.reload_config_and_wait())
+                .await
+                .expect("reload_config_and_wait should resolve promptly")
+                .expect("reload_config_and_wait should return updated config when idle");
+        assert_eq!(reloaded.mode, crate::config::DaemonMode::Local);
+        assert_eq!(reloaded.model.as_deref(), Some("large-v3-turbo"));
+        assert_eq!(handle.config(), reloaded);
+
+        // Status snapshot tracks loading detail and clears back to Idle.
+        handle.set_loading(Some("Downloading canary-1b-v2 (42%)".into()));
+        let mut events = handle.subscribe();
+        let _ = tokio::time::timeout(Duration::from_secs(2), async {
+            while handle.status_snapshot().0 != AppState::Loading {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await;
+        let (st, detail, err) = handle.status_snapshot();
+        assert_eq!(st, AppState::Loading);
+        assert_eq!(detail.as_deref(), Some("Downloading canary-1b-v2 (42%)"));
+        assert_eq!(err, None);
+        handle.finish_loading();
+        let _ = tokio::time::timeout(Duration::from_secs(2), async {
+            while handle.state() != AppState::Idle {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await;
+
+        // During an active dictation, `reload_config_and_wait` returns `None` immediately without
+        // blocking, and cancelling the dictation flushes the deferred reload.
+        handle.start_recording();
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while handle.state() != AppState::Listening {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("should enter Listening");
+
+        std::fs::write(dir.path().join(".env"), "PULSESCRIBE_MODE=groq\n").unwrap();
+        let deferred =
+            tokio::time::timeout(Duration::from_secs(2), handle.reload_config_and_wait())
+                .await
+                .expect("deferred reload_config_and_wait must not block");
+        assert_eq!(deferred, None);
+        assert_eq!(handle.config().mode, crate::config::DaemonMode::Local);
+
+        handle.cancel();
+        tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                if matches!(events.recv().await, Ok(DaemonEvent::ConfigReloaded)) {
+                    break;
+                }
+            }
+        })
+        .await
+        .expect("deferred reload should flush on cancel");
+        assert_eq!(handle.config().mode, crate::config::DaemonMode::Groq);
 
         runtime.shutdown().await;
     }
