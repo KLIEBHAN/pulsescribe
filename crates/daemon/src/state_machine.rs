@@ -398,6 +398,33 @@ impl DaemonStateMachine {
         actions
     }
 
+    /// Transition `Listening`/`Recording` -> `Transcribing` when batch capture stops automatically
+    /// at the maximum recording duration so the captured audio is transcribed instead of wedged.
+    pub fn on_capture_limit_reached(&mut self, run_id: u64) -> Vec<DaemonAction> {
+        if !self.is_capturing() {
+            return Vec::new();
+        }
+        let Some(run) = self.active_run.as_ref() else {
+            return Vec::new();
+        };
+        if run.run_id != run_id || run.delivering {
+            return Vec::new();
+        }
+
+        self.hold_state.reset();
+
+        let mut actions = Vec::new();
+        actions.push(DaemonAction::PlaySound(SoundName::Stop));
+        self.transition_to(
+            AppState::Transcribing,
+            Some("Recording limit reached (10 min)".to_owned()),
+            None,
+            &mut actions,
+        );
+        self.replace_watchdog(self.timings.transcribing_timeout, &mut actions);
+        actions
+    }
+
     /// Publish live streaming interim text if it belongs to the active run.
     pub fn on_interim_text(&mut self, run_id: u64, text: String) -> Vec<DaemonAction> {
         let Some(run) = self.active_run.as_ref() else {
@@ -444,8 +471,9 @@ impl DaemonStateMachine {
 
     /// Transition `Transcribing` -> `Refining` before calling the LLM refinement provider.
     ///
-    /// `watchdog_timeout` replaces the running stall watchdog when the request may legitimately
-    /// take longer than the configured timeout (long audio recordings).
+    /// Always refreshes the stall watchdog so slow transcription followed by normal refinement
+    /// cannot exhaust the post-stop transcription budget. `watchdog_timeout` extends the window
+    /// further when a request may legitimately take longer (long audio recordings).
     pub fn on_refining_started(
         &mut self,
         run_id: u64,
@@ -458,9 +486,8 @@ impl DaemonStateMachine {
             return Vec::new();
         }
         let mut actions = Vec::new();
-        if let Some(timeout) = watchdog_timeout {
-            self.replace_watchdog(timeout, &mut actions);
-        }
+        let timeout = watchdog_timeout.unwrap_or(self.timings.transcribing_timeout);
+        self.replace_watchdog(timeout, &mut actions);
         self.transition_to(AppState::Refining, None, None, &mut actions);
         actions
     }
@@ -1050,6 +1077,74 @@ mod tests {
         assert_eq!(sm.state(), AppState::Refining);
         let _ = sm.on_watchdog_timeout(run_id, token);
         assert_eq!(sm.state(), AppState::Error);
+    }
+
+    #[test]
+    fn text_refinement_without_explicit_timeout_refreshes_watchdog_token() {
+        let mut sm = DaemonStateMachine::new(DaemonTimings::default());
+        let _ = sm.on_hotkey(HotkeyEvent::Toggle, None);
+        let run_id = sm.active_run().unwrap().run_id;
+        let _ = sm.on_capture_started(run_id);
+        let _ = sm.on_hotkey(HotkeyEvent::Toggle, None);
+        let old_token = sm.active_run().unwrap().watchdog_token;
+
+        let actions = sm.on_refining_started(run_id, None);
+        let new_token = sm.active_run().unwrap().watchdog_token;
+        assert_eq!(sm.state(), AppState::Refining);
+        assert_ne!(new_token, old_token);
+        assert!(actions.contains(&DaemonAction::ScheduleWatchdog {
+            run_id,
+            token: new_token,
+            timeout: sm.timings.transcribing_timeout,
+        }));
+
+        // Old transcription watchdog token is ignored; the refreshed token fires as expected.
+        assert!(sm.on_watchdog_timeout(run_id, old_token).is_empty());
+        assert_eq!(sm.state(), AppState::Refining);
+        let _ = sm.on_watchdog_timeout(run_id, new_token);
+        assert_eq!(sm.state(), AppState::Error);
+    }
+
+    #[test]
+    fn capture_limit_reached_transitions_to_transcribing_and_delivers_transcript() {
+        let mut sm = DaemonStateMachine::default();
+        let _ = sm.on_start_recording(Some("Mail".into()));
+        let run_id = sm.active_run().unwrap().run_id;
+        let _ = sm.on_capture_started(run_id);
+        let _ = sm.on_speech_detected(run_id);
+        assert_eq!(sm.state(), AppState::Recording);
+
+        // Wrong run_id is ignored.
+        assert!(sm.on_capture_limit_reached(run_id + 1).is_empty());
+        assert_eq!(sm.state(), AppState::Recording);
+
+        let limit_actions = sm.on_capture_limit_reached(run_id);
+        assert_eq!(sm.state(), AppState::Transcribing);
+        assert!(limit_actions.contains(&DaemonAction::PlaySound(SoundName::Stop)));
+        assert!(limit_actions.iter().any(|a| matches!(
+            a,
+            DaemonAction::ScheduleWatchdog { run_id: r, .. } if *r == run_id
+        )));
+        assert!(limit_actions.iter().any(|a| matches!(
+            a,
+            DaemonAction::PublishEvent(DaemonEvent::StateChanged {
+                state: AppState::Transcribing,
+                detail: Some(d),
+                ..
+            }) if d.contains("10 min")
+        )));
+
+        // Duplicate CaptureLimitReached while already Transcribing is ignored.
+        assert!(sm.on_capture_limit_reached(run_id).is_empty());
+
+        // Subsequent TranscriptReady succeeds instead of being dropped.
+        let ready = sm.on_transcript_ready(run_id, "Zehn Minuten Diktat".into(), Some(1.5));
+        assert!(ready.contains(&DaemonAction::DeliverTranscript {
+            run_id,
+            text: "Zehn Minuten Diktat".into(),
+            target_app: Some("Mail".into()),
+            duration_secs: Some(1.5),
+        }));
     }
 
     #[test]
