@@ -216,7 +216,7 @@ Only evaluated when neither `PULSESCRIBE_TOGGLE_HOTKEY` nor `PULSESCRIBE_HOLD_HO
 | `PULSESCRIBE_SOUND`                | `true`, `false`    | `true`            | Play audio feedback cues on start/stop                                                                |
 | `PULSESCRIBE_AUTO_PASTE`           | `true`, `false`    | `true`            | Paste transcript into focused app (`⌘V` / `Ctrl+V`); when `false`, copies to clipboard only           |
 | `PULSESCRIBE_SHOW_RTF`             | `true`, `false`    | `false`           | Show elapsed transcription duration in seconds in completion feedback (e.g. `Transcript pasted · 1.2 s`) |
-| `PULSESCRIBE_TRANSCRIBING_TIMEOUT` | `5`–`300` seconds  | `45`              | Watchdog timeout for stuck transcribing/refining states                                               |
+| `PULSESCRIBE_TRANSCRIBING_TIMEOUT` | `5`–`300` seconds  | `45`              | Watchdog timeout for stuck transcribing/refining states; non-streaming transcription also gets the recording length on top |
 | `PULSESCRIBE_DEBUG`                | `true`, `false`    | `false`           | CLI (`pulsescribe`): enable verbose debug logging                                                     |
 | `PULSESCRIBE_CONFIG_DIR`           | Directory path     | `~/.pulsescribe`  | Desktop app only: override config base directory (headless `pulsescribe-daemon` accepts `--config-dir`) |
 

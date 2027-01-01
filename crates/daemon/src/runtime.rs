@@ -57,6 +57,13 @@ pub enum PipelineEvent {
         detail: Option<String>,
         update_detail: bool,
     },
+    /// Batch transcription of a recording of length `audio` begins; long recordings legitimately
+    /// take longer than the configured stall timeout.
+    TranscriptionStarted {
+        audio: Duration,
+    },
+    /// The refine model returned no text; the unrefined transcript follows in `TranscriptReady`.
+    TextRefinementFailed,
     /// `watchdog_timeout` extends the stall watchdog for requests that may take longer.
     RefiningStarted {
         watchdog_timeout: Option<Duration>,
@@ -919,6 +926,13 @@ impl DaemonActor {
             } => self
                 .state_machine
                 .on_model_download_progress(run_id, detail, update_detail),
+            PipelineEvent::TranscriptionStarted { audio } => {
+                self.state_machine.on_transcription_started(run_id, audio)
+            }
+            PipelineEvent::TextRefinementFailed => {
+                self.state_machine.on_text_refinement_failed(run_id);
+                Vec::new()
+            }
             PipelineEvent::RefiningStarted { watchdog_timeout } => self
                 .state_machine
                 .on_refining_started(run_id, watchdog_timeout),
@@ -1240,6 +1254,7 @@ impl DaemonActor {
                         // unless that failed and the configured provider transcribed instead.
                         let run = self.state_machine.active_run();
                         let refine_failed = run.is_some_and(|run| run.refine_failure.is_some());
+                        let text_unrefined = run.is_some_and(|run| run.text_refinement_failed);
                         let audio_mode = run
                             .map(|run| run.recording_mode)
                             .filter(|mode| mode.is_audio_clipboard() && !refine_failed);
@@ -1251,7 +1266,9 @@ impl DaemonActor {
                                     .to_owned(),
                             ),
                             language: self.config.language.clone(),
-                            refined: !refine_failed && (self.config.refine || audio_mode.is_some()),
+                            refined: !refine_failed
+                                && !text_unrefined
+                                && (self.config.refine || audio_mode.is_some()),
                             target_app,
                         });
                     }

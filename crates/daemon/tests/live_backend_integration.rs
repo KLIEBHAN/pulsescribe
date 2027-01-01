@@ -1261,6 +1261,82 @@ async fn premature_deepgram_close_silent_batch_and_local_cancel_drain() {
     }
 }
 
+/// Needs `delay` for every recording, like a slow CPU model.
+struct SlowLocalEngine {
+    delay: Duration,
+}
+
+impl LocalTranscriber for SlowLocalEngine {
+    fn transcribe(&self, _request: LocalTranscriptionRequest) -> Result<String, DaemonStatusError> {
+        std::thread::sleep(self.delay);
+        Ok("Langes Diktat".to_owned())
+    }
+}
+
+#[tokio::test]
+async fn watchdog_allows_long_recordings_more_time_to_transcribe() {
+    let mut config = DaemonConfig {
+        mode: DaemonMode::Local,
+        local_preview: LocalPreviewMode::Off,
+        ..DaemonConfig::default()
+    };
+    config.timings.transcribing_timeout = Duration::from_millis(300);
+
+    // 4 s of speech, transcribed faster than real time but slower than the bare timeout.
+    let mut harness = LiveTestHarness::builder(config)
+        .audio(Arc::new(FakeAudioFactory::speech(16_000, 64_000, 1)))
+        .local(Arc::new(SlowLocalEngine {
+            delay: Duration::from_millis(900),
+        }))
+        .spawn()
+        .await;
+
+    harness.handle.start_recording();
+    harness.wait_state(AppState::Recording).await;
+    harness.handle.stop_recording();
+    assert_eq!(harness.wait_transcript().await.0, "Langes Diktat");
+    harness.shutdown().await;
+}
+
+#[tokio::test]
+async fn history_marks_text_as_refined_only_when_refinement_succeeded() {
+    let (refine_url, _req_rx) = spawn_http_mock(MockHttpResponse::ok_json(
+        r#"{"choices":[{"message":{"content":"Hallo Welt."}}]}"#,
+    ))
+    .await;
+    for (url, text, refined) in [
+        (refine_url, "Hallo Welt.", true),
+        (unreachable_url().await, "hallo welt", false),
+    ] {
+        let config = DaemonConfig {
+            mode: DaemonMode::Local,
+            local_preview: LocalPreviewMode::Off,
+            refine: true,
+            refine_provider: Some("groq".to_owned()),
+            ..DaemonConfig::default()
+        }
+        .with_provider_env("GROQ_API_KEY", "gsk-mock-groq");
+        let mut harness = LiveTestHarness::builder(config)
+            .local(Arc::new(FakeLocalEngine::fixed("hallo welt")))
+            .endpoints(ProviderEndpoints {
+                refine_base_url: Some(url),
+                ..ProviderEndpoints::default()
+            })
+            .spawn()
+            .await;
+
+        harness.handle.start_recording();
+        harness.wait_state(AppState::Recording).await;
+        harness.handle.stop_recording();
+        assert_eq!(harness.wait_transcript().await.0, text);
+        harness.shutdown().await;
+
+        let history = harness.history(5);
+        assert_eq!(history.len(), 1);
+        assert_eq!(history[0].refined, refined, "text: {text}");
+    }
+}
+
 type PreloadRecordList = Arc<Mutex<Vec<(Option<String>, Option<String>)>>>;
 
 struct TrackingPreloadEngine {

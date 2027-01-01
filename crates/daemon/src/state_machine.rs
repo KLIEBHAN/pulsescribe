@@ -41,6 +41,8 @@ pub struct ActiveRun {
     pub watchdog_token: u64,
     /// Set when the configured provider transcribes a recording the refine model could not process.
     pub refine_failure: Option<RefineFailure>,
+    /// Set when text refinement failed and the original transcript is delivered instead.
+    pub text_refinement_failed: bool,
 }
 
 impl ActiveRun {
@@ -469,6 +471,32 @@ impl DaemonStateMachine {
         actions
     }
 
+    /// Restart the stall watchdog when batch transcription of a recording of length `audio` begins.
+    ///
+    /// Grants the recording's own length on top of the configured timeout: the watchdog discards
+    /// the recording, so it must not fire while a long one is still being transcribed.
+    pub fn on_transcription_started(&mut self, run_id: u64, audio: Duration) -> Vec<DaemonAction> {
+        let Some(run) = self.active_run.as_ref() else {
+            return Vec::new();
+        };
+        if run.run_id != run_id || self.state != AppState::Transcribing || run.delivering {
+            return Vec::new();
+        }
+        let mut actions = Vec::new();
+        self.replace_watchdog(
+            self.timings.transcribing_timeout.saturating_add(audio),
+            &mut actions,
+        );
+        actions
+    }
+
+    /// Remember that `run_id` delivers its original transcript because text refinement failed.
+    pub fn on_text_refinement_failed(&mut self, run_id: u64) {
+        if let Some(run) = self.active_run.as_mut().filter(|run| run.run_id == run_id) {
+            run.text_refinement_failed = true;
+        }
+    }
+
     /// Transition `Transcribing` -> `Refining` before calling the LLM refinement provider.
     ///
     /// Always refreshes the stall watchdog so slow transcription followed by normal refinement
@@ -894,6 +922,7 @@ impl DaemonStateMachine {
             started_by_secondary,
             watchdog_token: 0,
             refine_failure: None,
+            text_refinement_failed: false,
         });
 
         let mut actions = Vec::new();
@@ -1110,6 +1139,32 @@ mod tests {
         assert_eq!(sm.state(), AppState::Refining);
         let _ = sm.on_watchdog_timeout(run_id, new_token);
         assert_eq!(sm.state(), AppState::Error);
+    }
+
+    #[test]
+    fn transcription_start_extends_the_watchdog_by_the_recording_length() {
+        let mut sm = DaemonStateMachine::new(DaemonTimings::default());
+        let _ = sm.on_start_recording(None);
+        let run_id = sm.active_run().unwrap().run_id;
+        let _ = sm.on_capture_started(run_id);
+        let audio = Duration::from_secs(600);
+        assert!(sm.on_transcription_started(run_id, audio).is_empty());
+
+        let _ = sm.on_stop_recording();
+        let old_token = sm.active_run().unwrap().watchdog_token;
+        assert!(sm.on_transcription_started(run_id + 1, audio).is_empty());
+        let actions = sm.on_transcription_started(run_id, audio);
+        let token = sm.active_run().unwrap().watchdog_token;
+        assert_eq!(
+            actions,
+            vec![DaemonAction::ScheduleWatchdog {
+                run_id,
+                token,
+                timeout: sm.timings.transcribing_timeout + audio,
+            }]
+        );
+        assert!(sm.on_watchdog_timeout(run_id, old_token).is_empty());
+        assert_eq!(sm.state(), AppState::Transcribing);
     }
 
     #[test]
