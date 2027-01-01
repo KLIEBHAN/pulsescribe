@@ -392,6 +392,25 @@ function renderTopbarActions() {
   }
 }
 
+// Redraws only what depends on the daemon state.
+function renderDaemonControls() {
+  if (state.route === "onboarding" && state.onboardingStep === "test_dictation") render();
+  else renderTopbarActions();
+}
+
+async function refreshHistory() {
+  if (state.route !== "history") return;
+  state.history = await invoke("get_history", { limit: HISTORY_LOAD_LIMIT });
+  if (state.route !== "history") return;
+  const listHost = document.getElementById("history-list");
+  if (listHost) {
+    renderHistoryList(listHost);
+    renderTopbarActions();
+  } else {
+    render();
+  }
+}
+
 export function render() {
   endHotkeyCapture();
   renderTopbarActions();
@@ -534,24 +553,14 @@ export async function bootstrap() {
         updateDaemonBadge();
       }
       if (state.route === "history" && payload.type === "transcript_delivered") {
-        state.history = await invoke("get_history", { limit: HISTORY_LOAD_LIMIT });
-        if (state.route !== "history") return;
-        const listHost = document.getElementById("history-list");
-        if (listHost) {
-          renderHistoryList(listHost);
-          renderTopbarActions();
-        } else {
-          render();
-        }
+        await refreshHistory();
       } else if (seq === state.daemonEventSeq) {
-        if (state.route === "onboarding" && state.onboardingStep === "test_dictation") {
-          render();
-        } else {
-          renderTopbarActions();
-        }
+        renderDaemonControls();
       }
     }
   }));
+
+  await listen("pulsescribe://history-changed", () => runSafe(refreshHistory));
 
   await listen("pulsescribe://model-download-progress", (ev) => {
     const p = ev.payload;

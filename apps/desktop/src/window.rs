@@ -24,6 +24,10 @@ pub const CONFIRM_CLOSE_EVENT: &str = "pulsescribe://confirm-close";
 /// Event name pushed to the lazy WebView for live daemon status/transcript/audio updates.
 pub const DAEMON_EVENT: &str = "pulsescribe://daemon-event";
 
+/// Tells the WebView that an audio file added a transcript to the history. Dictations report it with
+/// [`DAEMON_EVENT`].
+pub const HISTORY_CHANGED_EVENT: &str = "pulsescribe://history-changed";
+
 /// Event name pushed to the lazy WebView during local model downloads.
 pub const MODEL_DOWNLOAD_PROGRESS_EVENT: &str = "pulsescribe://model-download-progress";
 

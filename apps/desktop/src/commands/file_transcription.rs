@@ -12,7 +12,8 @@ use tauri_plugin_dialog::DialogExt;
 
 use crate::state::DesktopState;
 use crate::window::{
-    emit_to_transcribe_if_open, FILE_TRANSCRIPTION_PROGRESS_EVENT, TRANSCRIBE_WINDOW_LABEL,
+    emit_to_main_if_open, emit_to_transcribe_if_open, FILE_TRANSCRIPTION_PROGRESS_EVENT,
+    HISTORY_CHANGED_EVENT, TRANSCRIBE_WINDOW_LABEL,
 };
 
 use super::get_theme_preference;
@@ -232,6 +233,7 @@ pub async fn transcribe_audio_file(
                     );
                 })
                 .await;
+                emit_to_main_if_open(&app, HISTORY_CHANGED_EVENT, &());
             }
 
             Ok(FileTranscriptionResponse {
