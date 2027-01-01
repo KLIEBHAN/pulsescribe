@@ -4,6 +4,7 @@ import { invoke } from "./api.js";
 import { localizeHotkeyMessage, t } from "./i18n.js";
 import {
   ONBOARDING_STEP_IDS,
+  adoptSettings,
   appCallbacks,
   buildOnboardingGoalPatch,
   state,
@@ -210,8 +211,7 @@ export function renderOnboardingView() {
             if (step === "choose_goal") {
               const patch = buildOnboardingGoalPatch(state.onboardingChoice, state.settings);
               if (patch) {
-                state.settings = await invoke("save_settings", { patch });
-                if (!state.dirtySettings) state.draft = structuredClone(state.settings);
+                adoptSettings(await invoke("save_settings", { patch }));
               }
             } else if (step === "hotkey") {
               const toggleVal = state.onboardingHotkeys.toggle;
@@ -236,16 +236,15 @@ export function renderOnboardingView() {
                 appCallbacks.render();
                 return;
               }
-              state.settings = await invoke("save_settings", {
+              adoptSettings(await invoke("save_settings", {
                 patch: {
                   toggle_hotkey: toggleVal,
                   hold_hotkey: holdVal,
                   api_keys: {},
                 },
-              });
+              }));
               state.onboardingHotkeyValidation = { toggle: null, hold: null };
               state.dirtyOnboardingHotkeys = false;
-              if (!state.dirtySettings) state.draft = structuredClone(state.settings);
             }
             await setOnboardingStepAction(ONBOARDING_STEP_IDS[currentIdx + 1]);
           }),

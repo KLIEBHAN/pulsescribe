@@ -181,10 +181,30 @@ export const state = {
   dirtyOnboardingHotkeys: false,
   testModeEnabled: false,
   dirtySettings: false,
+  savingSettings: false,
   settingsRev: 0,
   promptsRev: 0,
   vocabRev: 0,
 };
+
+// Takes over the settings as they are saved now. The save bar writes the whole draft, so its unedited
+// fields have to follow changes made elsewhere (setup wizard, model page, `.env`). Edited fields
+// differ from `base`, the values the draft started from.
+export function adoptSettings(next, base = state.settings) {
+  // A save in progress brings its own result.
+  if (state.savingSettings) return;
+  state.settings = next;
+  if (!state.dirtySettings || !state.draft || !base) {
+    state.draft = structuredClone(next);
+    return;
+  }
+  for (const [key, value] of Object.entries(next)) {
+    // Objects describe the saved API keys, whose edits are kept outside the draft.
+    if (typeof value === "object" || state.draft[key] === base[key]) {
+      state.draft[key] = structuredClone(value);
+    }
+  }
+}
 
 export function isWindows() {
   return state.app?.platform === "windows";

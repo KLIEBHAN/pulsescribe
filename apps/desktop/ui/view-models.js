@@ -2,7 +2,7 @@
 
 import { invoke } from "./api.js";
 import { t } from "./i18n.js";
-import { STREAMING_PREVIEW_ENGINE, appCallbacks, state } from "./ui-state.js";
+import { STREAMING_PREVIEW_ENGINE, adoptSettings, appCallbacks, state } from "./ui-state.js";
 import {
   clearError,
   confirmAction,
@@ -169,12 +169,10 @@ export function renderModelsView() {
             className: "btn btn-sm",
             text: t("models.useModel"),
             onClick: () => runSafe(async () => {
-              state.settings = await invoke("save_settings", {
+              adoptSettings(await invoke("save_settings", {
                 patch: { mode: "local", local_model: m.id, api_keys: {} },
-              });
-              if (!state.dirtySettings) {
-                state.draft = structuredClone(state.settings);
-              } else if (state.draft) {
+              }));
+              if (state.draft) {
                 state.draft.mode = "local";
                 state.draft.local_model = m.id;
               }
