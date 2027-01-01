@@ -306,7 +306,17 @@ pub(super) async fn run_session(
         )
         .await
         {
-            Some((refined, _)) => refined,
+            Some((text, refined)) => {
+                if !refined {
+                    emit_if_active(
+                        &event_tx,
+                        &cancelled_rx,
+                        run_id,
+                        PipelineEvent::TextRefinementFailed,
+                    );
+                }
+                text
+            }
             None => return, // Cancelled mid-refinement.
         }
     } else {

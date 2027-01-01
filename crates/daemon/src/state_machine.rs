@@ -41,6 +41,8 @@ pub struct ActiveRun {
     pub watchdog_token: u64,
     /// Set when the configured provider transcribes a recording the refine model could not process.
     pub refine_failure: Option<RefineFailure>,
+    /// Set when text refinement failed and the original transcript is delivered instead.
+    pub text_refinement_failed: bool,
 }
 
 impl ActiveRun {
@@ -488,6 +490,13 @@ impl DaemonStateMachine {
         actions
     }
 
+    /// Remember that `run_id` delivers its original transcript because text refinement failed.
+    pub fn on_text_refinement_failed(&mut self, run_id: u64) {
+        if let Some(run) = self.active_run.as_mut().filter(|run| run.run_id == run_id) {
+            run.text_refinement_failed = true;
+        }
+    }
+
     /// Transition `Transcribing` -> `Refining` before calling the LLM refinement provider.
     ///
     /// Always refreshes the stall watchdog so slow transcription followed by normal refinement
@@ -913,6 +922,7 @@ impl DaemonStateMachine {
             started_by_secondary,
             watchdog_token: 0,
             refine_failure: None,
+            text_refinement_failed: false,
         });
 
         let mut actions = Vec::new();

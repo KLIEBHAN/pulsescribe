@@ -1298,6 +1298,45 @@ async fn watchdog_allows_long_recordings_more_time_to_transcribe() {
     harness.shutdown().await;
 }
 
+#[tokio::test]
+async fn history_marks_text_as_refined_only_when_refinement_succeeded() {
+    let (refine_url, _req_rx) = spawn_http_mock(MockHttpResponse::ok_json(
+        r#"{"choices":[{"message":{"content":"Hallo Welt."}}]}"#,
+    ))
+    .await;
+    for (url, text, refined) in [
+        (refine_url, "Hallo Welt.", true),
+        (unreachable_url().await, "hallo welt", false),
+    ] {
+        let config = DaemonConfig {
+            mode: DaemonMode::Local,
+            local_preview: LocalPreviewMode::Off,
+            refine: true,
+            refine_provider: Some("groq".to_owned()),
+            ..DaemonConfig::default()
+        }
+        .with_provider_env("GROQ_API_KEY", "gsk-mock-groq");
+        let mut harness = LiveTestHarness::builder(config)
+            .local(Arc::new(FakeLocalEngine::fixed("hallo welt")))
+            .endpoints(ProviderEndpoints {
+                refine_base_url: Some(url),
+                ..ProviderEndpoints::default()
+            })
+            .spawn()
+            .await;
+
+        harness.handle.start_recording();
+        harness.wait_state(AppState::Recording).await;
+        harness.handle.stop_recording();
+        assert_eq!(harness.wait_transcript().await.0, text);
+        harness.shutdown().await;
+
+        let history = harness.history(5);
+        assert_eq!(history.len(), 1);
+        assert_eq!(history[0].refined, refined, "text: {text}");
+    }
+}
+
 type PreloadRecordList = Arc<Mutex<Vec<(Option<String>, Option<String>)>>>;
 
 struct TrackingPreloadEngine {
