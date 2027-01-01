@@ -275,10 +275,11 @@ pub fn macos_hotkeys_conflict(hotkey_a: Option<&str>, hotkey_b: Option<&str>) ->
 
 /// Return whether a macOS hotkey requires Quartz Input Monitoring permission.
 ///
-/// Hold hotkeys always require Input Monitoring; special toggle keys (`fn`, `capslock`,
-/// `caps_lock`) do as well because Carbon cannot register them globally.
+/// Hold hotkeys always require Input Monitoring; toggle hotkeys on `fn` or `capslock` do as well,
+/// with or without modifiers, because the backend listens to these keys with a `CGEventTap`.
 pub fn requires_input_monitoring(kind: HotkeyKind, normalized_hotkey: &str) -> bool {
-    kind == HotkeyKind::Hold || matches!(normalized_hotkey, "fn" | "capslock" | "caps_lock")
+    let key = normalized_hotkey.rsplit('+').next().unwrap_or_default();
+    kind == HotkeyKind::Hold || matches!(key.trim(), "fn" | "capslock" | "caps_lock")
 }
 
 /// Validate a proposed macOS hotkey change using injected current state and a Carbon
@@ -654,6 +655,21 @@ mod tests {
                 input_monitoring_allowed: false,
                 carbon_ok: true,
                 expected_normalized: "capslock",
+                expected_level: HotkeyValidationLevel::Error,
+                expected_message: Some(
+                    "This hotkey needs Input Monitoring (System Settings → Privacy & Security).",
+                ),
+            },
+            Case {
+                name: "special-toggle-with-modifier-requires-input-monitoring",
+                kind: HotkeyKind::Toggle,
+                hotkey: "shift+capslock",
+                toggle_current: "f19",
+                hold_current: "",
+                replace_other: false,
+                input_monitoring_allowed: false,
+                carbon_ok: true,
+                expected_normalized: "shift+capslock",
                 expected_level: HotkeyValidationLevel::Error,
                 expected_message: Some(
                     "This hotkey needs Input Monitoring (System Settings → Privacy & Security).",
