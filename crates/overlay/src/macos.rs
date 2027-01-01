@@ -299,6 +299,9 @@ impl MacOsOverlay {
         );
         panel.setLevel(OVERLAY_WINDOW_LEVEL);
         panel.setHidesOnDeactivate(false);
+        // After Cmd+H in the settings window, ordering a hideable panel front would unhide the whole
+        // app and bring the settings back with every dictation.
+        panel.setCanHide(false);
         panel.setHasShadow(true);
         panel.setOpaque(false);
         panel.setBackgroundColor(Some(&NSColor::clearColor()));
