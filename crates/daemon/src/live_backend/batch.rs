@@ -2,6 +2,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use pulsescribe_audio::TARGET_SAMPLE_RATE;
 use pulsescribe_core::env::keys as env_keys;
 use pulsescribe_core::{lock_unpoisoned, DaemonErrorCode, DaemonStatusError};
 use pulsescribe_local_asr::LocalAsrError;
@@ -284,6 +285,10 @@ pub(super) async fn run_batch_session(
         return Ok((String::new(), post_stop_started));
     }
 
+    let transcription_started = PipelineEvent::TranscriptionStarted {
+        audio: Duration::from_secs_f64(samples_16k.len() as f64 / f64::from(TARGET_SAMPLE_RATE)),
+    };
+
     match backend {
         BatchBackend::Local(local) => {
             if let Some(reused) = settled_preview
@@ -419,6 +424,8 @@ pub(super) async fn run_batch_session(
                     }
                 }
             }
+            // After a download, whose progress events reset the watchdog to the plain timeout.
+            emit_if_active(event_tx, cancelled_rx, run_id, transcription_started);
             let request = LocalTranscriptionRequest {
                 samples_16k,
                 model: config.model.clone(),
@@ -452,6 +459,7 @@ pub(super) async fn run_batch_session(
             }
         }
         BatchBackend::Cloud(provider) => {
+            emit_if_active(event_tx, cancelled_rx, run_id, transcription_started);
             let ogg_opus = provider.accepts_ogg_opus();
             let upload_guard = tokio::task::spawn_blocking(move || {
                 write_private_temp_recording(&samples_16k, ogg_opus)

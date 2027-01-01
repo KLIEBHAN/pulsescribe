@@ -57,6 +57,11 @@ pub enum PipelineEvent {
         detail: Option<String>,
         update_detail: bool,
     },
+    /// Batch transcription of a recording of length `audio` begins; long recordings legitimately
+    /// take longer than the configured stall timeout.
+    TranscriptionStarted {
+        audio: Duration,
+    },
     /// `watchdog_timeout` extends the stall watchdog for requests that may take longer.
     RefiningStarted {
         watchdog_timeout: Option<Duration>,
@@ -919,6 +924,9 @@ impl DaemonActor {
             } => self
                 .state_machine
                 .on_model_download_progress(run_id, detail, update_detail),
+            PipelineEvent::TranscriptionStarted { audio } => {
+                self.state_machine.on_transcription_started(run_id, audio)
+            }
             PipelineEvent::RefiningStarted { watchdog_timeout } => self
                 .state_machine
                 .on_refining_started(run_id, watchdog_timeout),
