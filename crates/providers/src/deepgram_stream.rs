@@ -397,7 +397,11 @@ impl DeepgramStreamClient {
 struct SessionState {
     final_transcripts: Vec<String>,
     last_interim_text: String,
+    /// `true` while `last_interim_text` belongs to a segment no `is_final` frame has settled yet.
+    interim_unsettled: bool,
     in_finalize_phase: bool,
+    /// Any result, metadata, or close reply after Finalize, proving the server read the audio.
+    replied_after_finalize: bool,
     finalize_ack_received: bool,
     finalize_transcript_received: bool,
     late_final_after_finalize: bool,
@@ -527,6 +531,8 @@ pub(crate) async fn run_stream_session_with_retry_info(
             }
         }
     }
+
+    let audio_bytes_sent = bytes_sent;
 
     // 2. Append linear16 tail silence padding so Deepgram does not clip trailing phonemes.
     if connection_usable && !state.socket_closed {
@@ -670,22 +676,39 @@ pub(crate) async fn run_stream_session_with_retry_info(
         });
     }
 
-    // If transport broke while audio was still open (mid-recording or mid-flush before all user
-    // PCM chunks reached Deepgram), fail explicitly instead of silently returning a truncated
+    // If the connection ended while audio was still open (mid-recording or mid-flush before all
+    // user PCM chunks reached Deepgram), fail explicitly instead of silently returning a truncated
     // partial transcript. Post-audio teardown issues (`!audio_open`) still preserve collected text.
     if audio_open {
-        if let Some(err) = state.transport_error {
-            return Err(StreamSessionFailure::Fatal(err));
-        }
+        return Err(StreamSessionFailure::Fatal(
+            state.transport_error.unwrap_or_else(|| {
+                session_error("connection closed before all audio was sent".to_string())
+            }),
+        ));
     }
 
     let (transcript, used_interim_fallback) = if !state.final_transcripts.is_empty() {
-        (state.final_transcripts.join(" "), false)
+        // Without a Finalize acknowledgement the last segment may exist only as an interim result.
+        let keep_interim = state.interim_unsettled && !state.finalize_ack_received;
+        if keep_interim {
+            tracing::debug!("appending unfinalized Deepgram interim transcript");
+            state.final_transcripts.push(state.last_interim_text);
+        }
+        (state.final_transcripts.join(" "), keep_interim)
     } else if !state.last_interim_text.is_empty() {
         tracing::debug!("using Deepgram interim transcript fallback");
         (state.last_interim_text, true)
     } else if let Some(err) = state.transport_error {
         return Err(StreamSessionFailure::Fatal(err));
+    } else if audio_bytes_sent > 0 && !state.replied_after_finalize {
+        // Nothing confirms that the audio arrived, so do not report it as silence.
+        return Err(StreamSessionFailure::Fatal(session_error(
+            if state.socket_closed {
+                "connection closed before the audio was transcribed".to_string()
+            } else {
+                "timed out waiting for a reply after Finalize".to_string()
+            },
+        )));
     } else {
         (String::new(), false)
     };
@@ -697,6 +720,13 @@ pub(crate) async fn run_stream_session_with_retry_info(
         finalize_acknowledged: state.finalize_ack_received,
         bytes_sent,
     })
+}
+
+fn session_error(detail: String) -> ProviderError {
+    ProviderError::WebSocket {
+        provider: DeepgramStreamClient::NAME,
+        detail,
+    }
 }
 
 async fn drain_until(
@@ -827,7 +857,11 @@ async fn close_session_websocket(
                     break;
                 }
             }
-            Ok(Some(Ok(Message::Close(_)))) | Ok(Some(Err(_))) | Ok(None) | Err(_) => break,
+            Ok(Some(Ok(Message::Close(_)))) => {
+                state.replied_after_finalize = true;
+                break;
+            }
+            Ok(Some(Err(_))) | Ok(None) | Err(_) => break,
             Ok(Some(Ok(_))) => {}
         }
     }
@@ -881,6 +915,10 @@ fn process_deepgram_text_frame(
         return;
     }
 
+    if state.in_finalize_phase {
+        state.replied_after_finalize = true;
+    }
+
     if let Some(kind) = parsed.frame_type.as_deref() {
         if !kind.eq_ignore_ascii_case("Results") {
             return;
@@ -893,6 +931,10 @@ fn process_deepgram_text_frame(
         .and_then(|a| a.transcript)
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
+
+    if parsed.is_final {
+        state.interim_unsettled = false;
+    }
 
     if let Some(text) = transcript {
         if parsed.is_final {
@@ -913,6 +955,7 @@ fn process_deepgram_text_frame(
             );
         } else {
             state.last_interim_text = text.clone();
+            state.interim_unsettled = true;
             if parsed.from_finalize {
                 state.finalize_ack_received = true;
             }

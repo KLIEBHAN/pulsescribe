@@ -1,4 +1,4 @@
-//! Groq Whisper REST provider (`whisper-large-v3`, `distil-whisper-large-v3-en`):
+//! Groq Whisper REST provider (`whisper-large-v3`, `whisper-large-v3-turbo`):
 //! OpenAI-compatible multipart upload with `response_format=text` and `temperature=0.0`
 //! for deterministic output.
 
@@ -103,6 +103,7 @@ impl GroqProvider {
                 audio_path: &request.audio_path,
                 model,
                 language: language.as_deref(),
+                language_field: "language",
                 response_format: "text",
                 temperature: Some("0.0"),
                 prompt: prompt.as_deref(),
@@ -113,7 +114,8 @@ impl GroqProvider {
         let result = if response.is_json {
             parse_json_text_field(Self::NAME, &response.body)?
         } else {
-            response.body
+            // Whisper's plain-text format pads the transcript with whitespace.
+            response.body.trim().to_string()
         };
         tracing::debug!(
             provider = Self::NAME,

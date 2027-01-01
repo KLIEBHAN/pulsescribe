@@ -37,7 +37,7 @@ PULSESCRIBE_LOCAL_MODEL=parakeet-ultra   # default: large-v3-turbo
 PULSESCRIBE_LANGUAGE=de                  # optional; omit or "auto" for auto-detect
 ```
 
-In local mode, `PULSESCRIBE_LOCAL_MODEL` takes precedence over `PULSESCRIBE_MODEL`. If neither is set, PulseScribe defaults to `large-v3-turbo`.
+Local mode uses `PULSESCRIBE_LOCAL_MODEL`. If it is not set, PulseScribe defaults to `large-v3-turbo`; only the CLI tries `PULSESCRIBE_MODEL` first.
 
 ### CLI (`pulsescribe`)
 
@@ -194,7 +194,7 @@ Full installers bundle `libsherpa-onnx-c-api.dylib` (macOS) or `sherpa-onnx-c-ap
 | Variable | Values | Default | Description |
 |----------|--------|---------|-------------|
 | `PULSESCRIBE_MODE` | `local` | `deepgram` | Enable offline local transcription |
-| `PULSESCRIBE_LOCAL_MODEL` | Curated model ID, alias, or local GGML `.bin` path | `large-v3-turbo` | Local model (falls back to `PULSESCRIBE_MODEL` if unset) |
+| `PULSESCRIBE_LOCAL_MODEL` | Curated model ID, alias, or local GGML `.bin` path | `large-v3-turbo` | Local model (only the CLI falls back to `PULSESCRIBE_MODEL` if unset) |
 | `PULSESCRIBE_LANGUAGE` | ISO-639-1 code (e.g. `de`, `en`) or `auto` | `auto` | Language hint (`canary-1b-v2` and `cohere-transcribe` fall back to system locale / `en`) |
 | `PULSESCRIBE_LOCAL_PREVIEW` | `true` (`on`), `streaming` (`nemotron`), `false` (`off`) | `true` | Live overlay preview during local dictation |
 | `PULSESCRIBE_SHERPA_LIB_DIR` | Directory path | unset | Override directory containing `sherpa-onnx` `2.0.x` C-API shared library |

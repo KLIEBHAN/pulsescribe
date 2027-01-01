@@ -40,7 +40,11 @@ fn main() -> ExitCode {
     let mut stdout = io::stdout();
     let mut stderr = io::stderr();
 
-    match runtime.block_on(run_cli(&args, &env_map, &mut stdout, &mut stderr)) {
+    let result = runtime.block_on(run_cli(&args, &env_map, &mut stdout, &mut stderr));
+    // Do not wait for a blocking audio conversion that Ctrl+C left behind.
+    runtime.shutdown_background();
+
+    match result {
         Ok(_) => ExitCode::SUCCESS,
         Err(err) => {
             let code = err.exit_code();

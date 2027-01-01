@@ -20,7 +20,12 @@ use crate::{
 const MISSING_API_KEY_MSG: &str =
     "OPENAI_API_KEY nicht gesetzt. Bitte `export OPENAI_API_KEY='sk-...'` ausführen.";
 
-const JSON_ONLY_MODEL_PREFIXES: &[&str] = &["gpt-4o-transcribe", "gpt-4o-mini-transcribe"];
+const GPT_TRANSCRIBE_MODEL_PREFIX: &str = "gpt-transcribe";
+const JSON_ONLY_MODEL_PREFIXES: &[&str] = &[
+    GPT_TRANSCRIBE_MODEL_PREFIX,
+    "gpt-4o-transcribe",
+    "gpt-4o-mini-transcribe",
+];
 const UNSUPPORTED_PROMPT_MODEL_PREFIXES: &[&str] = &["gpt-4o-transcribe-diarize"];
 
 /// Returns `true` when the OpenAI transcription model accepts the `prompt` field.
@@ -48,6 +53,19 @@ fn uses_json_only_response_format(model: &str) -> bool {
     JSON_ONLY_MODEL_PREFIXES
         .iter()
         .any(|prefix| normalized.starts_with(prefix))
+}
+
+/// `gpt-transcribe` takes a `languages` array instead of the single `language` field.
+fn language_field_for_model(model: &str) -> &'static str {
+    if model
+        .trim()
+        .to_ascii_lowercase()
+        .starts_with(GPT_TRANSCRIBE_MODEL_PREFIX)
+    {
+        "languages[]"
+    } else {
+        "language"
+    }
 }
 
 /// Map the requested CLI format to the OpenAI API `response_format` for `model`.
@@ -120,6 +138,14 @@ impl OpenAiProvider {
         })
     }
 
+    /// Reject a `format` that `model` (default model if unset) cannot produce.
+    pub(crate) fn check_response_format(
+        model: Option<&str>,
+        format: ResponseFormat,
+    ) -> Result<(), ProviderError> {
+        resolve_api_response_format(resolve_model(model, DEFAULT_OPENAI_MODEL), format).map(|_| ())
+    }
+
     /// Transcribe an audio file via OpenAI's `/audio/transcriptions` endpoint.
     pub async fn transcribe(
         &self,
@@ -156,6 +182,7 @@ impl OpenAiProvider {
                 audio_path: &request.audio_path,
                 model,
                 language: language.as_deref(),
+                language_field: language_field_for_model(model),
                 response_format: api_format,
                 temperature: None,
                 prompt: prompt.as_deref(),
@@ -168,7 +195,8 @@ impl OpenAiProvider {
                 if api_format == "json" || response.is_json {
                     parse_json_text_field(Self::NAME, &response.body)?
                 } else {
-                    response.body
+                    // Whisper's plain-text format ends the transcript with a line break.
+                    response.body.trim().to_string()
                 }
             }
             ResponseFormat::Json => {

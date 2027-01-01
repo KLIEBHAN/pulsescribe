@@ -715,6 +715,8 @@ fn extract_choice_message_text(
     match finish_reason {
         Some("length") => return Err(invalid("answer truncated at the model's output limit")),
         Some("content_filter") => return Err(invalid("answer blocked by the content filter")),
+        // OpenRouter: the upstream provider failed mid-answer; `content` holds only a part.
+        Some("error") => return Err(invalid("provider failed while generating the answer")),
         _ => {}
     }
     let message = first_choice
@@ -865,26 +867,17 @@ fn extract_gemini_text(body: &str) -> Result<String, ProviderError> {
             detail: "Gemini response contains no candidates".to_string(),
         })?;
 
+    // Every reason but `STOP` means the answer was cut off or blocked and may be incomplete.
     if let Some(reason) = candidate
         .get("finishReason")
         .and_then(Value::as_str)
         .map(str::trim)
+        .filter(|reason| !reason.eq_ignore_ascii_case("STOP"))
     {
-        let detail = match reason.to_ascii_uppercase().as_str() {
-            "MAX_TOKENS" => Some("answer truncated at the model's output limit (MAX_TOKENS)"),
-            "SAFETY" => Some("answer blocked by Gemini safety filter (SAFETY)"),
-            "RECITATION" => Some("answer blocked by Gemini recitation filter (RECITATION)"),
-            "PROHIBITED_CONTENT" => {
-                Some("answer blocked by Gemini content filter (PROHIBITED_CONTENT)")
-            }
-            _ => None,
-        };
-        if let Some(detail) = detail {
-            return Err(ProviderError::InvalidResponse {
-                provider: RefineProviderKind::Gemini.as_str(),
-                detail: detail.to_string(),
-            });
-        }
+        return Err(ProviderError::InvalidResponse {
+            provider: RefineProviderKind::Gemini.as_str(),
+            detail: format!("answer truncated or blocked ({reason})"),
+        });
     }
 
     let Some(parts) = candidate
@@ -943,6 +936,12 @@ mod tests {
         for incomplete in [
             json!({ "finish_reason": "length", "message": { "content": "Hallo" } }),
             json!({ "finish_reason": "content_filter", "message": { "content": null } }),
+            // OpenRouter reports a provider failure mid-answer with HTTP 200 and partial content.
+            json!({
+                "finish_reason": "error",
+                "message": { "content": "Hallo" },
+                "error": { "code": 502, "message": "Provider disconnected mid-stream" },
+            }),
             json!({ "finish_reason": "stop", "message": { "content": null, "refusal": "No." } }),
             json!({ "finish_reason": "stop" }),
             json!({ "finish_reason": "stop", "message": {} }),
@@ -1058,6 +1057,10 @@ mod tests {
             ("SAFETY", false),
             ("RECITATION", true),
             ("PROHIBITED_CONTENT", false),
+            ("BLOCKLIST", true),
+            ("SPII", true),
+            ("LANGUAGE", true),
+            ("OTHER", true),
         ] {
             let candidate = if has_content {
                 json!({

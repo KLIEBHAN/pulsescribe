@@ -569,3 +569,133 @@ async fn post_audio_teardown_error_still_preserves_final_transcript() {
 
     assert_eq!(result.transcript, "Alles vollständig.");
 }
+
+/// Feed one PCM chunk, close the audio channel, and run a session with short timeouts.
+async fn run_single_chunk_session(
+    ws_url: &str,
+) -> Result<pulsescribe_providers::DeepgramStreamResult, ProviderError> {
+    let mut timeouts = fast_timeouts();
+    timeouts.finalize = Duration::from_millis(80);
+    let client = DeepgramStreamClient::with_ws_url(ws_url, "dg-key").unwrap();
+    let config = DeepgramStreamConfig::default().with_timeouts(timeouts);
+    let (audio_tx, audio_rx) = mpsc::channel(2);
+    audio_tx.send(Bytes::from(vec![1u8; 640])).await.unwrap();
+    drop(audio_tx);
+    client.transcribe_stream(&config, audio_rx, None).await
+}
+
+#[tokio::test]
+async fn clean_server_close_before_all_audio_was_sent_fails_instead_of_truncating() {
+    for partial in [Some("Erster Teil"), None] {
+        let (ws_url, _capture, server) = spawn_ws_server(move |mut ws| async move {
+            if let Some(Ok(Message::Binary(_))) = ws.next().await {
+                if let Some(text) = partial {
+                    ws.send(Message::text(results_json(text, true, false)))
+                        .await
+                        .unwrap();
+                }
+                let _ = ws.close(None).await;
+            }
+        })
+        .await;
+
+        let client = DeepgramStreamClient::with_ws_url(&ws_url, "dg-key").unwrap();
+        let config = DeepgramStreamConfig::default().with_timeouts(fast_timeouts());
+        let (audio_tx, audio_rx) = mpsc::channel(4);
+        audio_tx.send(Bytes::from(vec![1u8; 640])).await.unwrap();
+
+        // `audio_tx` stays open: more speech is still waiting to be sent.
+        let result = client.transcribe_stream(&config, audio_rx, None).await;
+        drop(audio_tx);
+        server.await.unwrap();
+
+        assert!(
+            matches!(result, Err(ProviderError::WebSocket { .. })),
+            "partial={partial:?}: {result:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn unfinalized_trailing_interim_is_kept_when_finalize_is_never_acknowledged() {
+    let (ws_url, _capture, server) = spawn_ws_server(|mut ws| async move {
+        let mut sent = false;
+        while let Some(Ok(msg)) = ws.next().await {
+            match msg {
+                Message::Binary(_) if !sent => {
+                    sent = true;
+                    for (text, is_final) in [
+                        ("Erster", false),
+                        ("Erster Satz.", true),
+                        ("Zweiter Satz.", false),
+                    ] {
+                        ws.send(Message::text(results_json(text, is_final, false)))
+                            .await
+                            .unwrap();
+                    }
+                }
+                Message::Text(text) if text.contains("CloseStream") => break,
+                _ => {}
+            }
+        }
+    })
+    .await;
+
+    let result = run_single_chunk_session(&ws_url).await.unwrap();
+    server.await.unwrap();
+
+    assert_eq!(result.transcript, "Erster Satz. Zweiter Satz.");
+    assert!(result.used_interim_fallback);
+    assert!(!result.finalize_acknowledged);
+}
+
+#[tokio::test]
+async fn unanswered_audio_is_an_error_but_confirmed_silence_is_not() {
+    // Dead connection: audio and Finalize vanish without any reply.
+    let (ws_url, _capture, server) = spawn_ws_server(|ws| async move {
+        let _open_but_unread = ws;
+        std::future::pending::<()>().await;
+    })
+    .await;
+    let result = run_single_chunk_session(&ws_url).await;
+    server.abort();
+    assert!(
+        matches!(result, Err(ProviderError::WebSocket { .. })),
+        "{result:?}"
+    );
+
+    // Server closes after Finalize without delivering any result.
+    let (ws_url, _capture, server) = spawn_ws_server(|mut ws| async move {
+        while let Some(Ok(msg)) = ws.next().await {
+            if matches!(&msg, Message::Text(text) if text.contains("Finalize")) {
+                let _ = ws.close(None).await;
+                break;
+            }
+        }
+    })
+    .await;
+    let result = run_single_chunk_session(&ws_url).await;
+    server.await.unwrap();
+    assert!(
+        matches!(result, Err(ProviderError::WebSocket { .. })),
+        "{result:?}"
+    );
+
+    // Deepgram does not guarantee a `from_finalize` reply; its Metadata frame after CloseStream
+    // still proves that the audio was processed and contained no speech.
+    let (ws_url, _capture, server) = spawn_ws_server(|mut ws| async move {
+        while let Some(Ok(msg)) = ws.next().await {
+            if matches!(&msg, Message::Text(text) if text.contains("CloseStream")) {
+                let _ = ws
+                    .send(Message::text(r#"{"type":"Metadata","duration":0.1}"#))
+                    .await;
+                let _ = ws.close(None).await;
+                break;
+            }
+        }
+    })
+    .await;
+    let silent = run_single_chunk_session(&ws_url).await.unwrap();
+    server.await.unwrap();
+    assert_eq!(silent.transcript, "");
+}

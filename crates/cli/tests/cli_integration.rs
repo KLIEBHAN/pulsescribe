@@ -98,6 +98,77 @@ fn argument_validation_rejects_missing_conflicting_and_nonexistent_audio() {
     assert!(String::from_utf8_lossy(&missing.stderr).contains("Datei nicht gefunden"));
 }
 
+/// A recording is deleted when transcription fails, so an unusable configuration must be reported
+/// before the user starts speaking.
+#[test]
+fn record_reports_unusable_configuration_before_prompting() {
+    let tmp = tempfile::tempdir().unwrap();
+    for (args, expected) in [
+        (vec!["--record"], "DEEPGRAM_API_KEY"),
+        (
+            vec!["--record", "--mode", "local", "--model", "no-such-model"],
+            "no-such-model",
+        ),
+        (
+            vec!["--record", "--mode", "openai", "--format", "srt"],
+            "whisper-1",
+        ),
+    ] {
+        let mut cmd = bin_command(tmp.path(), tmp.path());
+        if args.contains(&"openai") {
+            cmd.env("OPENAI_API_KEY", "sk-test");
+        }
+        let output = cmd
+            .args(&args)
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{args:?}: {stderr}");
+        assert!(stderr.contains(expected), "{args:?}: {stderr}");
+        assert!(!stderr.contains("ENTER"), "{args:?}: {stderr}");
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn ctrl_c_during_transcription_removes_private_temp_audio() {
+    let tmp = tempfile::tempdir().unwrap();
+    let scratch = tmp.path().join("scratch");
+    std::fs::create_dir(&scratch).unwrap();
+    let opus_path = tmp.path().join("voice.opus");
+    let ogg_opus = encode_ogg_opus_16k_mono(&vec![0.0_f32; 1_600]).unwrap();
+    std::fs::write(&opus_path, ogg_opus).unwrap();
+
+    // Accepts the upload but never answers.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base_url = format!("http://{}/v1", listener.local_addr().unwrap());
+    let mut child = bin_command(tmp.path(), tmp.path())
+        .env("OPENAI_COMPATIBLE_BASE_URL", &base_url)
+        .env("TMPDIR", &scratch)
+        .args([opus_path.to_str().unwrap(), "--mode", "openai_compatible"])
+        .spawn()
+        .unwrap();
+    let _upload = listener.accept().await.unwrap();
+    assert_eq!(std::fs::read_dir(&scratch).unwrap().count(), 1);
+
+    let killed = Command::new("kill")
+        .args(["-INT", &child.id().to_string()])
+        .status()
+        .unwrap();
+    assert!(killed.success());
+    let status = tokio::task::spawn_blocking(move || child.wait().unwrap())
+        .await
+        .unwrap();
+
+    assert!(!status.success());
+    assert_eq!(
+        std::fs::read_dir(&scratch).unwrap().count(),
+        0,
+        "temporary audio must not outlive an interrupted run"
+    );
+}
+
 #[tokio::test]
 async fn end_to_end_dotenv_mode_transcribes_wav_and_writes_only_transcript_to_stdout() {
     let tmp = tempfile::tempdir().unwrap();

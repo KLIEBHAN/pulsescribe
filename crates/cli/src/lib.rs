@@ -54,13 +54,17 @@ pub enum CliError {
 
     #[error(transparent)]
     LocalAsr(#[from] LocalAsrError),
+
+    #[error("Abgebrochen")]
+    Interrupted,
 }
 
 impl CliError {
-    /// Exit status code (2 for CLI argument errors, 1 for runtime failures).
+    /// Exit status code (2 for CLI argument errors, 130 for Ctrl+C, 1 for runtime failures).
     pub const fn exit_code(&self) -> i32 {
         match self {
             Self::InvalidArguments(_) => 2,
+            Self::Interrupted => 130,
             Self::FileNotFound(_)
             | Self::Io(_)
             | Self::Audio(_)
@@ -91,9 +95,19 @@ pub async fn run_cli(
         "resolved CLI options"
     );
 
+    if source == AudioSource::Record {
+        check_transcription_backend(&resolved, args.response_format)?;
+    }
+
     let (audio_path, temp_guard) = resolve_audio_source(source).await?;
-    let transcript =
-        transcribe_and_maybe_refine(audio_path, temp_guard, args, resolved, stderr).await?;
+    // Dropping the pipeline on Ctrl+C removes temporary audio during cloud uploads, which the
+    // default signal handler would leave behind. Recording and local inference (no temporary files)
+    // keep the default handler.
+    let is_cloud = resolved.mode != TranscriptionMode::Local;
+    let transcript = tokio::select! {
+        res = transcribe_and_maybe_refine(audio_path, temp_guard, args, resolved, stderr) => res?,
+        Ok(()) = tokio::signal::ctrl_c(), if is_cloud => return Err(CliError::Interrupted),
+    };
 
     writeln!(stdout, "{transcript}")?;
     stdout.flush()?;
@@ -116,6 +130,31 @@ pub async fn run_cli(
         "CLI pipeline completed"
     );
     Ok(transcript)
+}
+
+/// Report missing keys, models, or unsupported formats before recording: a recording is deleted
+/// when its transcription fails.
+fn check_transcription_backend(
+    resolved: &ResolvedCliOptions,
+    response_format: ResponseFormat,
+) -> Result<(), CliError> {
+    if resolved.mode == TranscriptionMode::Local {
+        local_asr_manager()?.check_available(resolved.model.as_deref())?;
+    } else {
+        CloudProvider::from_mode_env(resolved.mode.as_str(), build_http_client()?)?
+            .check_response_format(resolved.model.as_deref(), response_format)?;
+    }
+    Ok(())
+}
+
+fn local_asr_manager() -> Result<LocalAsrManager, CliError> {
+    let paths = AppPaths::default_user().ok_or_else(|| {
+        CliError::Io(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            "Home-Verzeichnis konnte nicht ermittelt werden",
+        ))
+    })?;
+    Ok(LocalAsrManager::from_config_dir(paths.config_dir()))
 }
 
 async fn run_blocking<F, T>(f: F) -> Result<T, CliError>
@@ -171,13 +210,7 @@ async fn transcribe_and_maybe_refine(
         drop(temp_guard);
         let samples_16k = decode_result?;
 
-        let paths = AppPaths::default_user().ok_or_else(|| {
-            CliError::Io(std::io::Error::new(
-                std::io::ErrorKind::NotFound,
-                "Home-Verzeichnis konnte nicht ermittelt werden",
-            ))
-        })?;
-        let manager = LocalAsrManager::from_config_dir(paths.config_dir());
+        let manager = local_asr_manager()?;
         let model = resolved.model;
         let request = LocalAsrRequest::new(samples_16k)
             .with_language(resolved.language)

@@ -223,6 +223,11 @@ impl LocalAsrManager {
         Ok(engine.model_id().to_owned())
     }
 
+    /// Check that `model_name` is installed and supported by this build without loading it.
+    pub fn check_available(&self, model_name: Option<&str>) -> Result<(), LocalAsrError> {
+        self.resolve_load_plan(model_name, None).map(|_| ())
+    }
+
     /// Return the curated offline [`ModelSpec`] when `model_name` resolves to a catalog model whose
     /// runtime is compiled into this binary and whose weights are not yet cached locally.
     ///
@@ -705,6 +710,10 @@ mod tests {
         ));
         assert!(matches!(
             mgr.acquire_engine(Some("turbo"), None, None),
+            Err(LocalAsrError::ModelNotDownloaded(_))
+        ));
+        assert!(matches!(
+            mgr.check_available(Some("turbo")),
             Err(LocalAsrError::ModelNotDownloaded(_))
         ));
 

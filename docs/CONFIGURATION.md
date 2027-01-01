@@ -46,7 +46,7 @@ At least one API key is required for cloud transcription (none are needed for `P
 | Variable                | Values                                                     | Default    | Description                                                     |
 | ----------------------- | ---------------------------------------------------------- | ---------- | --------------------------------------------------------------- |
 | `PULSESCRIBE_MODE`      | `deepgram`, `openai`, `groq`, `local`, `openai_compatible` | `deepgram` | Transcription provider (daemon also accepts legacy alias `api` for `openai`) |
-| `PULSESCRIBE_MODEL`     | Provider-specific                                          | Auto       | Override provider default (`PULSESCRIBE_LOCAL_MODEL` wins in `local`, `OPENAI_COMPATIBLE_MODEL` wins in `openai_compatible`) |
+| `PULSESCRIBE_MODEL`     | Provider-specific                                          | Auto       | Override provider default in `deepgram`, `openai`, and `groq`. `local` uses `PULSESCRIBE_LOCAL_MODEL` and `openai_compatible` uses `OPENAI_COMPATIBLE_MODEL`; only the CLI falls back to this value there |
 | `PULSESCRIBE_LANGUAGE`  | ISO-639-1 code (`de`, `en`, …) or `auto`                   | `auto`     | Language hint (explicit codes improve accuracy)                 |
 | `PULSESCRIBE_STREAMING` | `true`, `false`                                            | `true`     | Live WebSocket streaming for Deepgram                           |
 
@@ -58,7 +58,7 @@ With `PULSESCRIBE_LANGUAGE=auto` or unset, Deepgram REST requests enable [langua
 | -------------- | ------------------- | ------------------------------------------------------------------------------------------------------ |
 | **Deepgram**   | `nova-3`            | `nova-3`, `nova-2`                                                                                     |
 | **OpenAI**     | `gpt-4o-transcribe` | `gpt-4o-transcribe`, `gpt-4o-mini-transcribe`, `whisper-1` (required for SRT/VTT)                      |
-| **Groq**       | `whisper-large-v3`  | `whisper-large-v3`, `distil-whisper-large-v3-en`                                                       |
+| **Groq**       | `whisper-large-v3`  | `whisper-large-v3`, `whisper-large-v3-turbo`                                                       |
 | **Local**      | `large-v3-turbo`    | `parakeet-ultra`, `parakeet-v3`, `large-v3-turbo`, `large-v3-turbo-q5_0`, `large-v3-turbo-german`, `canary-1b-v2`, `cohere-transcribe`, `qwen3-asr-0.6b`, `large-v3`, `medium`, `small`, `base`, `tiny` ([Local Backends](LOCAL_BACKENDS.md)) |
 | **Own server** | `whisper-1`         | Server-specific, e.g. `whisper-1`, `large-v3-turbo`, `parakeet-ultra`                                  |
 
@@ -232,7 +232,7 @@ See [LOCAL_BACKENDS.md](LOCAL_BACKENDS.md) for engines, model sizes, live previe
 
 | Variable                    | Values                                                                                                                                                                   | Default          | Description                                                                                                                   |
 | --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------- | ----------------------------------------------------------------------------------------------------------------------------- |
-| `PULSESCRIBE_LOCAL_MODEL`   | `large-v3-turbo` (`turbo`), `large-v3-turbo-q5_0`, `large-v3-turbo-german`, `large-v3`, `medium`, `small`, `base`, `tiny`, `parakeet-ultra`, `parakeet-v3`, `canary-1b-v2`, `cohere-transcribe`, `qwen3-asr-0.6b`, or custom GGML `.bin` path | `large-v3-turbo` | Local model (falls back to `PULSESCRIBE_MODEL`; [Local Models](LOCAL_BACKENDS.md#sherpa-onnx-and-specialized-local-models))   |
+| `PULSESCRIBE_LOCAL_MODEL`   | `large-v3-turbo` (`turbo`), `large-v3-turbo-q5_0`, `large-v3-turbo-german`, `large-v3`, `medium`, `small`, `base`, `tiny`, `parakeet-ultra`, `parakeet-v3`, `canary-1b-v2`, `cohere-transcribe`, `qwen3-asr-0.6b`, or custom GGML `.bin` path | `large-v3-turbo` | Local model (only the CLI falls back to `PULSESCRIBE_MODEL`; [Local Models](LOCAL_BACKENDS.md#sherpa-onnx-and-specialized-local-models))   |
 | `PULSESCRIBE_LOCAL_PREVIEW` | `true` (`on`), `streaming` (`nemotron`), `false` (`off`)                                                                                                                 | `true`           | Live text in the overlay on macOS & Windows: `true` uses the active model (Parakeet/Whisper, no extra RAM); `streaming` uses `nemotron-streaming` (682 MB manual download under Local Models, ~1.9 GB RAM while loaded) ([details](LOCAL_BACKENDS.md#live-preview)) |
 | `PULSESCRIBE_SHERPA_LIB_DIR` | Directory path                                                                                                                                                          | unset            | Optional override directory for the `sherpa-onnx` `2.0.x` C-API library in source builds                                      |
 

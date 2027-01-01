@@ -127,6 +127,50 @@ async fn openai_and_groq_forward_vocabulary_prompt_and_respect_diarize_exclusion
 }
 
 #[tokio::test]
+async fn openai_gpt_transcribe_requests_json_and_sends_languages_array() {
+    let (base_url, req_rx) = spawn_http_mock(MockHttpResponse::ok_json(
+        r#"{"text":"Hallo","languages":[{"code":"de"}]}"#,
+    ))
+    .await;
+    let (_dir, audio_path) = write_temp_audio("wav", b"RIFF");
+    let provider =
+        OpenAiProvider::with_base_url(build_http_client().unwrap(), base_url, "sk-test").unwrap();
+
+    let request = TranscriptionRequest::new(&audio_path)
+        .with_model("gpt-transcribe")
+        .with_language("de");
+    assert_eq!(provider.transcribe(&request).await.unwrap(), "Hallo");
+
+    let body = req_rx.await.unwrap().body_text();
+    assert!(body.contains("name=\"response_format\"\r\n\r\njson"));
+    assert!(body.contains("name=\"languages[]\"\r\n\r\nde"));
+    assert!(!body.contains("name=\"language\""));
+}
+
+#[tokio::test]
+async fn whisper_transcripts_are_returned_without_surrounding_whitespace() {
+    let (_dir, audio_path) = write_temp_audio("wav", b"RIFF");
+    let client = build_http_client().unwrap();
+
+    let (url, _) = spawn_http_mock(MockHttpResponse::ok_text("Hallo Welt.\n")).await;
+    let openai = OpenAiProvider::with_base_url(client.clone(), url, "sk-test").unwrap();
+    let request = TranscriptionRequest::new(&audio_path).with_model("whisper-1");
+    assert_eq!(openai.transcribe(&request).await.unwrap(), "Hallo Welt.");
+
+    let (url, _) = spawn_http_mock(MockHttpResponse::ok_text(" Hallo Welt.\n")).await;
+    let groq = GroqProvider::with_base_url(client.clone(), url, "gsk-test").unwrap();
+    let request = TranscriptionRequest::new(&audio_path);
+    assert_eq!(groq.transcribe(&request).await.unwrap(), "Hallo Welt.");
+
+    let (url, _) = spawn_http_mock(MockHttpResponse::ok_json(r#"{"text":" Hallo Welt.\n"}"#)).await;
+    let own_server = OpenAiCompatibleProvider::new(client, url, None, None).unwrap();
+    assert_eq!(
+        own_server.transcribe(&request).await.unwrap(),
+        "Hallo Welt."
+    );
+}
+
+#[tokio::test]
 async fn openai_whisper1_passes_srt_through_and_omits_auto_language() {
     let srt_payload = "1\n00:00:00,000 --> 00:00:01,500\nHallo Welt\n";
     let (base_url, req_rx) = spawn_http_mock(MockHttpResponse::ok_text(srt_payload)).await;
