@@ -138,6 +138,14 @@ impl OpenAiProvider {
         })
     }
 
+    /// Reject a `format` that `model` (default model if unset) cannot produce.
+    pub(crate) fn check_response_format(
+        model: Option<&str>,
+        format: ResponseFormat,
+    ) -> Result<(), ProviderError> {
+        resolve_api_response_format(resolve_model(model, DEFAULT_OPENAI_MODEL), format).map(|_| ())
+    }
+
     /// Transcribe an audio file via OpenAI's `/audio/transcriptions` endpoint.
     pub async fn transcribe(
         &self,

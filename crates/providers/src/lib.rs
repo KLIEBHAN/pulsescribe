@@ -259,6 +259,19 @@ impl CloudProvider {
         matches!(self, Self::OpenAiCompatible(p) if p.is_pulsescribe_pro())
     }
 
+    /// Reject an output `format` the provider cannot produce with `model`, before any audio is
+    /// recorded or uploaded. Providers that ignore the format always accept it.
+    pub fn check_response_format(
+        &self,
+        model: Option<&str>,
+        format: ResponseFormat,
+    ) -> Result<(), ProviderError> {
+        match self {
+            Self::OpenAi(_) => openai::OpenAiProvider::check_response_format(model, format),
+            Self::Groq(_) | Self::Deepgram(_) | Self::OpenAiCompatible(_) => Ok(()),
+        }
+    }
+
     pub async fn transcribe(
         &self,
         request: &TranscriptionRequest,

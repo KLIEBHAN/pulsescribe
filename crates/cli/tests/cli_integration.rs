@@ -98,6 +98,38 @@ fn argument_validation_rejects_missing_conflicting_and_nonexistent_audio() {
     assert!(String::from_utf8_lossy(&missing.stderr).contains("Datei nicht gefunden"));
 }
 
+/// A recording is deleted when transcription fails, so an unusable configuration must be reported
+/// before the user starts speaking.
+#[test]
+fn record_reports_unusable_configuration_before_prompting() {
+    let tmp = tempfile::tempdir().unwrap();
+    for (args, expected) in [
+        (vec!["--record"], "DEEPGRAM_API_KEY"),
+        (
+            vec!["--record", "--mode", "local", "--model", "no-such-model"],
+            "no-such-model",
+        ),
+        (
+            vec!["--record", "--mode", "openai", "--format", "srt"],
+            "whisper-1",
+        ),
+    ] {
+        let mut cmd = bin_command(tmp.path(), tmp.path());
+        if args.contains(&"openai") {
+            cmd.env("OPENAI_API_KEY", "sk-test");
+        }
+        let output = cmd
+            .args(&args)
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{args:?}: {stderr}");
+        assert!(stderr.contains(expected), "{args:?}: {stderr}");
+        assert!(!stderr.contains("ENTER"), "{args:?}: {stderr}");
+    }
+}
+
 #[tokio::test]
 async fn end_to_end_dotenv_mode_transcribes_wav_and_writes_only_transcript_to_stdout() {
     let tmp = tempfile::tempdir().unwrap();
