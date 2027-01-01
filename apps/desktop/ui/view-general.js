@@ -229,9 +229,12 @@ export function renderDictationTab(d) {
       }
       return t("general.localPreviewDescActive");
     };
-    const modelOptions = offlineModels.length > 0
-      ? offlineModels
-      : [{ id: d.local_model || "large-v3-turbo", display_name: d.local_model || "large-v3-turbo" }];
+    const modelOptions = [...offlineModels];
+    // `.env` also accepts the path of a model file.
+    if (!offlineModels.some((m) => m.id === d.local_model)) {
+      const id = d.local_model || "large-v3-turbo";
+      modelOptions.push({ id, display_name: id });
+    }
     const formatLocalModelOption = (m) => `${m.display_name || m.id}${m.installed ? t("general.installedSuffix") : ""}`;
     const selectedLocalModel = modelOptions.find((m) => m.id === d.local_model) || modelOptions[0];
     providerPanel.append(
@@ -399,7 +402,13 @@ export function renderDictationTab(d) {
             className: "select",
             "aria-label": t("general.dictationLangTitle"),
             onChange: (e) => setDraftField("language", e.target.value),
-          }, LANGUAGE_CODES.map((code) => el("option", { value: code, text: t(`lang.${code}`), selected: d.language === code }))),
+          }, [
+            ...LANGUAGE_CODES.map((code) => el("option", { value: code, text: t(`lang.${code}`), selected: d.language === code })),
+            // `.env` accepts every language code.
+            LANGUAGE_CODES.includes(d.language)
+              ? null
+              : el("option", { value: d.language, text: d.language, selected: true }),
+          ]),
         ]),
       ]),
       usesProvider,

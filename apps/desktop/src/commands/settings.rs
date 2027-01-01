@@ -7,7 +7,7 @@ use pulsescribe_core::{
     normalize_ui_language_pref, resolve_ui_language, AppState, PreferencesStore, UiLanguage,
 };
 use pulsescribe_daemon::{DaemonConfig, LocalPreviewMode, RecordingMode};
-use pulsescribe_local_asr::DEFAULT_LOCAL_MODEL_ID;
+use pulsescribe_local_asr::{resolve_model_spec, DEFAULT_LOCAL_MODEL_ID};
 use pulsescribe_overlay::OverlayCommand;
 use pulsescribe_providers::{list_server_models, DEFAULT_LIST_MODELS_TIMEOUT};
 use serde::{Deserialize, Serialize};
@@ -170,13 +170,15 @@ pub fn build_settings_payload(store: &PreferencesStore, cfg: &DaemonConfig) -> S
             .get(env_keys::PULSESCRIBE_LOCAL_MODEL)
             .map(|v| v.trim())
             .filter(|v| !v.is_empty())
-            .map(ToOwned::to_owned)
             .or_else(|| {
                 (cfg.mode == pulsescribe_daemon::DaemonMode::Local)
-                    .then(|| cfg.model.clone())
+                    .then_some(cfg.model.as_deref())
                     .flatten()
             })
-            .unwrap_or_else(|| DEFAULT_LOCAL_MODEL_ID.to_owned()),
+            // The UI knows catalog IDs, `.env` also accepts aliases and paths of model files.
+            .map(|v| resolve_model_spec(Some(v)).map_or(v, |spec| spec.id))
+            .unwrap_or(DEFAULT_LOCAL_MODEL_ID)
+            .to_owned(),
         language: cfg.language.clone().unwrap_or_else(|| "auto".to_owned()),
         refine: cfg.refine,
         refine_provider: cfg.refine_provider.clone().unwrap_or_default(),
