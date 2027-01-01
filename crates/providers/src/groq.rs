@@ -103,6 +103,7 @@ impl GroqProvider {
                 audio_path: &request.audio_path,
                 model,
                 language: language.as_deref(),
+                language_field: "language",
                 response_format: "text",
                 temperature: Some("0.0"),
                 prompt: prompt.as_deref(),

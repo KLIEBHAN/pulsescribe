@@ -375,6 +375,8 @@ pub(crate) struct MultipartTranscriptionParams<'a> {
     pub audio_path: &'a Path,
     pub model: &'a str,
     pub language: Option<&'a str>,
+    /// Form field carrying `language`: `language`, or `languages[]` for `gpt-transcribe`.
+    pub language_field: &'static str,
     pub response_format: &'a str,
     pub temperature: Option<&'a str>,
     pub prompt: Option<&'a str>,
@@ -405,7 +407,7 @@ pub(crate) async fn post_multipart_transcription(
         .text("response_format", params.response_format.to_string());
 
     if let Some(language) = params.language {
-        form = form.text("language", language.to_string());
+        form = form.text(params.language_field, language.to_string());
     }
     if let Some(temperature) = params.temperature {
         form = form.text("temperature", temperature.to_string());
