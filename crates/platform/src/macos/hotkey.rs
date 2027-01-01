@@ -43,6 +43,7 @@ const K_EVENT_HOT_KEY_PRESSED: u32 = 5;
 const K_EVENT_PARAM_DIRECT_OBJECT: u32 = u32::from_be_bytes(*b"----");
 const TYPE_EVENT_HOT_KEY_ID: u32 = u32::from_be_bytes(*b"hkid");
 const EVENT_NOT_HANDLED_ERR: i32 = -9874;
+const EVENT_HANDLER_ALREADY_INSTALLED_ERR: i32 = -9866;
 const CARBON_MAIN_QUEUE_TIMEOUT: Duration = Duration::from_millis(500);
 /// Reconciliation cadence while any `CGEventTap` rule is active (0 wakeups while idle).
 const RECONCILE_INTERVAL_SECS: f64 = 0.25;
@@ -161,7 +162,8 @@ where
         return Ok(());
     }
     let status = install()?;
-    if status == 0 {
+    // An attempt that timed out still installs the handler once the main thread gets to it.
+    if status == 0 || status == EVENT_HANDLER_ALREADY_INSTALLED_ERR {
         *guard = true;
         Ok(())
     } else {
@@ -1194,6 +1196,12 @@ mod tests {
         })
         .unwrap();
         assert_eq!(calls, 3);
+
+        // The block of a timed-out attempt still runs on the main thread later and installs the
+        // handler, so the next attempt finds it already there.
+        let installed_late = Mutex::new(false);
+        ensure_carbon_handler_installed_with(&installed_late, || Ok(-9866)).unwrap();
+        assert!(*lock_unpoisoned(&installed_late));
     }
 
     #[test]
