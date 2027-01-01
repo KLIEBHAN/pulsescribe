@@ -9,7 +9,7 @@ use pulsescribe_audio::{encode_ogg_opus_16k_mono, AudioError, TARGET_SAMPLE_RATE
 use pulsescribe_core::daemon_status_feedback::{PRO_LICENSE_INVALID, PRO_QUOTA_EXHAUSTED};
 use pulsescribe_core::transcript_delivery::RefineFailure;
 use pulsescribe_core::{DaemonErrorCode, DaemonStatusError};
-use pulsescribe_local_asr::DEFAULT_LOCAL_MODEL_ID;
+use pulsescribe_local_asr::{LocalAsrError, DEFAULT_LOCAL_MODEL_ID};
 use pulsescribe_platform::{MicrophonePermissionStatus, PermissionsChecker};
 use pulsescribe_providers::{
     build_http_client, CloudProvider, GroqProvider, OpenAiCompatibleProvider, ProviderError,
@@ -26,6 +26,7 @@ use super::audio_io::{
     CaptureControl,
 };
 use super::deepgram::STREAM_AUDIO_CHANNEL_CAPACITY;
+use super::local::transcribe_despite_unload;
 use super::refine::{
     classify_refine_failure, map_openai_compatible_config_error, map_provider_error,
     map_transcription_error,
@@ -204,6 +205,31 @@ impl PermissionsChecker for StubPermissions {
     fn has_input_monitoring(&self) -> bool {
         true
     }
+}
+
+#[test]
+fn unloading_the_model_mid_load_does_not_turn_a_recording_into_no_speech() {
+    let cancel = AtomicBool::new(false);
+    // `LocalAsrManager` reports `Cancelled` to a queued load when `unload()` runs meanwhile.
+    let mut results = VecDeque::from([Err(LocalAsrError::Cancelled), Ok("Hallo".to_owned())]);
+    assert_eq!(
+        transcribe_despite_unload(&cancel, || results.pop_front().unwrap()),
+        Ok("Hallo".to_owned())
+    );
+
+    // Repeated unloads end in an error instead of an endless loop or an empty transcript.
+    let err = transcribe_despite_unload(&cancel, || Err(LocalAsrError::Cancelled)).unwrap_err();
+    assert_eq!(err.code, DaemonErrorCode::Unknown);
+
+    // A cancelled run still ends quietly and without another attempt.
+    cancel.store(true, Ordering::Release);
+    let mut calls = 0;
+    let cancelled = transcribe_despite_unload(&cancel, || {
+        calls += 1;
+        Err(LocalAsrError::Cancelled)
+    });
+    assert_eq!(cancelled, Ok(String::new()));
+    assert_eq!(calls, 1);
 }
 
 struct StubLocalTranscriber {

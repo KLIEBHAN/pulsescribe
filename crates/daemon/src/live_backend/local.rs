@@ -163,18 +163,15 @@ impl LocalAsrManagerTranscriber {
 
 impl LocalTranscriber for LocalAsrManagerTranscriber {
     fn transcribe(&self, request: LocalTranscriptionRequest) -> Result<String, DaemonStatusError> {
+        let cancel_flag = Arc::clone(&request.cancel_flag);
         let local_req = LocalAsrRequest::new(request.samples_16k)
             .with_language(request.language)
             .with_keywords(request.keywords)
             .with_cancel_flag(request.cancel_flag);
-        match self
-            .manager
-            .transcribe(request.model.as_deref(), &local_req)
-        {
-            Ok(text) => Ok(text),
-            Err(LocalAsrError::Cancelled) => Ok(String::new()),
-            Err(err) => Err(map_local_asr_error(&err)),
-        }
+        transcribe_despite_unload(&cancel_flag, || {
+            self.manager
+                .transcribe(request.model.as_deref(), &local_req)
+        })
     }
 
     fn missing_download_spec(
@@ -241,6 +238,35 @@ impl LocalTranscriber for LocalAsrManagerTranscriber {
     fn unload_streaming_preview(&self) {
         self.manager.unload_streaming_preview();
     }
+}
+
+/// Load attempts per transcription when `unload()` keeps interrupting it.
+const MAX_LOAD_ATTEMPTS: usize = 3;
+
+/// Run `transcribe`, repeating it when the model was unloaded while it was still loading.
+///
+/// [`LocalAsrManager`] then reports `Cancelled` although this run was not cancelled. Treating that
+/// as an empty transcript would silently drop the recording as "no speech".
+pub(super) fn transcribe_despite_unload(
+    cancel_flag: &AtomicBool,
+    mut transcribe: impl FnMut() -> Result<String, LocalAsrError>,
+) -> Result<String, DaemonStatusError> {
+    for _ in 0..MAX_LOAD_ATTEMPTS {
+        match transcribe() {
+            Ok(text) => return Ok(text),
+            Err(LocalAsrError::Cancelled) if cancel_flag.load(Ordering::Acquire) => {
+                return Ok(String::new());
+            }
+            Err(LocalAsrError::Cancelled) => {
+                tracing::info!("local model was unloaded while loading; loading it again");
+            }
+            Err(err) => return Err(map_local_asr_error(&err)),
+        }
+    }
+    Err(DaemonStatusError::new(
+        DaemonErrorCode::Unknown,
+        Some("Local model was unloaded during transcription".to_owned()),
+    ))
 }
 
 pub(super) fn map_local_asr_error(err: &LocalAsrError) -> DaemonStatusError {
