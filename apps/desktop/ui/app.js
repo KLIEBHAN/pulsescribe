@@ -397,10 +397,14 @@ function renderDaemonControls() {
   else renderTopbarActions();
 }
 
+let historySeq = 0;
+
 async function refreshHistory() {
   if (state.route !== "history") return;
-  state.history = await invoke("get_history", { limit: HISTORY_LOAD_LIMIT });
-  if (state.route !== "history") return;
+  const seq = ++historySeq;
+  const history = await invoke("get_history", { limit: HISTORY_LOAD_LIMIT });
+  if (state.route !== "history" || seq !== historySeq) return;
+  state.history = history;
   const listHost = document.getElementById("history-list");
   if (listHost) {
     renderHistoryList(listHost);

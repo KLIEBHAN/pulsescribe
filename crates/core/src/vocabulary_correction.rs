@@ -313,9 +313,8 @@ impl<'a> VocabIndex<'a> {
                     best_exact = Some(candidate);
                 }
             }
-            if best_exact.is_some() {
-                return best_exact;
-            }
+            // Final even if rejected: the text already spells a keyword.
+            return best_exact;
         }
 
         // Tier 2: conservative DE/EN phonetic + consonant-skeleton + DL fuzzy match.
@@ -344,10 +343,6 @@ impl<'a> VocabIndex<'a> {
             let entry = &self.entries[idx];
             let kw_len = entry.col_chars.len();
             if span_len > entry.word_count + 1 {
-                continue;
-            }
-            // Tier 1 has already decided on exact matches.
-            if col_chars == entry.col_chars {
                 continue;
             }
             if entry.starts_upper && !span_has_upper {
@@ -891,6 +886,9 @@ mod tests {
         let vocab = vec!["terraform".to_owned(), "Docker".to_owned()];
         // Sentence start of a lowercase keyword, and a short keyword split into two words.
         let input = "Terraform läuft. Der Doc Ker sagt nein.";
+        assert_eq!(apply_vocabulary_corrections(input, &vocab), input);
+        // Nor may a similar keyword replace a correctly heard one.
+        let vocab = vec!["terraform".to_owned(), "Terraforma".to_owned()];
         assert_eq!(apply_vocabulary_corrections(input, &vocab), input);
     }
 
