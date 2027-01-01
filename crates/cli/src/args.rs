@@ -7,8 +7,8 @@ use std::str::FromStr;
 use clap::builder::{PossibleValuesParser, TypedValueParser};
 use clap::{Parser, ValueEnum};
 use pulsescribe_core::env::keys::{
-    PULSESCRIBE_LANGUAGE, PULSESCRIBE_LOCAL_MODEL, PULSESCRIBE_MODE, PULSESCRIBE_MODEL,
-    PULSESCRIBE_REFINE, PULSESCRIBE_REFINE_MODEL, PULSESCRIBE_REFINE_PROVIDER,
+    OPENAI_COMPATIBLE_MODEL, PULSESCRIBE_LANGUAGE, PULSESCRIBE_LOCAL_MODEL, PULSESCRIBE_MODE,
+    PULSESCRIBE_MODEL, PULSESCRIBE_REFINE, PULSESCRIBE_REFINE_MODEL, PULSESCRIBE_REFINE_PROVIDER,
 };
 use pulsescribe_core::env::parse_bool;
 use pulsescribe_providers::{RefineProviderKind, ResponseFormat};
@@ -217,12 +217,16 @@ pub fn resolve_cli_options(
         },
     };
 
-    let model = if mode == TranscriptionMode::Local {
-        resolve_string_opt(args.model.as_deref(), env_map, PULSESCRIBE_LOCAL_MODEL)
-            .or_else(|| resolve_string_opt(None, env_map, PULSESCRIBE_MODEL))
-    } else {
-        resolve_string_opt(args.model.as_deref(), env_map, PULSESCRIBE_MODEL)
+    // The mode-specific variable wins over the general `PULSESCRIBE_MODEL`.
+    let model_env_key = match mode {
+        TranscriptionMode::Local => PULSESCRIBE_LOCAL_MODEL,
+        TranscriptionMode::OpenaiCompatible => OPENAI_COMPATIBLE_MODEL,
+        TranscriptionMode::Openai | TranscriptionMode::Deepgram | TranscriptionMode::Groq => {
+            PULSESCRIBE_MODEL
+        }
     };
+    let model = resolve_string_opt(args.model.as_deref(), env_map, model_env_key)
+        .or_else(|| resolve_string_opt(None, env_map, PULSESCRIBE_MODEL));
     let language = resolve_string_opt(args.language.as_deref(), env_map, PULSESCRIBE_LANGUAGE);
     let refine_model = resolve_string_opt(
         args.refine_model.as_deref(),
@@ -355,6 +359,15 @@ mod tests {
         ]);
         let local_overridden = resolve_cli_options(&local_cli_override, &env).unwrap();
         assert_eq!(local_overridden.model.as_deref(), Some("canary-1b-v2"));
+
+        // Own servers prioritize OPENAI_COMPATIBLE_MODEL over PULSESCRIBE_MODEL the same way.
+        env.insert(
+            OPENAI_COMPATIBLE_MODEL.to_string(),
+            "parakeet-ultra".to_string(),
+        );
+        let own_server = parse(&["pulsescribe", "sample.wav", "--mode", "openai_compatible"]);
+        let own_resolved = resolve_cli_options(&own_server, &env).unwrap();
+        assert_eq!(own_resolved.model.as_deref(), Some("parakeet-ultra"));
     }
 
     #[test]
