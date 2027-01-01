@@ -130,6 +130,45 @@ fn record_reports_unusable_configuration_before_prompting() {
     }
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn ctrl_c_during_transcription_removes_private_temp_audio() {
+    let tmp = tempfile::tempdir().unwrap();
+    let scratch = tmp.path().join("scratch");
+    std::fs::create_dir(&scratch).unwrap();
+    let opus_path = tmp.path().join("voice.opus");
+    let ogg_opus = encode_ogg_opus_16k_mono(&vec![0.0_f32; 1_600]).unwrap();
+    std::fs::write(&opus_path, ogg_opus).unwrap();
+
+    // Accepts the upload but never answers.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base_url = format!("http://{}/v1", listener.local_addr().unwrap());
+    let mut child = bin_command(tmp.path(), tmp.path())
+        .env("OPENAI_COMPATIBLE_BASE_URL", &base_url)
+        .env("TMPDIR", &scratch)
+        .args([opus_path.to_str().unwrap(), "--mode", "openai_compatible"])
+        .spawn()
+        .unwrap();
+    let _upload = listener.accept().await.unwrap();
+    assert_eq!(std::fs::read_dir(&scratch).unwrap().count(), 1);
+
+    let killed = Command::new("kill")
+        .args(["-INT", &child.id().to_string()])
+        .status()
+        .unwrap();
+    assert!(killed.success());
+    let status = tokio::task::spawn_blocking(move || child.wait().unwrap())
+        .await
+        .unwrap();
+
+    assert!(!status.success());
+    assert_eq!(
+        std::fs::read_dir(&scratch).unwrap().count(),
+        0,
+        "temporary audio must not outlive an interrupted run"
+    );
+}
+
 #[tokio::test]
 async fn end_to_end_dotenv_mode_transcribes_wav_and_writes_only_transcript_to_stdout() {
     let tmp = tempfile::tempdir().unwrap();

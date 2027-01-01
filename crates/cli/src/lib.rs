@@ -54,13 +54,17 @@ pub enum CliError {
 
     #[error(transparent)]
     LocalAsr(#[from] LocalAsrError),
+
+    #[error("Abgebrochen")]
+    Interrupted,
 }
 
 impl CliError {
-    /// Exit status code (2 for CLI argument errors, 1 for runtime failures).
+    /// Exit status code (2 for CLI argument errors, 130 for Ctrl+C, 1 for runtime failures).
     pub const fn exit_code(&self) -> i32 {
         match self {
             Self::InvalidArguments(_) => 2,
+            Self::Interrupted => 130,
             Self::FileNotFound(_)
             | Self::Io(_)
             | Self::Audio(_)
@@ -96,8 +100,14 @@ pub async fn run_cli(
     }
 
     let (audio_path, temp_guard) = resolve_audio_source(source).await?;
-    let transcript =
-        transcribe_and_maybe_refine(audio_path, temp_guard, args, resolved, stderr).await?;
+    // Dropping the pipeline on Ctrl+C removes temporary audio during cloud uploads, which the
+    // default signal handler would leave behind. Recording and local inference (no temporary files)
+    // keep the default handler.
+    let is_cloud = resolved.mode != TranscriptionMode::Local;
+    let transcript = tokio::select! {
+        res = transcribe_and_maybe_refine(audio_path, temp_guard, args, resolved, stderr) => res?,
+        Ok(()) = tokio::signal::ctrl_c(), if is_cloud => return Err(CliError::Interrupted),
+    };
 
     writeln!(stdout, "{transcript}")?;
     stdout.flush()?;
