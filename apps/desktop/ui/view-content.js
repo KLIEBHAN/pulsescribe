@@ -274,14 +274,13 @@ export function renderHistoryList(container) {
   });
 
   if (filtered.length === 0) {
+    const hasEntries = state.history.length > 0;
     container.replaceChildren(
       el("div", { className: "panel" }, [
         el("div", { className: "empty-state" }, [
           icon("ic-clock"),
-          el("h3", { text: q ? t("history.emptyMatchTitle") : t("history.emptyTitle") }),
-          el("p", {
-            text: q ? t("history.emptyMatchDesc") : t("history.emptyDesc"),
-          }),
+          el("h3", { text: t(hasEntries ? "history.emptyMatchTitle" : "history.emptyTitle") }),
+          el("p", { text: t(hasEntries ? "history.emptyMatchDesc" : "history.emptyDesc") }),
         ]),
       ]),
     );

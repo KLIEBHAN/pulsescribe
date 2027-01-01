@@ -203,7 +203,7 @@ impl PreferencesStore {
         self.paths.env_file().exists() && self.get_onboarding_step() == OnboardingStep::Done
     }
 
-    /// Read `~/.pulsescribe/.env` keeping the first assignment for duplicate keys.
+    /// Read `~/.pulsescribe/.env` without `${VAR}` expansion.
     pub fn read_env_file(&self) -> BTreeMap<String, String> {
         let mut cache = lock_unpoisoned(&self.env_state);
         let env_path = self.paths.env_file();
@@ -218,7 +218,7 @@ impl PreferencesStore {
             }
         }
 
-        let loaded = read_env_file_values(&env_path, true);
+        let loaded = read_env_file_values(&env_path);
         *cache = Some((sig, loaded.clone()));
         loaded
     }
@@ -266,7 +266,7 @@ impl PreferencesStore {
                 }
                 *cache = build_file_signature(&env_path)
                     .ok()
-                    .map(|sig| (sig, parse_env_str(&rendered, true)));
+                    .map(|sig| (sig, parse_env_str(&rendered)));
             } else {
                 *cache = None;
             }
@@ -278,7 +278,7 @@ impl PreferencesStore {
         write_text_atomic_restricted(&env_path, &rendered)?;
         *cache = build_file_signature(&env_path)
             .ok()
-            .map(|sig| (sig, parse_env_str(&rendered, true)));
+            .map(|sig| (sig, parse_env_str(&rendered)));
         Ok(true)
     }
 }
@@ -345,6 +345,24 @@ mod tests {
         );
         store.set_onboarding_choice(None).unwrap();
         assert_eq!(store.get_onboarding_choice(), None);
+    }
+
+    #[test]
+    fn duplicate_env_keys_read_the_value_the_daemon_uses() {
+        let (store, _dir) = temp_store();
+        let env_path = store.paths().env_file();
+        fs::write(
+            &env_path,
+            "PULSESCRIBE_MODEL=nova-2\nPULSESCRIBE_MODEL=nova-3\n",
+        )
+        .unwrap();
+
+        let daemon_view = crate::env::read_dotenv_values(&env_path, &BTreeMap::new());
+        assert_eq!(
+            daemon_view.get("PULSESCRIBE_MODEL").map(String::as_str),
+            Some("nova-3")
+        );
+        assert_eq!(store.read_env_file(), daemon_view);
     }
 
     #[test]

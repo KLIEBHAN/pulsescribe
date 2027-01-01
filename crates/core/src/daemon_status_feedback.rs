@@ -335,7 +335,7 @@ fn build_loading_label(detail: &str, prefer_detail: bool) -> String {
     ) {
         return "Connecting to transcription service".to_string();
     }
-    if prefer_detail || lower.starts_with("loading ") {
+    if prefer_detail || lower.starts_with("loading ") || lower.starts_with("downloading ") {
         return detail.trim_end_matches('.').to_string();
     }
     default_daemon_status_label(AppState::Loading).to_string()
@@ -716,6 +716,15 @@ mod tests {
         assert_eq!(
             build_daemon_status_label(AppState::Done, "Audio pasted into Chrome", false, 80),
             AUDIO_PASTED
+        );
+    }
+
+    #[test]
+    fn model_download_progress_is_shown_without_prefer_detail() {
+        let detail = "Downloading canary-1b-v2 (1/3, 42%)";
+        assert_eq!(
+            build_daemon_status_label(AppState::Loading, detail, false, 64),
+            detail
         );
     }
 

@@ -7,6 +7,7 @@ import {
   REFINE_SERVER,
   TRANSCRIPTION_SERVER,
   VALID_ROUTES,
+  adoptSettings,
   configureAppCallbacks,
   dom,
   inferOnboardingChoice,
@@ -183,8 +184,7 @@ async function loadRouteData(route, seq) {
         invoke("get_autostart").catch(() => null),
       ]);
       if (seq !== state.navSeq) return;
-      state.settings = settings;
-      if (!state.dirtySettings) state.draft = structuredClone(settings);
+      adoptSettings(settings);
       state.devices = devices;
       state.autostart = autostart;
       if (models) {
@@ -201,8 +201,7 @@ async function loadRouteData(route, seq) {
       if (seq !== state.navSeq) return;
       reconcileDownloadProgress(models);
       state.models = models;
-      state.settings = settings;
-      if (!state.dirtySettings) state.draft = structuredClone(settings);
+      adoptSettings(settings);
     } else if (route === "prompts") {
       const prompts = await invoke("get_prompts");
       if (seq !== state.navSeq) return;
@@ -225,7 +224,7 @@ async function loadRouteData(route, seq) {
       ]);
       if (seq !== state.navSeq) return;
       state.app = app;
-      state.settings = settings;
+      adoptSettings(settings);
       state.permissions = perms;
       state.onboardingHotkeys = {
         toggle: settings.toggle_hotkey || "",
@@ -392,6 +391,29 @@ function renderTopbarActions() {
   }
 }
 
+// Redraws only what depends on the daemon state.
+function renderDaemonControls() {
+  if (state.route === "onboarding" && state.onboardingStep === "test_dictation") render();
+  else renderTopbarActions();
+}
+
+let historySeq = 0;
+
+async function refreshHistory() {
+  if (state.route !== "history") return;
+  const seq = ++historySeq;
+  const history = await invoke("get_history", { limit: HISTORY_LOAD_LIMIT });
+  if (state.route !== "history" || seq !== historySeq) return;
+  state.history = history;
+  const listHost = document.getElementById("history-list");
+  if (listHost) {
+    renderHistoryList(listHost);
+    renderTopbarActions();
+  } else {
+    render();
+  }
+}
+
 export function render() {
   endHotkeyCapture();
   renderTopbarActions();
@@ -487,7 +509,6 @@ export async function bootstrap() {
     if (payload.type === "config_reloaded") {
       const appSeq = ++state.daemonEventSeq;
       const reloadSeq = ++state.configReloadSeq;
-      const revBefore = state.settingsRev;
       const [nextApp, nextSettings] = await Promise.all([
         invoke("get_app_state"),
         invoke("get_settings"),
@@ -496,33 +517,40 @@ export async function bootstrap() {
         state.app = nextApp;
         updateDaemonBadge();
       }
-      if (reloadSeq !== state.configReloadSeq) return;
-      state.settings = nextSettings;
-      if (!state.dirtySettings && state.settingsRev === revBefore) {
-        state.draft = structuredClone(nextSettings);
-        const capturing = isHotkeyCaptureActive();
-        const onboardingHotkeysProtected = state.dirtyOnboardingHotkeys || capturing;
-        if (state.route === "onboarding" && !onboardingHotkeysProtected) {
-          state.onboardingHotkeys = {
-            toggle: nextSettings.toggle_hotkey || "",
-            hold: nextSettings.hold_hotkey || "",
-          };
-          state.onboardingHotkeyValidation = { toggle: null, hold: null };
+      // A save in progress redraws the page itself.
+      if (reloadSeq !== state.configReloadSeq || state.savingSettings) return;
+      const shown = () => JSON.stringify([state.settings, state.draft]);
+      const shownBefore = shown();
+      adoptSettings(nextSettings);
+      // Redrawing takes the focus away, and every save reports a second reload about a second later.
+      if (shown() === shownBefore) {
+        renderDaemonControls();
+        return;
+      }
+      const capturing = isHotkeyCaptureActive();
+      const onboardingHotkeysProtected = state.dirtyOnboardingHotkeys || capturing;
+      if (state.route === "onboarding" && !onboardingHotkeysProtected) {
+        state.onboardingHotkeys = {
+          toggle: nextSettings.toggle_hotkey || "",
+          hold: nextSettings.hold_hotkey || "",
+        };
+        state.onboardingHotkeyValidation = { toggle: null, hold: null };
+      }
+      const canRenderOnboarding = state.route === "onboarding"
+        && !capturing
+        && !(state.onboardingStep === "hotkey" && state.dirtyOnboardingHotkeys);
+      if (
+        (state.route === "general" && !capturing)
+        || state.route === "models"
+        || canRenderOnboarding
+      ) {
+        render();
+        if (state.route === "general") {
+          requestServerModels(TRANSCRIPTION_SERVER);
+          requestServerModels(REFINE_SERVER);
         }
-        const canRenderOnboarding = state.route === "onboarding"
-          && !capturing
-          && !(state.onboardingStep === "hotkey" && state.dirtyOnboardingHotkeys);
-        if (
-          (state.route === "general" && !capturing)
-          || state.route === "models"
-          || canRenderOnboarding
-        ) {
-          render();
-          if (state.route === "general") {
-            requestServerModels(TRANSCRIPTION_SERVER);
-            requestServerModels(REFINE_SERVER);
-          }
-        }
+      } else {
+        renderTopbarActions();
       }
       return;
     }
@@ -534,24 +562,14 @@ export async function bootstrap() {
         updateDaemonBadge();
       }
       if (state.route === "history" && payload.type === "transcript_delivered") {
-        state.history = await invoke("get_history", { limit: HISTORY_LOAD_LIMIT });
-        if (state.route !== "history") return;
-        const listHost = document.getElementById("history-list");
-        if (listHost) {
-          renderHistoryList(listHost);
-          renderTopbarActions();
-        } else {
-          render();
-        }
+        await refreshHistory();
       } else if (seq === state.daemonEventSeq) {
-        if (state.route === "onboarding" && state.onboardingStep === "test_dictation") {
-          render();
-        } else {
-          renderTopbarActions();
-        }
+        renderDaemonControls();
       }
     }
   }));
+
+  await listen("pulsescribe://history-changed", () => runSafe(refreshHistory));
 
   await listen("pulsescribe://model-download-progress", (ev) => {
     const p = ev.payload;

@@ -311,31 +311,21 @@ pub fn format_env_assignment(key: &str, value: &str) -> Result<String, EnvError>
 }
 
 /// Read one `.env` file via the lightweight line parser (lossy UTF-8 tolerant).
-///
-/// When `first_wins` is `true`, duplicate keys keep their first definition.
-pub fn read_env_file_values(path: &Path, first_wins: bool) -> BTreeMap<String, String> {
+pub fn read_env_file_values(path: &Path) -> BTreeMap<String, String> {
     let bytes = match fs::read(path) {
         Ok(bytes) => bytes,
         Err(_) => return BTreeMap::new(),
     };
     let text = String::from_utf8_lossy(&bytes);
-    parse_env_str(&text, first_wins)
+    parse_env_str(&text)
 }
 
 /// Parse `.env` text into a sorted map using the lightweight literal parser.
-pub fn parse_env_str(content: &str, first_wins: bool) -> BTreeMap<String, String> {
+///
+/// The last of several assignments to a key wins, as in [`parse_dotenv_str`].
+pub fn parse_env_str(content: &str) -> BTreeMap<String, String> {
     let content = content.strip_prefix('\u{feff}').unwrap_or(content);
-    let mut values = BTreeMap::new();
-    for line in content.lines() {
-        let Some((key, value)) = parse_env_line(line) else {
-            continue;
-        };
-        if first_wins && values.contains_key(&key) {
-            continue;
-        }
-        values.insert(key, value);
-    }
-    values
+    content.lines().filter_map(parse_env_line).collect()
 }
 
 /// Parse `.env` text with `python-dotenv` variable expansion (`${VAR}`, `${VAR:-default}`),
@@ -924,7 +914,7 @@ mod tests {
             Some("true")
         );
 
-        let literal_parsed = parse_env_str(bom_content, true);
+        let literal_parsed = parse_env_str(bom_content);
         assert_eq!(
             literal_parsed
                 .get(keys::PULSESCRIBE_MODE)

@@ -313,9 +313,8 @@ impl<'a> VocabIndex<'a> {
                     best_exact = Some(candidate);
                 }
             }
-            if best_exact.is_some() {
-                return best_exact;
-            }
+            // Final even if rejected: the text already spells a keyword.
+            return best_exact;
         }
 
         // Tier 2: conservative DE/EN phonetic + consonant-skeleton + DL fuzzy match.
@@ -377,6 +376,23 @@ impl<'a> VocabIndex<'a> {
                 continue;
             }
 
+            // A keyword heard correctly in another grammatical form keeps its ending:
+            // "Kliebhans", "PulseScribe's", "Brandmeldeanlagen".
+            let mut replace_end = base_end;
+            if p_dist == 1 {
+                if let Some(['s' | 'n' | 'e']) = col_chars.strip_prefix(&entry.col_chars[..]) {
+                    let last_token_start = span_tokens[span_len - 1].start;
+                    match collapsed_prefix_end(raw_span, kw_len).map(|len| base_start + len) {
+                        Some(stem_end) if stem_end > last_token_start => replace_end = stem_end,
+                        _ => continue,
+                    }
+                }
+                // Not for a missing "e", which German ASR drops ("Pulsescrib").
+                if let Some(['s' | 'n']) = entry.col_chars.strip_prefix(&col_chars[..]) {
+                    continue;
+                }
+            }
+
             let score = sim - 0.08 * (p_dist as f64)
                 + if span_len == entry.word_count {
                     0.02
@@ -387,7 +403,7 @@ impl<'a> VocabIndex<'a> {
                 priority: 1,
                 token_len: span_len,
                 replace_start: base_start,
-                replace_end: base_end,
+                replace_end,
                 score,
                 replacement: entry.raw,
             };
@@ -525,6 +541,18 @@ fn collapse_alnum(input: &str) -> String {
         .chars()
         .filter(|ch| ch.is_alphanumeric())
         .collect()
+}
+
+/// Byte offset in `text` after its first `count` characters in the sense of [`collapse_alnum`].
+fn collapsed_prefix_end(text: &str, count: usize) -> Option<usize> {
+    let mut seen = 0;
+    for (idx, ch) in text.char_indices() {
+        if seen >= count {
+            return (seen == count).then_some(idx);
+        }
+        seen += collapse_alnum(ch.encode_utf8(&mut [0; 4])).chars().count();
+    }
+    None
 }
 
 fn extract_digits(collapsed: &str) -> String {
@@ -854,6 +882,17 @@ mod tests {
     }
 
     #[test]
+    fn fuzzy_matching_does_not_override_rejected_exact_matches() {
+        let vocab = vec!["terraform".to_owned(), "Docker".to_owned()];
+        // Sentence start of a lowercase keyword, and a short keyword split into two words.
+        let input = "Terraform läuft. Der Doc Ker sagt nein.";
+        assert_eq!(apply_vocabulary_corrections(input, &vocab), input);
+        // Nor may a similar keyword replace a correctly heard one.
+        let vocab = vec!["terraform".to_owned(), "Terraforma".to_owned()];
+        assert_eq!(apply_vocabulary_corrections(input, &vocab), input);
+    }
+
+    #[test]
     fn preserves_canonical_boundary_punctuation_without_duplication() {
         let vocab = vec![
             "C++".to_owned(),
@@ -910,6 +949,44 @@ mod tests {
             apply_vocabulary_corrections("Strato 2 runs Postgresql 16.", &vocab),
             "strato2 runs PostgreSQL 16."
         );
+    }
+
+    #[test]
+    fn keeps_inflection_endings_of_correctly_heard_keywords() {
+        let vocab: Vec<String> = [
+            "PulseScribe",
+            "Fabian Kliebhan",
+            "Gefahrenmeldeanlage",
+            "Brandmeldeanlagen",
+            "Bundesministerium",
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+        let cases = [
+            (
+                "Fabian Kliebhans Notizen liegen im Ordner.",
+                "Fabian Kliebhans Notizen liegen im Ordner.",
+            ),
+            (
+                "Wir warten drei Gefahrenmeldeanlagen im Jahr.",
+                "Wir warten drei Gefahrenmeldeanlagen im Jahr.",
+            ),
+            (
+                "Die Brandmeldeanlage im Haus des Bundesministeriums ist neu.",
+                "Die Brandmeldeanlage im Haus des Bundesministeriums ist neu.",
+            ),
+            // The stem still gets its canonical spelling.
+            (
+                "Pulsescribe's settings and Pulse Scribes Einstellungen.",
+                "PulseScribe's settings and PulseScribes Einstellungen.",
+            ),
+        ];
+        for (input, expected) in cases {
+            let once = apply_vocabulary_corrections(input, &vocab);
+            assert_eq!(once, expected, "input: {input}");
+            assert_eq!(apply_vocabulary_corrections(&once, &vocab), expected);
+        }
     }
 
     #[test]

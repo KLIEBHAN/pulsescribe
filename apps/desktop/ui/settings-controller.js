@@ -18,6 +18,7 @@ import {
   PROVIDER_API_KEYS,
   REFINE_SERVER,
   TRANSCRIPTION_SERVER,
+  adoptSettings,
   appCallbacks,
   dom,
   draftHasSecondaryHotkeys,
@@ -219,16 +220,21 @@ export async function saveSettingsAction() {
     api_keys: apiKeysPatch,
   };
   await runSafe(async () => {
-    const saved = await invoke("save_settings", { patch });
-    state.settings = saved;
-    state.app = await invoke("get_app_state");
+    let saved;
+    state.savingSettings = true;
+    try {
+      saved = await invoke("save_settings", { patch });
+      state.app = await invoke("get_app_state");
+    } finally {
+      state.savingSettings = false;
+    }
     appCallbacks.updateDaemonBadge();
     if (state.settingsRev === saveRev) {
-      state.draft = structuredClone(saved);
       state.apiKeyDrafts = {};
       state.apiKeyClears.clear();
       state.hotkeyValidation = emptyHotkeyValidation();
       state.dirtySettings = false;
+      adoptSettings(saved);
       appCallbacks.updateDirtyBar();
       showToast(t("settings.saved"));
       appCallbacks.render();
@@ -243,11 +249,8 @@ export async function saveSettingsAction() {
           state.apiKeyClears.delete(k);
         }
       }
-      if (state.draft) {
-        state.draft.api_keys_configured = saved.api_keys_configured;
-        state.draft.api_keys_masked = saved.api_keys_masked;
-      }
       state.dirtySettings = true;
+      adoptSettings(saved, submittedDraft);
       appCallbacks.updateDirtyBar();
       showToast(t("settings.savedPartial"));
     }

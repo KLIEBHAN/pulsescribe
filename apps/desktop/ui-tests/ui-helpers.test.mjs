@@ -4,7 +4,9 @@ import test from "node:test";
 import {
   REFINE_SERVER,
   TRANSCRIPTION_SERVER,
+  adoptSettings,
   buildOnboardingGoalPatch,
+  configureAppCallbacks,
   draftHasSecondaryHotkeys,
   draftSendsAudioToModel,
   draftUsesAudioClipboard,
@@ -18,6 +20,7 @@ import {
   state,
 } from "../ui/ui-state.js";
 import { requiredApiKeys, wouldSendSavedKeyToNewUrl } from "../ui/settings-controller.js";
+import { setOnboardingStepAction } from "../ui/view-onboarding.js";
 import { formatBytes, formatReleaseDate, formatTimeOnly, localDateKey } from "../ui/ui-kit.js";
 
 test("draft visibility predicates handle transcribe, audio_clipboard, secondary hotkeys, and audio_refine", () => {
@@ -158,4 +161,59 @@ test("buildOnboardingGoalPatch never clobbers advanced or already-configured pro
     mode: "deepgram",
     api_keys: {},
   });
+});
+
+test("adoptSettings keeps edits and moves every other draft field to the saved settings", () => {
+  const prev = { ...state };
+  const before = { mode: "deepgram", hold_hotkey: "fn", sound_enabled: true, api_keys_masked: {} };
+  try {
+    Object.assign(state, {
+      settings: before,
+      // The sound was switched off in General and is not saved yet.
+      draft: { ...before, sound_enabled: false },
+      dirtySettings: true,
+      savingSettings: false,
+    });
+    // The setup wizard saved another provider and hotkey meanwhile.
+    const saved = { ...before, mode: "local", hold_hotkey: "f18", api_keys_masked: { A: "x" } };
+    adoptSettings(saved);
+    assert.equal(state.settings, saved);
+    assert.deepEqual(state.draft, { ...saved, sound_enabled: false });
+    assert.notEqual(state.draft.api_keys_masked, saved.api_keys_masked);
+
+    // Undoing an edit while it is being saved stays an edit.
+    const submitted = state.draft;
+    state.draft = { ...submitted, sound_enabled: true };
+    adoptSettings({ ...submitted }, submitted);
+    assert.equal(state.settings.sound_enabled, false);
+    assert.equal(state.draft.sound_enabled, true);
+
+    // The answer to a running save is the newer one.
+    state.savingSettings = true;
+    adoptSettings({ ...submitted, mode: "groq" });
+    assert.equal(state.settings.mode, "local");
+    state.savingSettings = false;
+
+    state.dirtySettings = false;
+    adoptSettings(before);
+    assert.deepEqual(state.draft, before);
+  } finally {
+    Object.assign(state, prev);
+  }
+});
+
+test("a wizard step that finishes after the user left does not turn on the test hotkeys", async () => {
+  const prev = { ...state };
+  const routes = [];
+  globalThis.window = { __TAURI__: { core: { invoke: async () => {} } } };
+  configureAppCallbacks({ syncTestHotkeyMode: async (route) => { routes.push(route); } });
+  try {
+    state.route = "general";
+    await setOnboardingStepAction("test_dictation");
+    assert.deepEqual(routes, ["general"]);
+  } finally {
+    configureAppCallbacks({ syncTestHotkeyMode: async () => {} });
+    delete globalThis.window;
+    Object.assign(state, prev);
+  }
 });

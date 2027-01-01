@@ -421,3 +421,38 @@ fn localized_app_status_uses_rust_german_and_english_copy() {
         "API-Schlüssel in den Einstellungen hinterlegen und erneut versuchen."
     );
 }
+
+#[test]
+fn settings_payload_resolves_local_model_aliases_and_keeps_custom_paths() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = PreferencesStore::new(dir.path());
+    for (saved, shown) in [
+        ("turbo-de", "large-v3-turbo-german"),
+        ("Large-V3", "large-v3"),
+        ("/models/custom.bin", "/models/custom.bin"),
+    ] {
+        store
+            .update_env_settings(&[
+                (
+                    env_keys::PULSESCRIBE_MODE.to_owned(),
+                    Some("local".to_owned()),
+                ),
+                (
+                    env_keys::PULSESCRIBE_LOCAL_MODEL.to_owned(),
+                    Some(saved.to_owned()),
+                ),
+            ])
+            .unwrap();
+        let cfg = DaemonConfig::from_env_map(&store.read_env_file());
+        assert_eq!(build_settings_payload(&store, &cfg).local_model, shown);
+    }
+}
+
+#[test]
+fn cancelled_model_downloads_carry_no_error_message() {
+    use pulsescribe_local_asr::LocalAsrError;
+
+    assert_eq!(download_error(&LocalAsrError::Cancelled), "");
+    let failed = LocalAsrError::Io(std::io::Error::other("disk full"));
+    assert!(download_error(&failed).contains("disk full"));
+}

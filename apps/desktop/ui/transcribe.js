@@ -119,8 +119,10 @@ function formatProgressPayload(payload) {
       return { label: t("file.stageDecoding"), percent: null };
     case "downloading_model": {
       const pct = typeof payload.percent === "number" ? payload.percent : null;
-      const base = payload.detail || t("file.stageDownloading", { model: payload.model_id || model });
-      return { label: base, percent: pct };
+      // "Downloading <model> (1/3, 42%)" from the daemon, in English only.
+      const progress = payload.detail?.replace(/^Downloading /, "");
+      const label = t("file.stageDownloading", { model: progress || payload.model_id || model });
+      return { label, percent: pct };
     }
     case "transcribing":
       return { label: t("file.stageTranscribing", { model }), percent: null };

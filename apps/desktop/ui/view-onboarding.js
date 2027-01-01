@@ -4,6 +4,7 @@ import { invoke } from "./api.js";
 import { localizeHotkeyMessage, t } from "./i18n.js";
 import {
   ONBOARDING_STEP_IDS,
+  adoptSettings,
   appCallbacks,
   buildOnboardingGoalPatch,
   state,
@@ -13,7 +14,8 @@ import { hotkeyControls, validateAllHotkeys } from "./settings-controller.js";
 
 export async function setOnboardingStepAction(stepId) {
   state.onboardingStep = stepId;
-  await appCallbacks.syncTestHotkeyMode("onboarding");
+  // The user may have left the wizard while its settings were being saved.
+  await appCallbacks.syncTestHotkeyMode(state.route);
   try {
     await invoke("set_onboarding_state", { step: stepId, choice: state.onboardingChoice });
     if (state.app) {
@@ -209,8 +211,7 @@ export function renderOnboardingView() {
             if (step === "choose_goal") {
               const patch = buildOnboardingGoalPatch(state.onboardingChoice, state.settings);
               if (patch) {
-                state.settings = await invoke("save_settings", { patch });
-                if (!state.dirtySettings) state.draft = structuredClone(state.settings);
+                adoptSettings(await invoke("save_settings", { patch }));
               }
             } else if (step === "hotkey") {
               const toggleVal = state.onboardingHotkeys.toggle;
@@ -231,20 +232,19 @@ export function renderOnboardingView() {
                 ? validation.hold
                 : null;
               if (invalid) {
-                showError(invalid.message || t("onboarding.hotkeyInvalid"));
+                showError(localizeHotkeyMessage(invalid.message) || t("onboarding.hotkeyInvalid"));
                 appCallbacks.render();
                 return;
               }
-              state.settings = await invoke("save_settings", {
+              adoptSettings(await invoke("save_settings", {
                 patch: {
                   toggle_hotkey: toggleVal,
                   hold_hotkey: holdVal,
                   api_keys: {},
                 },
-              });
+              }));
               state.onboardingHotkeyValidation = { toggle: null, hold: null };
               state.dirtyOnboardingHotkeys = false;
-              if (!state.dirtySettings) state.draft = structuredClone(state.settings);
             }
             await setOnboardingStepAction(ONBOARDING_STEP_IDS[currentIdx + 1]);
           }),
