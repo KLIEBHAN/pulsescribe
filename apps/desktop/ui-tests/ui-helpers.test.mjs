@@ -5,6 +5,7 @@ import {
   REFINE_SERVER,
   TRANSCRIPTION_SERVER,
   buildOnboardingGoalPatch,
+  configureAppCallbacks,
   draftHasSecondaryHotkeys,
   draftSendsAudioToModel,
   draftUsesAudioClipboard,
@@ -18,6 +19,7 @@ import {
   state,
 } from "../ui/ui-state.js";
 import { requiredApiKeys, wouldSendSavedKeyToNewUrl } from "../ui/settings-controller.js";
+import { setOnboardingStepAction } from "../ui/view-onboarding.js";
 import { formatBytes, formatReleaseDate, formatTimeOnly, localDateKey } from "../ui/ui-kit.js";
 
 test("draft visibility predicates handle transcribe, audio_clipboard, secondary hotkeys, and audio_refine", () => {
@@ -158,4 +160,20 @@ test("buildOnboardingGoalPatch never clobbers advanced or already-configured pro
     mode: "deepgram",
     api_keys: {},
   });
+});
+
+test("a wizard step that finishes after the user left does not turn on the test hotkeys", async () => {
+  const prev = { ...state };
+  const routes = [];
+  globalThis.window = { __TAURI__: { core: { invoke: async () => {} } } };
+  configureAppCallbacks({ syncTestHotkeyMode: async (route) => { routes.push(route); } });
+  try {
+    state.route = "general";
+    await setOnboardingStepAction("test_dictation");
+    assert.deepEqual(routes, ["general"]);
+  } finally {
+    configureAppCallbacks({ syncTestHotkeyMode: async () => {} });
+    delete globalThis.window;
+    Object.assign(state, prev);
+  }
 });

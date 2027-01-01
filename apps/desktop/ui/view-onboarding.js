@@ -13,7 +13,8 @@ import { hotkeyControls, validateAllHotkeys } from "./settings-controller.js";
 
 export async function setOnboardingStepAction(stepId) {
   state.onboardingStep = stepId;
-  await appCallbacks.syncTestHotkeyMode("onboarding");
+  // The user may have left the wizard while its settings were being saved.
+  await appCallbacks.syncTestHotkeyMode(state.route);
   try {
     await invoke("set_onboarding_state", { step: stepId, choice: state.onboardingChoice });
     if (state.app) {
@@ -231,7 +232,7 @@ export function renderOnboardingView() {
                 ? validation.hold
                 : null;
               if (invalid) {
-                showError(invalid.message || t("onboarding.hotkeyInvalid"));
+                showError(localizeHotkeyMessage(invalid.message) || t("onboarding.hotkeyInvalid"));
                 appCallbacks.render();
                 return;
               }
