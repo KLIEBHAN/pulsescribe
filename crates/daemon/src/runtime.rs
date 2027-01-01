@@ -1458,7 +1458,11 @@ impl DaemonActor {
             let pressed = matches!(event, HotkeyEvent::HoldDown { .. });
             event_bus.publish(DaemonEvent::CapturedFnKey { pressed });
         });
-        (HotkeyBinding::new(None, fn_key), callback)
+        let binding = HotkeyBinding {
+            ignore_extra_modifiers: true,
+            ..HotkeyBinding::new(None, fn_key)
+        };
+        (binding, callback)
     }
 
     async fn register_hotkeys(&mut self) {

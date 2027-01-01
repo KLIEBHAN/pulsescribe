@@ -43,6 +43,7 @@ const K_EVENT_HOT_KEY_PRESSED: u32 = 5;
 const K_EVENT_PARAM_DIRECT_OBJECT: u32 = u32::from_be_bytes(*b"----");
 const TYPE_EVENT_HOT_KEY_ID: u32 = u32::from_be_bytes(*b"hkid");
 const EVENT_NOT_HANDLED_ERR: i32 = -9874;
+const EVENT_HANDLER_ALREADY_INSTALLED_ERR: i32 = -9866;
 const CARBON_MAIN_QUEUE_TIMEOUT: Duration = Duration::from_millis(500);
 /// Reconciliation cadence while any `CGEventTap` rule is active (0 wakeups while idle).
 const RECONCILE_INTERVAL_SECS: f64 = 0.25;
@@ -161,7 +162,8 @@ where
         return Ok(());
     }
     let status = install()?;
-    if status == 0 {
+    // An attempt that timed out still installs the handler once the main thread gets to it.
+    if status == 0 || status == EVENT_HANDLER_ALREADY_INSTALLED_ERR {
         *guard = true;
         Ok(())
     } else {
@@ -380,6 +382,7 @@ struct EventTapRule {
     is_hold: bool,
     is_secondary: bool,
     toggle_on_down_only: bool,
+    ignore_extra_modifiers: bool,
     active: bool,
     /// Tracks last observed modifier-flag state so toggling Caps Lock works even if it
     /// was already enabled before registration.
@@ -400,6 +403,7 @@ impl EventTapRule {
             is_hold,
             is_secondary,
             toggle_on_down_only,
+            ignore_extra_modifiers: false,
             active: false,
             last_modifier_state: None,
         }
@@ -418,7 +422,14 @@ impl EventTapRule {
         keycode: u16,
         flags: CGEventFlags,
     ) -> Option<HotkeyEvent> {
-        let mods_ok = (flags & STANDARD_MODIFIER_MASK) == self.required_flags;
+        // Starting needs the exact modifiers. A running hold only ends when one of its own keys is
+        // released, so Cmd+Tab during a dictation does not cut it off (same as on Windows).
+        let mods_held = flags.contains(self.required_flags);
+        let mods_ok = if self.ignore_extra_modifiers {
+            mods_held
+        } else {
+            (flags & STANDARD_MODIFIER_MASK) == self.required_flags
+        };
         if let Some(mod_flag) = self.modifier_flag {
             if event_type != CGEventType::FlagsChanged {
                 return None;
@@ -428,7 +439,7 @@ impl EventTapRule {
 
             if self.is_hold {
                 if self.active {
-                    if !combo_down {
+                    if !(is_down && mods_held) {
                         self.active = false;
                         return Some(HotkeyEvent::hold_up(
                             HotkeySource::EventTap,
@@ -466,7 +477,7 @@ impl EventTapRule {
         }
 
         if event_type == CGEventType::FlagsChanged {
-            if self.is_hold && self.active && !mods_ok {
+            if self.is_hold && self.active && !mods_held {
                 self.active = false;
                 return Some(HotkeyEvent::hold_up(
                     HotkeySource::EventTap,
@@ -507,11 +518,11 @@ impl EventTapRule {
         if !self.active {
             return None;
         }
-        let mods_ok = (flags & STANDARD_MODIFIER_MASK) == self.required_flags;
+        let mods_held = flags.contains(self.required_flags);
         let still_held = if let Some(mod_flag) = self.modifier_flag {
-            flags.contains(mod_flag) && mods_ok
+            flags.contains(mod_flag) && mods_held
         } else {
-            mods_ok && is_key_down(self.keycode)
+            mods_held && is_key_down(self.keycode)
         };
         if still_held {
             return None;
@@ -987,6 +998,9 @@ impl HotkeyBackend for MacOsHotkeyBackend {
             }
         }
 
+        for rule in &mut tap_rules {
+            rule.ignore_extra_modifiers = binding.ignore_extra_modifiers;
+        }
         let has_tap_rules = !tap_rules.is_empty();
         let (carbon, event_tap, missing_event_tap) =
             resolve_event_tap_registration(carbon, has_tap_rules, || {
@@ -1194,6 +1208,74 @@ mod tests {
         })
         .unwrap();
         assert_eq!(calls, 3);
+
+        // The block of a timed-out attempt still runs on the main thread later and installs the
+        // handler, so the next attempt finds it already there.
+        let installed_late = Mutex::new(false);
+        ensure_carbon_handler_installed_with(&installed_late, || Ok(-9866)).unwrap();
+        assert!(*lock_unpoisoned(&installed_late));
+    }
+
+    #[test]
+    fn recording_a_hotkey_sees_fn_after_another_modifier() {
+        let source = HotkeySource::EventTap;
+        let (command, function) = (CGEventFlags::MaskCommand, CGEventFlags::MaskSecondaryFn);
+        for (recording, down, up) in [
+            (false, None, None),
+            (
+                true,
+                Some(HotkeyEvent::HoldDown { source }),
+                Some(HotkeyEvent::HoldUp { source }),
+            ),
+        ] {
+            let mut rule = EventTapRule::from_hotkey("fn", true, false).unwrap();
+            rule.ignore_extra_modifiers = recording;
+            let mut flags_changed =
+                |keycode, flags| rule.handle(CGEventType::FlagsChanged, keycode, flags);
+            assert_eq!(flags_changed(55, command), None);
+            assert_eq!(flags_changed(KVK_FUNCTION, command | function), down);
+            assert_eq!(flags_changed(KVK_FUNCTION, command), up);
+        }
+    }
+
+    #[test]
+    fn extra_modifier_during_a_hold_does_not_end_it() {
+        let source = HotkeySource::EventTap;
+        let (command, shift) = (CGEventFlags::MaskCommand, CGEventFlags::MaskShift);
+        for (hotkey, keycode, press, flags) in [
+            (
+                "fn",
+                KVK_FUNCTION,
+                CGEventType::FlagsChanged,
+                CGEventFlags::MaskSecondaryFn,
+            ),
+            (
+                "alt+space",
+                49,
+                CGEventType::KeyDown,
+                CGEventFlags::MaskAlternate,
+            ),
+        ] {
+            let mut rule = EventTapRule::from_hotkey(hotkey, true, false).unwrap();
+            assert_eq!(
+                rule.handle(press, keycode, flags),
+                Some(HotkeyEvent::HoldDown { source })
+            );
+            // Cmd (keycode 55) for Cmd+Tab, then Shift (56), both while the hotkey stays held.
+            assert_eq!(
+                rule.handle(CGEventType::FlagsChanged, 55, flags | command),
+                None,
+                "{hotkey}"
+            );
+            assert_eq!(rule.reconcile(flags | command | shift, |_| true), None);
+            assert_eq!(rule.handle(CGEventType::FlagsChanged, 55, flags), None);
+            // Releasing a part of the hotkey itself still ends the hold.
+            assert_eq!(
+                rule.handle(CGEventType::FlagsChanged, keycode, CGEventFlags::empty()),
+                Some(HotkeyEvent::HoldUp { source }),
+                "{hotkey}"
+            );
+        }
     }
 
     #[test]

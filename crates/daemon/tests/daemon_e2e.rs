@@ -365,7 +365,10 @@ async fn hotkey_capture_releases_hotkeys_reports_fn_and_restores_them() {
         handle.start_hotkey_capture().await,
         HotkeyCaptureStart::Ready
     );
-    let fn_only = HotkeyBinding::new(None, Some("fn".into()));
+    let fn_only = HotkeyBinding {
+        ignore_extra_modifiers: true,
+        ..HotkeyBinding::new(None, Some("fn".into()))
+    };
     assert_eq!(
         hotkeys.registered_bindings(),
         [configured.clone(), fn_only.clone()]

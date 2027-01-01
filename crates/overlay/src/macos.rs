@@ -181,10 +181,12 @@ define_class!(
         #[unsafe(method(onSettingsClicked:))]
         fn on_settings_clicked(&self, _sender: Option<&AnyObject>) {
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                // Queued before the action: opening the settings blocks this thread, and a dictation
+                // started meanwhile must stay visible.
+                self.ivars().queue.push(OverlayCommand::Dismiss);
                 if let Some(action) = self.ivars().action.get() {
                     (self.ivars().on_action)(action);
                 }
-                self.ivars().queue.push(OverlayCommand::Dismiss);
             }));
             if let Err(payload) = result {
                 tracing::error!(
@@ -299,6 +301,9 @@ impl MacOsOverlay {
         );
         panel.setLevel(OVERLAY_WINDOW_LEVEL);
         panel.setHidesOnDeactivate(false);
+        // After Cmd+H in the settings window, ordering a hideable panel front would unhide the whole
+        // app and bring the settings back with every dictation.
+        panel.setCanHide(false);
         panel.setHasShadow(true);
         panel.setOpaque(false);
         panel.setBackgroundColor(Some(&NSColor::clearColor()));
