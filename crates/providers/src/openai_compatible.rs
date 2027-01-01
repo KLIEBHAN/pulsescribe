@@ -337,7 +337,10 @@ impl OpenAiCompatibleProvider {
             }
         };
 
-        let result = parse_transcription_body(response.is_json, response.body)?;
+        // whisper.cpp servers pad the text with whitespace even inside JSON.
+        let result = parse_transcription_body(response.is_json, response.body)?
+            .trim()
+            .to_string();
         tracing::debug!(
             provider = Self::NAME,
             chars = result.chars().count(),

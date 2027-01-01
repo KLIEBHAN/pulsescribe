@@ -114,7 +114,8 @@ impl GroqProvider {
         let result = if response.is_json {
             parse_json_text_field(Self::NAME, &response.body)?
         } else {
-            response.body
+            // Whisper's plain-text format pads the transcript with whitespace.
+            response.body.trim().to_string()
         };
         tracing::debug!(
             provider = Self::NAME,

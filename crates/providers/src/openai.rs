@@ -187,7 +187,8 @@ impl OpenAiProvider {
                 if api_format == "json" || response.is_json {
                     parse_json_text_field(Self::NAME, &response.body)?
                 } else {
-                    response.body
+                    // Whisper's plain-text format ends the transcript with a line break.
+                    response.body.trim().to_string()
                 }
             }
             ResponseFormat::Json => {
