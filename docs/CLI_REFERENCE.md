@@ -29,7 +29,7 @@ pulsescribe --record --copy
 | `--record` | `-r` | | Record interactively from microphone instead of reading a file |
 | `--copy` | `-c` | | Copy the resulting transcript to the clipboard |
 | `--mode <MODE>` | | `PULSESCRIBE_MODE` | Provider: `deepgram` *(default)*, `openai`, `groq`, `openai_compatible`, `local` |
-| `--model <MODEL>` | | `PULSESCRIBE_MODEL` *(or `PULSESCRIBE_LOCAL_MODEL` in `local`)* | Model override (overrides provider default) |
+| `--model <MODEL>` | | `PULSESCRIBE_MODEL` *(`PULSESCRIBE_LOCAL_MODEL` wins in `local`, `OPENAI_COMPATIBLE_MODEL` in `openai_compatible`)* | Model override (overrides provider default) |
 | `--language <LANG>` | | `PULSESCRIBE_LANGUAGE` | ISO-639-1 language code (`de`, `en`, …) or `auto` |
 | `--format <FMT>` | | | Output format: `text` *(default)*, `json`, `srt`, `vtt` (`--mode openai` only) |
 | `--debug` | | `PULSESCRIBE_DEBUG` | Enable verbose debug logging on `stderr` (overridable via `RUST_LOG`) |
@@ -72,7 +72,7 @@ pulsescribe audio.mp3 --mode openai --model gpt-4o-mini-transcribe
 pulsescribe --record --mode groq
 
 # English-only model
-pulsescribe --record --mode groq --model distil-whisper-large-v3-en
+pulsescribe --record --mode groq --model whisper-large-v3-turbo
 ```
 
 ### Own Server (OpenAI-Compatible)
@@ -194,6 +194,7 @@ export PULSESCRIBE_REFINE=true
 | `0` | Success |
 | `1` | Runtime error (missing file, audio/decode error, provider/API error, local ASR error) |
 | `2` | Invalid CLI arguments (including closed `stdin` during `--record`) |
+| `130` | Interrupted with Ctrl+C during cloud transcription or refinement (temporary audio is deleted) |
 
 ## Examples
 

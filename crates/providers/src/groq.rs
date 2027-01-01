@@ -1,4 +1,4 @@
-//! Groq Whisper REST provider (`whisper-large-v3`, `distil-whisper-large-v3-en`):
+//! Groq Whisper REST provider (`whisper-large-v3`, `whisper-large-v3-turbo`):
 //! OpenAI-compatible multipart upload with `response_format=text` and `temperature=0.0`
 //! for deterministic output.
 
