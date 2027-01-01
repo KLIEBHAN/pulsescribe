@@ -216,7 +216,7 @@ Wird nur ausgewertet, wenn weder `PULSESCRIBE_TOGGLE_HOTKEY` noch `PULSESCRIBE_H
 | `PULSESCRIBE_SOUND`                | `true`, `false`    | `true`            | Akustisches Feedback beim Starten/Stoppen abspielen                                                   |
 | `PULSESCRIBE_AUTO_PASTE`           | `true`, `false`    | `true`            | Transkript automatisch einfügen (`⌘V` / `Ctrl+V`); bei `false` nur in die Zwischenablage kopieren     |
 | `PULSESCRIBE_SHOW_RTF`             | `true`, `false`    | `false`           | Benötigte Transkriptionsdauer in Sekunden in der Abschlussmeldung anzeigen (z. B. `Transcript pasted · 1.2 s`) |
-| `PULSESCRIBE_TRANSCRIBING_TIMEOUT` | `5`–`300` Sekunden | `45`              | Watchdog-Timeout für hängende Transkriptions-/Refine-Zustände                                         |
+| `PULSESCRIBE_TRANSCRIBING_TIMEOUT` | `5`–`300` Sekunden | `45`              | Watchdog-Timeout für hängende Transkriptions-/Refine-Zustände; ohne Streaming kommt die Aufnahmelänge hinzu |
 | `PULSESCRIBE_DEBUG`                | `true`, `false`    | `false`           | CLI (`pulsescribe`): ausführliches Debug-Logging aktivieren                                           |
 | `PULSESCRIBE_CONFIG_DIR`           | Verzeichnispfad    | `~/.pulsescribe`  | Nur Desktop-App: Basisverzeichnis überschreiben (der Headless-Daemon `pulsescribe-daemon` nutzt `--config-dir`) |
 
