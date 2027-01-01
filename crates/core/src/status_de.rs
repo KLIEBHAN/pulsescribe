@@ -263,7 +263,7 @@ fn delivery_hint(state: AppState, detail: Option<&str>) -> Option<&'static str> 
     } else if raw == COPY_FAILED {
         Some("Im Menü „Letztes Transkript kopieren“ wählen, um es erneut zu versuchen.")
     } else if raw == AUDIO_COPY_FAILED {
-        Some("Erneut aufnehmen, um die Audiodatei in die Zwischenablage zu kopieren.")
+        Some("Die Aufnahme liegt noch auf der Festplatte; den Dateipfad nennt das Log.")
     } else if raw == AUDIO_INTERRUPTED {
         Some("Alles bis zur Unterbrechung liegt in der Zwischenablage; manuell einfügen.")
     } else {
@@ -399,6 +399,14 @@ mod tests {
         assert_eq!(
             hint(AppState::Loading, None, None),
             "Erster Start oder Anbieterwechsel kann einen Moment dauern."
+        );
+    }
+
+    #[test]
+    fn failed_audio_copy_hint_says_that_the_recording_was_kept() {
+        assert_eq!(
+            hint(AppState::Error, Some(AUDIO_COPY_FAILED), None),
+            "Die Aufnahme liegt noch auf der Festplatte; den Dateipfad nennt das Log."
         );
     }
 
