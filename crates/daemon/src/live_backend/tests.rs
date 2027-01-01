@@ -25,6 +25,7 @@ use super::audio_io::{
     capture_batch_loop_with_limit, capture_streaming_loop, write_private_temp_recording,
     CaptureControl,
 };
+use super::deepgram::STREAM_AUDIO_CHANNEL_CAPACITY;
 use super::refine::{
     classify_refine_failure, map_openai_compatible_config_error, map_provider_error,
     map_transcription_error,
@@ -668,6 +669,96 @@ fn streaming_backpressure_disarms_source_immediately_on_stop_and_drops_post_stop
             "unexpected post-Stop marker sample transmitted: {sample}"
         );
     }
+}
+
+/// Delivers audio in real time out of a bounded ring, like the real microphone callback.
+struct RealtimeRingSource {
+    last_drain: Instant,
+    ring_samples: usize,
+    overflowed: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl AudioSource for RealtimeRingSource {
+    fn sample_rate(&self) -> u32 {
+        TARGET_SAMPLE_RATE
+    }
+
+    fn drain_into(&mut self, out: &mut Vec<f32>) -> usize {
+        let elapsed = self.last_drain.elapsed();
+        self.last_drain += elapsed;
+        let captured = (elapsed.as_secs_f64() * f64::from(TARGET_SAMPLE_RATE)) as usize;
+        let kept = captured.min(self.ring_samples);
+        self.overflowed.fetch_add(captured - kept, Ordering::AcqRel);
+        out.extend(std::iter::repeat_n(0.1_f32, kept));
+        kept
+    }
+
+    fn latest_rms(&self) -> f32 {
+        0.1
+    }
+
+    fn take_error(&self) -> Option<String> {
+        None
+    }
+}
+
+struct RealtimeRingFactory {
+    ring_samples: usize,
+    overflowed: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl AudioSourceFactory for RealtimeRingFactory {
+    fn open(&self, _device_name: Option<&str>) -> Result<Box<dyn AudioSource>, AudioError> {
+        Ok(Box::new(RealtimeRingSource {
+            last_drain: Instant::now(),
+            ring_samples: self.ring_samples,
+            overflowed: Arc::clone(&self.overflowed),
+        }))
+    }
+}
+
+#[test]
+fn streaming_capture_keeps_all_audio_while_deepgram_is_still_connecting() {
+    // Scaled down: the real ring holds 5 s and a connect may take 10 s; here 1 s and 4 s.
+    let overflowed = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let factory = RealtimeRingFactory {
+        ring_samples: TARGET_SAMPLE_RATE as usize,
+        overflowed: Arc::clone(&overflowed),
+    };
+    let control = Arc::new(CaptureControl::new());
+    let (event_tx, _event_rx) = mpsc::unbounded_channel();
+    let (ready_tx, ready_rx) = oneshot::channel();
+    let (audio_tx, mut audio_rx) = mpsc::channel::<Bytes>(STREAM_AUDIO_CHANNEL_CAPACITY);
+
+    let capture_control = Arc::clone(&control);
+    let capture_thread = std::thread::spawn(move || {
+        capture_streaming_loop(
+            &factory,
+            None,
+            &capture_control,
+            1,
+            &event_tx,
+            ready_tx,
+            audio_tx,
+        )
+    });
+    ready_rx.blocking_recv().unwrap().unwrap();
+
+    // Nobody reads the channel until the connection is up.
+    std::thread::sleep(Duration::from_secs(4));
+    control.signal_stop();
+    let mut received_bytes = 0;
+    while let Some(chunk) = audio_rx.blocking_recv() {
+        received_bytes += chunk.len();
+    }
+    capture_thread.join().unwrap().unwrap();
+
+    assert_eq!(
+        overflowed.load(Ordering::Acquire),
+        0,
+        "speech was lost while waiting for the connection"
+    );
+    assert!(received_bytes >= 3 * TARGET_SAMPLE_RATE as usize * 2);
 }
 
 struct ContinuousBatchSource {

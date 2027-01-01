@@ -20,7 +20,10 @@ use super::refine::{map_audio_error, map_provider_error, safe_provider_error_sum
 use super::session::{is_cancelled, wait_cancelled, AbortOnDrop};
 use super::{LiveBackendState, LiveDictationBackend};
 
-const STREAM_AUDIO_CHANNEL_CAPACITY: usize = 64;
+/// PCM chunks (about 20 ms each, so about 20 s) buffered while Deepgram connects or a send stalls.
+/// Together with the 5 s capture ring this must outlast the 10 s connect and send timeouts;
+/// otherwise the ring overflows and speech goes missing from the transcript without an error.
+pub(super) const STREAM_AUDIO_CHANNEL_CAPACITY: usize = 1024;
 const STREAM_EVENT_CHANNEL_CAPACITY: usize = 32;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
