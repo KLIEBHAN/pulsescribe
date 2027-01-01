@@ -234,7 +234,7 @@ export function renderModelsView() {
             } catch (e) {
               state.localDownloadsInFlight.delete(m.id);
               delete state.downloadProgress[m.id];
-              showError(e);
+              if (e) showError(e); // Empty after a cancellation.
               const models = await invoke("list_local_models").catch(() => state.models);
               reconcileDownloadProgress(models);
               state.models = models;

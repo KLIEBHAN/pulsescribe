@@ -1,4 +1,6 @@
-use pulsescribe_local_asr::{resolve_model_spec, LocalRuntimeCapabilities, ModelSpec, ModelStatus};
+use pulsescribe_local_asr::{
+    resolve_model_spec, LocalAsrError, LocalRuntimeCapabilities, ModelSpec, ModelStatus,
+};
 use serde::Serialize;
 use tauri::{AppHandle, State};
 
@@ -68,19 +70,13 @@ pub async fn download_local_model(
         .await;
 
     drop(guard);
-    match &download_res {
-        Ok(_) => emit_to_main_if_open(
-            &app,
-            MODEL_DOWNLOAD_FINISHED_EVENT,
-            &serde_json::json!({ "model_id": spec.id, "ok": true, "error": serde_json::Value::Null }),
-        ),
-        Err(err) => emit_to_main_if_open(
-            &app,
-            MODEL_DOWNLOAD_FINISHED_EVENT,
-            &serde_json::json!({ "model_id": spec.id, "ok": false, "error": err.to_string() }),
-        ),
-    }
-    download_res.map_err(|err| err.to_string())?;
+    let result = download_res.map(drop).map_err(|err| download_error(&err));
+    emit_to_main_if_open(
+        &app,
+        MODEL_DOWNLOAD_FINISHED_EVENT,
+        &serde_json::json!({ "model_id": spec.id, "ok": result.is_ok(), "error": result.as_ref().err() }),
+    );
+    result?;
     let current_cfg = state.daemon.config();
     if current_cfg.mode == pulsescribe_daemon::DaemonMode::Local
         && resolve_model_spec(current_cfg.model.as_deref()).is_some_and(|cur| cur.id == spec.id)
@@ -88,6 +84,16 @@ pub async fn download_local_model(
         state.backend.sync_local_preload_state(&current_cfg);
     }
     list_local_models(state).await
+}
+
+/// Message for a failed download. Empty if the user cancelled it, which the UI does not report as
+/// an error.
+pub fn download_error(err: &LocalAsrError) -> String {
+    if err.is_cancelled() {
+        String::new()
+    } else {
+        err.to_string()
+    }
 }
 
 #[tauri::command]

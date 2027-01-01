@@ -447,3 +447,12 @@ fn settings_payload_resolves_local_model_aliases_and_keeps_custom_paths() {
         assert_eq!(build_settings_payload(&store, &cfg).local_model, shown);
     }
 }
+
+#[test]
+fn cancelled_model_downloads_carry_no_error_message() {
+    use pulsescribe_local_asr::LocalAsrError;
+
+    assert_eq!(download_error(&LocalAsrError::Cancelled), "");
+    let failed = LocalAsrError::Io(std::io::Error::other("disk full"));
+    assert!(download_error(&failed).contains("disk full"));
+}
