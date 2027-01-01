@@ -382,6 +382,7 @@ struct EventTapRule {
     is_hold: bool,
     is_secondary: bool,
     toggle_on_down_only: bool,
+    ignore_extra_modifiers: bool,
     active: bool,
     /// Tracks last observed modifier-flag state so toggling Caps Lock works even if it
     /// was already enabled before registration.
@@ -402,6 +403,7 @@ impl EventTapRule {
             is_hold,
             is_secondary,
             toggle_on_down_only,
+            ignore_extra_modifiers: false,
             active: false,
             last_modifier_state: None,
         }
@@ -422,8 +424,12 @@ impl EventTapRule {
     ) -> Option<HotkeyEvent> {
         // Starting needs the exact modifiers. A running hold only ends when one of its own keys is
         // released, so Cmd+Tab during a dictation does not cut it off (same as on Windows).
-        let mods_ok = (flags & STANDARD_MODIFIER_MASK) == self.required_flags;
         let mods_held = flags.contains(self.required_flags);
+        let mods_ok = if self.ignore_extra_modifiers {
+            mods_held
+        } else {
+            (flags & STANDARD_MODIFIER_MASK) == self.required_flags
+        };
         if let Some(mod_flag) = self.modifier_flag {
             if event_type != CGEventType::FlagsChanged {
                 return None;
@@ -992,6 +998,9 @@ impl HotkeyBackend for MacOsHotkeyBackend {
             }
         }
 
+        for rule in &mut tap_rules {
+            rule.ignore_extra_modifiers = binding.ignore_extra_modifiers;
+        }
         let has_tap_rules = !tap_rules.is_empty();
         let (carbon, event_tap, missing_event_tap) =
             resolve_event_tap_registration(carbon, has_tap_rules, || {
@@ -1205,6 +1214,28 @@ mod tests {
         let installed_late = Mutex::new(false);
         ensure_carbon_handler_installed_with(&installed_late, || Ok(-9866)).unwrap();
         assert!(*lock_unpoisoned(&installed_late));
+    }
+
+    #[test]
+    fn recording_a_hotkey_sees_fn_after_another_modifier() {
+        let source = HotkeySource::EventTap;
+        let (command, function) = (CGEventFlags::MaskCommand, CGEventFlags::MaskSecondaryFn);
+        for (recording, down, up) in [
+            (false, None, None),
+            (
+                true,
+                Some(HotkeyEvent::HoldDown { source }),
+                Some(HotkeyEvent::HoldUp { source }),
+            ),
+        ] {
+            let mut rule = EventTapRule::from_hotkey("fn", true, false).unwrap();
+            rule.ignore_extra_modifiers = recording;
+            let mut flags_changed =
+                |keycode, flags| rule.handle(CGEventType::FlagsChanged, keycode, flags);
+            assert_eq!(flags_changed(55, command), None);
+            assert_eq!(flags_changed(KVK_FUNCTION, command | function), down);
+            assert_eq!(flags_changed(KVK_FUNCTION, command), up);
+        }
     }
 
     #[test]

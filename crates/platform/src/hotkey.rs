@@ -86,6 +86,9 @@ pub struct HotkeyBinding {
     pub hold: Option<String>,
     pub secondary_toggle: Option<String>,
     pub secondary_hold: Option<String>,
+    /// macOS only: also start event tap hotkeys while other modifiers are held. Set while the
+    /// settings record a hotkey, so that Fn is seen after Cmd.
+    pub ignore_extra_modifiers: bool,
 }
 
 impl HotkeyBinding {
@@ -104,6 +107,7 @@ impl HotkeyBinding {
             hold: normalize_opt(hold),
             secondary_toggle: normalize_opt(secondary_toggle),
             secondary_hold: normalize_opt(secondary_hold),
+            ignore_extra_modifiers: false,
         }
     }
 
