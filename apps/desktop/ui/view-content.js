@@ -37,32 +37,40 @@ function renderFileProblem(file, problem) {
 
 // Takes over the loaded prompts. Only edited sections keep their draft, because the other drafts
 // are defaults if the file was damaged and has been repaired since. All drafts stay if it is
-// damaged now.
+// damaged now; `editedFrom` then remembers what they were edited from until it is repaired.
 export function adoptPrompts(prompts) {
-  const before = state.prompts;
   const drafts = { ...prompts.drafts };
-  if (state.dirtyPrompts && before) {
+  let editedFrom = null;
+  if (state.dirtyPrompts && state.prompts) {
+    const before = state.prompts.editedFrom ?? state.prompts.drafts;
     for (const [key, draft] of Object.entries(state.promptDrafts)) {
-      if (prompts.problem || draft !== before.drafts[key]) drafts[key] = draft;
+      if (prompts.problem || draft !== before[key]) drafts[key] = draft;
     }
+    if (prompts.problem) editedFrom = before;
   }
-  state.prompts = prompts;
+  state.prompts = { ...prompts, editedFrom };
   state.promptDrafts = drafts;
 }
 
 // Takes over the loaded keywords and applies the unsaved additions and removals to them.
-// The edited list stays if the file is damaged now.
+// The edited list stays if the file is damaged now; for `editedFrom` see `adoptPrompts`.
 export function adoptVocabulary(vocabulary) {
   let { keywords } = vocabulary;
-  if (state.dirtyVocab && vocabulary.problem) {
-    keywords = state.vocabKeywords;
-  } else if (state.dirtyVocab) {
-    const before = new Set(state.vocabulary?.keywords);
-    const edited = new Set(state.vocabKeywords);
-    const added = state.vocabKeywords.filter((term) => !before.has(term) && !keywords.includes(term));
-    keywords = keywords.filter((term) => edited.has(term) || !before.has(term)).concat(added);
+  let editedFrom = null;
+  if (state.dirtyVocab && state.vocabulary) {
+    const before = state.vocabulary.editedFrom ?? state.vocabulary.keywords;
+    if (vocabulary.problem) {
+      keywords = state.vocabKeywords;
+      editedFrom = before;
+    } else {
+      const edited = state.vocabKeywords;
+      const added = edited.filter((term) => !before.includes(term) && !keywords.includes(term));
+      keywords = keywords
+        .filter((term) => edited.includes(term) || !before.includes(term))
+        .concat(added);
+    }
   }
-  state.vocabulary = vocabulary;
+  state.vocabulary = { ...vocabulary, editedFrom };
   state.vocabKeywords = [...keywords];
 }
 
@@ -74,6 +82,7 @@ export function setPromptDraft(key, value) {
 }
 
 export function discardPrompts() {
+  state.prompts.editedFrom = null;
   state.promptDrafts = { ...state.prompts.drafts };
   state.promptsRev += 1;
   state.dirtyPrompts = false;
@@ -192,6 +201,7 @@ export function markVocabularyChanged() {
 }
 
 export function discardVocabulary() {
+  state.vocabulary.editedFrom = null;
   state.vocabKeywords = [...state.vocabulary.keywords];
   state.vocabRev += 1;
   state.dirtyVocab = false;

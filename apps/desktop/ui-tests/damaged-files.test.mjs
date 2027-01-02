@@ -6,6 +6,8 @@ import { configureAppCallbacks, dom, state } from "../ui/ui-state.js";
 import {
   adoptPrompts,
   adoptVocabulary,
+  discardPrompts,
+  discardVocabulary,
   savePromptsAction,
   saveVocabularyAction,
 } from "../ui/view-content.js";
@@ -77,7 +79,11 @@ test("reloading keeps unsaved edits and takes over everything else", () => {
     adoptVocabulary(vocabulary([], { problem }));
     assert.deepEqual(state.vocabKeywords, ["B", "C"]);
 
-    state.vocabulary = vocabulary(["A", "B"]);
+    // Still damaged on the next reload, then repaired: only the user's own edits are applied.
+    adoptPrompts(prompts({ email: "default", chat: "default" }, { problem }));
+    adoptPrompts(prompts({ email: "repaired", chat: "repaired" }));
+    assert.deepEqual(state.promptDrafts, { email: "repaired", chat: "edited" });
+    adoptVocabulary(vocabulary([], { problem }));
     adoptVocabulary(vocabulary(["A", "B", "D"]));
     assert.deepEqual(state.vocabKeywords, ["B", "D", "C"]);
 
@@ -87,6 +93,37 @@ test("reloading keeps unsaved edits and takes over everything else", () => {
     assert.deepEqual(state.promptDrafts, { email: "new", chat: "new" });
     adoptVocabulary(vocabulary(["E"]));
     assert.deepEqual(state.vocabKeywords, ["E"]);
+  } finally {
+    Object.assign(state, prev);
+  }
+});
+
+test("edits made after discarding start from the damaged file's entries", () => {
+  const prev = { ...state };
+  try {
+    Object.assign(state, {
+      prompts: prompts({ email: "mine", chat: "mine" }),
+      promptDrafts: { email: "mine", chat: "edited" },
+      dirtyPrompts: true,
+      vocabulary: vocabulary(["A"]),
+      vocabKeywords: ["A", "B"],
+      dirtyVocab: true,
+    });
+    adoptPrompts(prompts({ email: "default", chat: "default" }, { problem }));
+    discardPrompts();
+    assert.deepEqual(state.promptDrafts, { email: "default", chat: "default" });
+    state.promptDrafts.chat = "edited again";
+    state.dirtyPrompts = true;
+    adoptPrompts(prompts({ email: "repaired", chat: "repaired" }));
+    assert.deepEqual(state.promptDrafts, { email: "repaired", chat: "edited again" });
+
+    adoptVocabulary(vocabulary([], { problem }));
+    discardVocabulary();
+    assert.deepEqual(state.vocabKeywords, []);
+    state.vocabKeywords.push("C");
+    state.dirtyVocab = true;
+    adoptVocabulary(vocabulary(["A", "D"]));
+    assert.deepEqual(state.vocabKeywords, ["A", "D", "C"]);
   } finally {
     Object.assign(state, prev);
   }
