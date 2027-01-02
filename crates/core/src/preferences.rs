@@ -20,6 +20,7 @@ use crate::env::{
 use crate::onboarding::{OnboardingChoice, OnboardingStep};
 use crate::paths::{build_file_signature, is_owner_only_file_mode, AppPaths, FileSignature};
 use crate::sync::lock_unpoisoned;
+use crate::user_file::{back_up, read_if_exists};
 
 /// Hotkey slot (toggle vs. hold-to-record).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -108,7 +109,8 @@ impl PreferencesStore {
     }
 
     /// Persist `preferences.json` atomically as pretty-printed JSON with owner-only
-    /// (`0600` on Unix) permissions.
+    /// (`0600` on Unix) permissions. A damaged file is backed up first; if that fails,
+    /// nothing is saved.
     pub fn save_preferences(&self, prefs: &Map<String, Value>) -> Result<(), PreferencesError> {
         let mut cache = lock_unpoisoned(&self.prefs_state);
         self.save_preferences_locked(&mut cache, prefs)
@@ -122,6 +124,11 @@ impl PreferencesStore {
         self.paths.ensure_config_dir()?;
         let serialized = serde_json::to_string_pretty(prefs)?;
         let prefs_path = self.paths.preferences_file();
+        if let Some(raw) = read_if_exists(&prefs_path)? {
+            if serde_json::from_slice::<Map<String, Value>>(&raw).is_err() {
+                back_up(&prefs_path, &raw)?;
+            }
+        }
         write_text_atomic_restricted(&prefs_path, &serialized)?;
         *cache = build_file_signature(&prefs_path)
             .ok()

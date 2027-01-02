@@ -1,0 +1,4 @@
+# The Full macOS build needs macOS 14. With Rust's older default, the linker looks for the Swift
+# runtime next to the binary, and CLI and daemon builds do not start.
+[env]
+MACOSX_DEPLOYMENT_TARGET = "14.0"

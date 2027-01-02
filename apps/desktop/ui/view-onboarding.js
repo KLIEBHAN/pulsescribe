@@ -26,6 +26,14 @@ export async function setOnboardingStepAction(stepId) {
   appCallbacks.render();
 }
 
+// What the last test dictation returned. An empty transcript means that no speech was recognized.
+export function testDictationResult(app) {
+  if (app?.last_test_error) return { className: "badge badge-error", text: app.last_test_error };
+  const transcript = app?.last_test_transcript;
+  if (transcript === "") return { className: "badge badge-warning", text: t("onboarding.testNoSpeech") };
+  return transcript ? { className: "code-pre", text: transcript } : null;
+}
+
 export function renderOnboardingView() {
   const stack = el("div", { className: "page-stack" });
   const currentIdx = Math.max(0, ONBOARDING_STEP_IDS.indexOf(state.onboardingStep));
@@ -137,11 +145,10 @@ export function renderOnboardingView() {
       ]),
     );
   } else if (step === "test_dictation") {
-    const transcript = state.app?.last_test_transcript;
-    const testErr = state.app?.last_test_error;
     const st = state.app?.daemon_state || "idle";
     const isRecording = st === "listening" || st === "recording";
     const isProcessing = st === "transcribing" || st === "refining";
+    const result = isRecording || isProcessing ? null : testDictationResult(state.app);
     panel.append(
       el("div", { className: "panel-row stack" }, [
         el("h2", { className: "section-title", text: t("onboarding.testTitle") }),
@@ -168,8 +175,7 @@ export function renderOnboardingView() {
                 onClick: () => runSafe(() => invoke("start_test_dictation")),
               }, [icon("ic-mic", "ic ic-sm"), el("span", { text: t("onboarding.testStart") })]),
         ]),
-        transcript ? el("pre", { className: "code-pre", text: transcript }) : null,
-        testErr ? el("span", { className: "badge badge-error", text: testErr }) : null,
+        result ? el(result.className === "code-pre" ? "pre" : "span", result) : null,
       ]),
     );
   } else {

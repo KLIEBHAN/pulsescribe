@@ -20,7 +20,7 @@ import {
   state,
 } from "../ui/ui-state.js";
 import { requiredApiKeys, wouldSendSavedKeyToNewUrl } from "../ui/settings-controller.js";
-import { setOnboardingStepAction } from "../ui/view-onboarding.js";
+import { setOnboardingStepAction, testDictationResult } from "../ui/view-onboarding.js";
 import { formatBytes, formatReleaseDate, formatTimeOnly, localDateKey } from "../ui/ui-kit.js";
 
 test("draft visibility predicates handle transcribe, audio_clipboard, secondary hotkeys, and audio_refine", () => {
@@ -200,6 +200,15 @@ test("adoptSettings keeps edits and moves every other draft field to the saved s
   } finally {
     Object.assign(state, prev);
   }
+});
+
+test("a test dictation without speech says so", () => {
+  const result = (transcript, error = null) =>
+    testDictationResult({ last_test_transcript: transcript, last_test_error: error });
+  assert.equal(result(null), null);
+  assert.equal(result("Hallo").text, "Hallo");
+  assert.match(result("").text, /No speech recognized/);
+  assert.equal(result("", "Microphone unavailable").text, "Microphone unavailable");
 });
 
 test("a wizard step that finishes after the user left does not turn on the test hotkeys", async () => {
