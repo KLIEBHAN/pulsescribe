@@ -3295,6 +3295,7 @@ version = "2.16.5"
 dependencies = [
  "futures-util",
  "libloading 0.9.1",
+ "objc2-foundation",
  "pulsescribe-core",
  "reqwest",
  "serde",
@@ -3304,6 +3305,7 @@ dependencies = [
  "tracing",
  "url",
  "whisper-rs",
+ "windows 0.62.2",
 ]
 
 [[package]]

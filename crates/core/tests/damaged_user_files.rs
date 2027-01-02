@@ -1,12 +1,12 @@
-//! Saving must not silently replace `prompts.toml` or `vocabulary.json` when PulseScribe
-//! could not read all of the user's entries.
+//! Saving must not silently replace `prompts.toml`, `vocabulary.json`, or `preferences.json` when
+//! PulseScribe could not read all of the user's entries.
 
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use pulsescribe_core::prompts::PromptOverrides;
-use pulsescribe_core::{PromptsStore, VocabularyStore};
+use pulsescribe_core::{PreferencesStore, PromptsStore, VocabularyStore};
 
 const DAMAGED_PROMPTS: [&[u8]; 7] = [
     b"[prompts.email]\nprompt = \"Mine\n",
@@ -91,6 +91,31 @@ fn damaged_vocabulary_is_backed_up_before_saving() {
 
         store.save_state(&["New", "Newer"]).unwrap();
         assert_eq!(backups(dir.path()).len(), 1);
+    }
+}
+
+#[test]
+fn damaged_preferences_are_backed_up_before_saving() {
+    let set_theme = |store: &PreferencesStore, theme: &str| {
+        store
+            .mutate_preferences(|prefs| {
+                prefs.insert("ui_theme".to_string(), theme.into());
+            })
+            .unwrap();
+    };
+    for content in [&b"{\"ui_theme\": \"dark\",}"[..], b"[]", b"\"M\xfcller\""] {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("preferences.json"), content).unwrap();
+        let store = PreferencesStore::new(dir.path());
+
+        set_theme(&store, "light");
+        assert_single_backup(dir.path(), content);
+        set_theme(&store, "dark");
+        assert_eq!(backups(dir.path()).len(), 1);
+        assert_eq!(
+            store.load_preferences().get("ui_theme"),
+            Some(&"dark".into())
+        );
     }
 }
 

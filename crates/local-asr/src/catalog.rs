@@ -51,8 +51,8 @@ pub fn is_cohere_language(lang: &str) -> bool {
 /// Resolve the effective 2-letter language code for NVIDIA Canary 1B v2, matching
 /// `providers/nemo_model.py::canary_language()`.
 ///
-/// Uses `language` if it maps to one of [`CANARY_LANGUAGES`]; otherwise checks the system locale
-/// environment (`LC_ALL`, `LC_MESSAGES`, `LANG`) and finally falls back to `"en"`.
+/// Uses `language` if it maps to one of [`CANARY_LANGUAGES`]; otherwise checks the system language
+/// (`LC_ALL`, `LC_MESSAGES`, `LANG`, then the OS settings) and finally falls back to `"en"`.
 pub fn resolve_canary_language(language: Option<&str>) -> String {
     resolve_supported_language_with_system(
         language,
@@ -148,6 +148,35 @@ fn detect_system_locale_language() -> Option<String> {
             return Some(code);
         }
     }
+    // Apps started from Finder, the Dock, or Explorer have no locale variables.
+    crate::normalize_language(os_language().as_deref())
+}
+
+/// The user's preferred language in the OS settings, e.g. `"de-DE"`.
+#[cfg(target_os = "macos")]
+fn os_language() -> Option<String> {
+    objc2_foundation::NSLocale::preferredLanguages()
+        .firstObject()
+        .map(|language| language.to_string())
+}
+
+/// The user's regional format in the OS settings, e.g. `"de-DE"`.
+#[cfg(target_os = "windows")]
+fn os_language() -> Option<String> {
+    use windows::Win32::Globalization::GetUserDefaultLocaleName;
+
+    // LOCALE_NAME_MAX_LENGTH
+    let mut name = [0u16; 85];
+    // SAFETY: The function only writes up to `name.len()` characters into `name`.
+    #[allow(unsafe_code)]
+    let len = unsafe { GetUserDefaultLocaleName(&mut name) };
+    // The returned length includes the terminating NUL.
+    let len = usize::try_from(len).ok()?.checked_sub(1)?;
+    String::from_utf16(&name[..len]).ok()
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+fn os_language() -> Option<String> {
     None
 }
 
@@ -759,6 +788,15 @@ mod tests {
         let mut bad_rev = *parakeet;
         bad_rev.hf_revision = "..";
         assert!(build_hf_resolve_url(DEFAULT_HF_BASE_URL, &bad_rev, "tokens.txt").is_err());
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    #[test]
+    fn os_language_is_a_language_tag() {
+        let tag = os_language().expect("the OS always has a user language");
+        let code = crate::normalize_language(Some(&tag)).unwrap();
+        assert!((2..=3).contains(&code.len()), "{tag}");
+        assert!(code.chars().all(|c| c.is_ascii_lowercase()), "{tag}");
     }
 
     #[test]

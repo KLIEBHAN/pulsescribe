@@ -989,6 +989,11 @@ impl DaemonStateMachine {
             self.hold_state.reset();
             let mut actions = vec![DaemonAction::CancelCapture { run_id: run.run_id }];
             if run.is_test() {
+                actions.push(DaemonAction::PublishEvent(DaemonEvent::TestTranscript {
+                    run_id: run.run_id,
+                    text: String::new(),
+                    error: None,
+                }));
                 self.transition_to(AppState::Idle, None, None, &mut actions);
                 self.flush_pending_reload_if_idle(&mut actions);
             } else {
@@ -1441,6 +1446,33 @@ mod tests {
             }))
         );
         assert_eq!(sm.state(), AppState::Done);
+    }
+
+    #[test]
+    fn test_run_without_speech_reports_an_empty_transcript() {
+        let mut sm = DaemonStateMachine::default();
+        let empty = |run_id| {
+            DaemonAction::PublishEvent(DaemonEvent::TestTranscript {
+                run_id,
+                text: String::new(),
+                error: None,
+            })
+        };
+
+        let _ = sm.on_start_test();
+        let run_id = sm.active_run().unwrap().run_id;
+        let _ = sm.on_capture_started(run_id);
+        let _ = sm.on_stop_recording();
+        let silent = sm.on_transcript_ready(run_id, "  ".into(), None);
+        assert!(silent.contains(&empty(run_id)));
+        assert_eq!(sm.state(), AppState::Idle);
+
+        // Stopped before the microphone was open.
+        let _ = sm.on_start_test();
+        let run_id = sm.active_run().unwrap().run_id;
+        let stopped = sm.on_stop_recording();
+        assert!(stopped.contains(&empty(run_id)));
+        assert_eq!(sm.state(), AppState::Idle);
     }
 
     #[test]
