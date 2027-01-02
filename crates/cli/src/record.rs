@@ -116,7 +116,7 @@ pub(crate) fn record_interactive_wav() -> Result<TempRecordingGuard, CliError> {
     // Acquire the private temp directory guard BEFORE writing the WAV so partial files are
     // cleaned up even if `stop_to_wav` or subsequent stderr output fails.
     let guard = TempRecordingGuard::create_private()?;
-    let buffer = recorder.stop_to_wav(guard.path())?;
+    let (buffer, interruption) = recorder.stop_to_wav(guard.path())?;
     let elapsed = started.elapsed();
 
     writeln!(
@@ -125,6 +125,12 @@ pub(crate) fn record_interactive_wav() -> Result<TempRecordingGuard, CliError> {
         buffer.duration_secs(),
         buffer.sample_rate()
     )?;
+    if let Some(err) = interruption {
+        writeln!(
+            stderr,
+            "Achtung: Das Mikrofon ist ausgefallen ({err}). Transkribiert wird nur, was bis dahin aufgenommen wurde."
+        )?;
+    }
     tracing::info!(
         duration_s = format_args!("{:.2}", elapsed.as_secs_f64()),
         audio_s = format_args!("{:.2}", buffer.duration_secs()),

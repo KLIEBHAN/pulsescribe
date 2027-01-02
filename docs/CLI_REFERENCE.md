@@ -19,7 +19,7 @@ pulsescribe --record --copy
 
 - **Streams:** Only the final transcript is written to `stdout` (safe for pipes and file redirection); prompts, status notes, warnings, and logs go to `stderr`.
 - **Supported audio formats:** `pulsescribe` accepts `.opus`, `.ogg`, `.oga`, `.mp3`, `.mp2`, `.mp1`, `.m4a`, `.mp4`, `.aac`, `.wav`, `.flac`, `.webm`, `.mkv`, `.aiff`, `.aif`, and `.caf` without `ffmpeg`. Formats not accepted natively by the selected cloud provider (for example `.opus`, or `.m4a`/`.mp4`/`.webm`/`.ogg` with `openai_compatible`) are transparently transcoded to 16 kHz mono WAV before upload.
-- **Interactive recording (`--record`):** Prompts on `stderr` (press Enter to start, Enter to stop), captures audio using the default microphone or `PULSESCRIBE_INPUT_DEVICE`, and deletes the private temporary WAV file automatically after transcription.
+- **Interactive recording (`--record`):** Prompts on `stderr` (press Enter to start, Enter to stop), captures audio using the default microphone or `PULSESCRIBE_INPUT_DEVICE`, and deletes the private temporary WAV file automatically after transcription. If the transcription fails, the recording is kept in `~/.pulsescribe/kept-recordings/` for 7 days and its path is printed. If the microphone fails, everything recorded until then is transcribed.
 
 ## All Options
 

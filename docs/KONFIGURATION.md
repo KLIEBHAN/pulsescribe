@@ -250,7 +250,7 @@ Vorhandene Hugging-Face-Hub-Snapshots (`~/.cache/huggingface/hub/`, inkl. `HF_HU
 | `~/.pulsescribe/history.jsonl`        | Lokaler Diktatverlauf                                                 |
 | `~/.pulsescribe/vocabulary.json`      | Eigenes Vokabular                                                     |
 | `~/.pulsescribe/prompts.toml`         | Eigene LLM-Prompts und App-Kontext-Zuordnungen                        |
-| `~/.pulsescribe/kept-recordings/`     | Nicht kopierbare Aufnahmen, werden nach 7 Tagen gelöscht              |
+| `~/.pulsescribe/kept-recordings/`     | Nicht kopierbare Aufnahmen und nicht transkribierte CLI-Aufnahmen, werden nach 7 Tagen gelöscht |
 | `~/.pulsescribe/models/`              | Verwaltete lokale ASR-Modellgewichte                                  |
 | `~/.pulsescribe/libs/`                | Optionale `sherpa-onnx`-`2.0.x`-Bibliotheken (Quellcode-Builds)       |
 | `~/.pulsescribe/logs/pulsescribe.log` | Rotierende Haupt-Logdatei (max. 5 MiB → `pulsescribe.log.1`)          |

@@ -17,6 +17,7 @@ pub mod overlay_text;
 pub mod paths;
 pub mod preferences;
 pub mod prompts;
+pub mod recordings;
 pub mod state;
 pub mod status_de;
 pub mod sync;

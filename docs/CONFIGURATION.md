@@ -250,7 +250,7 @@ Existing Hugging Face Hub snapshots (`~/.cache/huggingface/hub/`, honoring `HF_H
 | `~/.pulsescribe/history.jsonl`        | Local dictation history                                           |
 | `~/.pulsescribe/vocabulary.json`      | Custom vocabulary keywords                                        |
 | `~/.pulsescribe/prompts.toml`         | Custom LLM prompts and app-to-context mappings                    |
-| `~/.pulsescribe/kept-recordings/`     | Recordings that could not be copied, deleted after 7 days         |
+| `~/.pulsescribe/kept-recordings/`     | Recordings that could not be copied, and CLI recordings that could not be transcribed; deleted after 7 days |
 | `~/.pulsescribe/models/`              | Managed local ASR model weights                                   |
 | `~/.pulsescribe/libs/`                | Optional `sherpa-onnx` `2.0.x` shared libraries (source builds)   |
 | `~/.pulsescribe/logs/pulsescribe.log` | Main rotating log file (max 5 MiB → `pulsescribe.log.1`)          |
