@@ -8,13 +8,14 @@ use std::path::{Path, PathBuf};
 use pulsescribe_core::prompts::PromptOverrides;
 use pulsescribe_core::{PromptsStore, VocabularyStore};
 
-const DAMAGED_PROMPTS: [&[u8]; 6] = [
+const DAMAGED_PROMPTS: [&[u8]; 7] = [
     b"[prompts.email]\nprompt = \"Mine\n",
     b"[prompts.email]\nprompt = \"M\xfcller\"\n",
     b"prompts = \"Mine\"\n",
     b"[prompts]\nemail = \"Mine\"\n",
     b"voice_commands = \"Mine\"\n",
     b"[app_contexts]\nMy.App = \"code\"\n",
+    b"[app_contexts]\nMail = \"emial\"\n",
 ];
 
 const DAMAGED_VOCABULARIES: [&[u8]; 5] = [
@@ -105,7 +106,7 @@ fn healthy_and_missing_files_are_saved_without_a_backup() {
 
     fs::write(
         dir.path().join("prompts.toml"),
-        "future = 1\n[prompts.email]\nprompt = \"Mine\"\n[app_contexts]\nMail = \"emial\"\n",
+        "future = 1\n[prompts.email]\nprompt = \"Mine\"\n[app_contexts]\nMail = \"chat\"\n",
     )
     .unwrap();
     fs::write(
