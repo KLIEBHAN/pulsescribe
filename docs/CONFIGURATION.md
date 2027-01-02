@@ -254,6 +254,8 @@ Existing Hugging Face Hub snapshots (`~/.cache/huggingface/hub/`, honoring `HF_H
 | `~/.pulsescribe/libs/`                | Optional `sherpa-onnx` `2.0.x` shared libraries (source builds)   |
 | `~/.pulsescribe/logs/pulsescribe.log` | Main rotating log file (max 5 MiB → `pulsescribe.log.1`)          |
 
+**Damaged files:** If `prompts.toml` or `vocabulary.json` has a syntax error or an entry of the wrong form, dictation continues with the built-in prompts or without the unreadable terms, and the settings show what is wrong. Before PulseScribe saves or resets such a file, it copies it to `prompts.backup-YYYYMMDD-HHMMSS.toml` or `vocabulary.backup-YYYYMMDD-HHMMSS.json` in the same folder. If the copy fails or the file cannot be read at all, the file stays unchanged and an error is shown. PulseScribe never deletes these backups.
+
 ---
 
 ## Custom Vocabulary
@@ -296,7 +298,7 @@ Custom chat context prompt...
 CustomIDE = "code"
 ```
 
-Missing or invalid TOML entries fall back automatically to the built-in defaults.
+Missing or invalid TOML entries fall back automatically to the built-in defaults (see [damaged files](#file-paths)).
 
 ---
 

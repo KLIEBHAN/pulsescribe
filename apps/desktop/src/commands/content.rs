@@ -4,6 +4,7 @@ use std::sync::Arc;
 use pulsescribe_core::prompts::{
     build_prompt_overrides_from_editor_state, PromptEditorContext, PromptsConfig,
 };
+use pulsescribe_core::user_file::FileProblem;
 use pulsescribe_core::vocabulary::{
     analyze_vocabulary_text, DEEPGRAM_KEYWORD_LIMIT, LOCAL_KEYWORD_LIMIT,
 };
@@ -42,6 +43,7 @@ pub struct VocabularyPayload {
     pub keywords: Vec<String>,
     pub local_limit: usize,
     pub deepgram_limit: usize,
+    pub problem: Option<FileProblem>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -49,6 +51,7 @@ pub struct PromptsPayload {
     pub contexts: Vec<PromptContextInfo>,
     pub drafts: BTreeMap<String, String>,
     pub defaults: BTreeMap<String, String>,
+    pub problem: Option<FileProblem>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -58,7 +61,7 @@ pub struct PromptContextInfo {
     pub description: String,
 }
 
-fn build_prompts_payload(config: &PromptsConfig) -> PromptsPayload {
+fn build_prompts_payload(config: &PromptsConfig, problem: Option<FileProblem>) -> PromptsPayload {
     let defaults_cfg = PromptsConfig::defaults();
     let mut drafts = BTreeMap::new();
     let mut defaults = BTreeMap::new();
@@ -77,6 +80,7 @@ fn build_prompts_payload(config: &PromptsConfig) -> PromptsPayload {
         contexts,
         drafts,
         defaults,
+        problem,
     }
 }
 
@@ -140,6 +144,7 @@ pub fn get_vocabulary(state: State<'_, DesktopState>) -> VocabularyPayload {
         keywords: loaded.keywords(),
         local_limit: LOCAL_KEYWORD_LIMIT,
         deepgram_limit: DEEPGRAM_KEYWORD_LIMIT,
+        problem: state.vocabulary.file_problem(),
     }
 }
 
@@ -158,6 +163,7 @@ pub async fn save_vocabulary(
             keywords: saved.keywords(),
             local_limit: LOCAL_KEYWORD_LIMIT,
             deepgram_limit: DEEPGRAM_KEYWORD_LIMIT,
+            problem: None,
         })
     })
     .await
@@ -167,7 +173,7 @@ pub async fn save_vocabulary(
 #[tauri::command]
 pub fn get_prompts(state: State<'_, DesktopState>) -> PromptsPayload {
     let cfg = state.prompts.load();
-    build_prompts_payload(&cfg)
+    build_prompts_payload(&cfg, state.prompts.file_problem())
 }
 
 #[tauri::command]
@@ -182,7 +188,7 @@ pub async fn save_prompts(
         let saved = prompts
             .save_overrides(&overrides)
             .map_err(|err| err.to_string())?;
-        Ok(build_prompts_payload(&saved))
+        Ok(build_prompts_payload(&saved, None))
     })
     .await
     .map_err(|err| format!("Prompts save task failed: {err}"))?
@@ -193,7 +199,7 @@ pub async fn reset_prompts(state: State<'_, DesktopState>) -> Result<PromptsPayl
     let prompts = Arc::clone(&state.prompts);
     tokio::task::spawn_blocking(move || {
         prompts.reset_to_defaults().map_err(|err| err.to_string())?;
-        Ok(build_prompts_payload(&PromptsConfig::defaults()))
+        Ok(build_prompts_payload(&PromptsConfig::defaults(), None))
     })
     .await
     .map_err(|err| format!("Prompts reset task failed: {err}"))?

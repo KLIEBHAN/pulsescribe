@@ -620,6 +620,16 @@ html, body {
 .verdict-icon.warn { background: var(--warning-surface); color: var(--warning-fg); }
 .verdict-icon.error { background: var(--error-surface); color: var(--error-fg); }
 
+.notice {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 16px;
+  border-radius: var(--r-lg);
+  background: var(--warning-surface);
+}
+.notice > .ic { flex: 0 0 auto; color: var(--warning-fg); }
+
 .verdict-title { margin: 0; font-size: 20px; font-weight: 600; letter-spacing: -0.02em; }
 
 .metrics-grid {

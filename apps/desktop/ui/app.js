@@ -41,6 +41,8 @@ import {
   updateModelProgressInPlace,
 } from "./view-models.js";
 import {
+  adoptPrompts,
+  adoptVocabulary,
   discardPrompts,
   discardVocabulary,
   renderHistoryList,
@@ -205,13 +207,11 @@ async function loadRouteData(route, seq) {
     } else if (route === "prompts") {
       const prompts = await invoke("get_prompts");
       if (seq !== state.navSeq) return;
-      state.prompts = prompts;
-      if (!state.dirtyPrompts) state.promptDrafts = { ...prompts.drafts };
+      adoptPrompts(prompts);
     } else if (route === "vocabulary") {
       const vocab = await invoke("get_vocabulary");
       if (seq !== state.navSeq) return;
-      state.vocabulary = vocab;
-      if (!state.dirtyVocab) state.vocabKeywords = [...vocab.keywords];
+      adoptVocabulary(vocab);
     } else if (route === "history") {
       const history = await invoke("get_history", { limit: HISTORY_LOAD_LIMIT });
       if (seq !== state.navSeq) return;

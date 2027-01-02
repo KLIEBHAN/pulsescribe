@@ -255,6 +255,12 @@ const STRINGS = {
     "models.catalogTitle": "Model Catalog",
     "models.catalogDesc": "Models already downloaded from Hugging Face are detected and not downloaded again.",
 
+    "fileProblem.unreadable": "{file} can't be read: {message}",
+    "fileProblem.syntax": "{file} can't be read: syntax error near line {line}",
+    "fileProblem.structure": "{file} can't be read completely: “{entry}” has the wrong form",
+    "fileProblem.backup": "Dictation uses the entries shown below. When you save, PulseScribe first backs up the file in the same folder ({backup}).",
+    "fileProblem.blocked": "Dictation uses the entries shown below. Saving is not possible until the file can be read again.",
+
     "prompts.loading": "Loading prompts…",
     "prompts.contextsAria": "Prompt contexts",
     "prompts.revertSection": "Revert section",
@@ -679,6 +685,12 @@ const STRINGS = {
     "models.catalogTitle": "Modellkatalog",
     "models.catalogDesc": "Bereits von Hugging Face geladene Modelle werden erkannt und nicht erneut heruntergeladen.",
 
+    "fileProblem.unreadable": "{file} ist nicht lesbar: {message}",
+    "fileProblem.syntax": "{file} ist nicht lesbar: Syntaxfehler bei Zeile {line}",
+    "fileProblem.structure": "{file} ist nicht vollständig lesbar: „{entry}“ hat die falsche Form",
+    "fileProblem.backup": "Beim Diktieren gelten die Einträge unten. Wenn du speicherst, legt PulseScribe zuerst im selben Ordner eine Sicherung der Datei an ({backup}).",
+    "fileProblem.blocked": "Beim Diktieren gelten die Einträge unten. Speichern geht erst, wenn die Datei wieder lesbar ist.",
+
     "prompts.loading": "Prompts werden geladen…",
     "prompts.contextsAria": "Prompt-Kontexte",
     "prompts.revertSection": "Abschnitt zurücksetzen",
@@ -953,6 +965,17 @@ export function localizeHotkeyMessage(message) {
   const known = DE_HOTKEY_MESSAGES.get(message);
   if (known) return known;
   const pattern = DE_HOTKEY_PATTERNS.find(([re]) => re.test(message));
+  return pattern ? message.replace(pattern[0], pattern[1]) : message;
+}
+
+// Mirrors the messages in `crates/core/src/user_file.rs`.
+const DE_FILE_PATTERNS = [
+  [/^I\/O error: Could not back up (\S+), so nothing was changed: (.*)$/, "$1 ließ sich nicht sichern und wurde deshalb nicht geändert: $2"],
+  [/^I\/O error: Could not read (\S+), so nothing was changed: (.*)$/, "$1 ist nicht lesbar und wurde deshalb nicht geändert: $2"],
+];
+
+export function localizeFileError(message) {
+  const pattern = currentLang === "de" && DE_FILE_PATTERNS.find(([re]) => re.test(message));
   return pattern ? message.replace(pattern[0], pattern[1]) : message;
 }
 

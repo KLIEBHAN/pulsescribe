@@ -6,7 +6,7 @@
 use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::{self, Read};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use thiserror::Error;
@@ -14,6 +14,7 @@ use thiserror::Error;
 use crate::atomic_io::write_text_atomic_restricted;
 use crate::paths::{build_file_signature, file_signature_from_metadata, AppPaths, FileSignature};
 use crate::sync::lock_unpoisoned;
+use crate::user_file::{back_up, check_file, read_if_exists, FileProblem};
 
 /// Known rewrite prompt context keys.
 pub const KNOWN_CONTEXTS: [&str; 4] = ["default", "email", "chat", "code"];
@@ -571,6 +572,59 @@ fn merge_toml_table_with_defaults(user: &toml::Table) -> PromptsConfig {
     merged
 }
 
+/// Find what makes `load` use defaults instead of the file or one of its entries.
+fn find_problem(raw: &[u8]) -> Option<FileProblem> {
+    let text = match std::str::from_utf8(raw) {
+        Ok(text) => text,
+        Err(err) => return Some(FileProblem::syntax_at(raw, err.valid_up_to())),
+    };
+    match toml::from_str(text) {
+        Ok(table) => find_misshapen_entry(&table).map(|entry| FileProblem::Structure { entry }),
+        Err(err) => {
+            let offset = err.span().map_or(0, |span| span.start);
+            Some(FileProblem::syntax_at(raw, offset))
+        }
+    }
+}
+
+/// Name the first known entry that `merge_toml_table_with_defaults` ignores because of its type.
+fn find_misshapen_entry(user: &toml::Table) -> Option<String> {
+    let lacks_text = |section: &toml::Value, key: &str| {
+        !section
+            .as_table()
+            .is_some_and(|table| table.get(key).is_none_or(toml::Value::is_str))
+    };
+
+    if user
+        .get("voice_commands")
+        .is_some_and(|section| lacks_text(section, "instruction"))
+    {
+        return Some("voice_commands".to_string());
+    }
+    match user.get("prompts") {
+        Some(toml::Value::Table(prompts)) => {
+            let misshapen = KNOWN_CONTEXTS.into_iter().find(|context| {
+                prompts
+                    .get(*context)
+                    .is_some_and(|section| lacks_text(section, "prompt"))
+            });
+            if let Some(context) = misshapen {
+                return Some(format!("prompts.{context}"));
+            }
+        }
+        Some(_) => return Some("prompts".to_string()),
+        None => {}
+    }
+    match user.get("app_contexts") {
+        Some(toml::Value::Table(apps)) => apps
+            .iter()
+            .find(|(_, context)| !context.is_str())
+            .map(|(app, _)| format!("app_contexts.{app}")),
+        Some(_) => Some("app_contexts".to_string()),
+        None => None,
+    }
+}
+
 fn apply_app_context_override(app_contexts: &mut BTreeMap<String, String>, app: &str, ctx: &str) {
     let normalized_app = app.trim();
     if normalized_app.is_empty() {
@@ -692,6 +746,15 @@ pub enum PromptsError {
     Io(#[from] io::Error),
 }
 
+fn back_up_if_damaged(prompts_file: &Path) -> io::Result<()> {
+    if let Some(raw) = read_if_exists(prompts_file)? {
+        if find_problem(&raw).is_some() {
+            back_up(prompts_file, &raw)?;
+        }
+    }
+    Ok(())
+}
+
 /// Reads and writes `~/.pulsescribe/prompts.toml` with signature-based caching
 /// and serialized atomic updates.
 #[derive(Debug)]
@@ -765,8 +828,14 @@ impl PromptsStore {
         loaded
     }
 
+    /// Why `load` uses defaults although the file may contain something else, if so.
+    pub fn file_problem(&self) -> Option<FileProblem> {
+        check_file(&self.paths.prompts_file(), find_problem)
+    }
+
     /// Persist prompt overrides atomically with owner-only (`0600` on Unix) permissions
-    /// and return the merged configuration.
+    /// and return the merged configuration. A damaged file is backed up first; if that
+    /// fails, nothing is saved.
     pub fn save_overrides(
         &self,
         overrides: &PromptOverrides,
@@ -775,6 +844,7 @@ impl PromptsStore {
         self.paths.ensure_config_dir()?;
         let prompts_file = self.paths.prompts_file();
 
+        back_up_if_damaged(&prompts_file)?;
         write_text_atomic_restricted(&prompts_file, &overrides.to_toml_string())?;
         self.invalidate_cache();
 
@@ -782,10 +852,12 @@ impl PromptsStore {
     }
 
     /// Remove the custom `prompts.toml` file (if present) and invalidate the cache.
+    /// A damaged file is backed up first; if that fails, it stays in place.
     pub fn reset_to_defaults(&self) -> Result<(), PromptsError> {
         let _write_guard = lock_unpoisoned(&self.write_lock);
         let prompts_file = self.paths.prompts_file();
 
+        back_up_if_damaged(&prompts_file)?;
         match fs::remove_file(&prompts_file) {
             Ok(()) => {}
             Err(err) if err.kind() == io::ErrorKind::NotFound => {}
@@ -912,6 +984,49 @@ mod tests {
         assert!(!prompts_path.exists());
         // Idempotent second reset succeeds.
         store.reset_to_defaults().unwrap();
+    }
+
+    #[test]
+    fn find_problem_locates_syntax_errors_and_misshapen_entries() {
+        let structure = |entry: &str| {
+            Some(FileProblem::Structure {
+                entry: entry.to_string(),
+            })
+        };
+        let cases: [(&[u8], Option<FileProblem>); 8] = [
+            (b"", None),
+            (b"future = 1\n[app_contexts]\nMail = \"emial\"\n", None),
+            (
+                b"[prompts.chat]\nprompt = \"ok\"\n\n[prompts.email\nprompt = \"x\"\n",
+                Some(FileProblem::Syntax { line: 4 }),
+            ),
+            (
+                b"[prompts.chat]\nprompt = \"M\xfcller\"\n",
+                Some(FileProblem::Syntax { line: 2 }),
+            ),
+            (b"prompts = 1\n", structure("prompts")),
+            (b"[prompts]\nemail = \"x\"\n", structure("prompts.email")),
+            (
+                b"[voice_commands]\ninstruction = 1\n",
+                structure("voice_commands"),
+            ),
+            (
+                b"[app_contexts]\nMail = 1\n",
+                structure("app_contexts.Mail"),
+            ),
+        ];
+        for (raw, expected) in cases {
+            let case = String::from_utf8_lossy(raw);
+            assert_eq!(find_problem(raw), expected, "{case}");
+        }
+
+        let (store, dir) = temp_store();
+        assert_eq!(store.file_problem(), None);
+        fs::create_dir(dir.path().join("prompts.toml")).unwrap();
+        assert!(matches!(
+            store.file_problem(),
+            Some(FileProblem::Unreadable { .. })
+        ));
     }
 
     #[test]

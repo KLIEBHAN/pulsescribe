@@ -18,6 +18,7 @@ use crate::paths::{
     FileSignature,
 };
 use crate::sync::lock_unpoisoned;
+use crate::user_file::{back_up, check_file, read_error, FileProblem};
 
 /// Maximum recommended keywords for local Whisper/Parakeet biasing.
 pub const LOCAL_KEYWORD_LIMIT: usize = 50;
@@ -275,6 +276,24 @@ pub fn parse_vocabulary_text(raw_text: &str) -> (Map<String, Value>, Vec<String>
     (obj, analysis.issues)
 }
 
+/// Find what makes `load_state` ignore the file or some of its keywords.
+fn find_problem(raw: &[u8]) -> Option<FileProblem> {
+    let value: Value = match serde_json::from_slice(raw) {
+        Ok(value) => value,
+        Err(err) => return Some(FileProblem::Syntax { line: err.line() }),
+    };
+    let readable = value
+        .as_object()
+        .is_some_and(|object| match object.get("keywords") {
+            None | Some(Value::Null) => true,
+            Some(Value::Array(items)) => items.iter().all(Value::is_string),
+            Some(_) => false,
+        });
+    (!readable).then(|| FileProblem::Structure {
+        entry: "keywords".to_string(),
+    })
+}
+
 /// Reads and writes `~/.pulsescribe/vocabulary.json` with signature-based caching
 /// and serialized atomic updates.
 #[derive(Debug)]
@@ -375,6 +394,11 @@ impl VocabularyStore {
         }
     }
 
+    /// Why `load_state` returns fewer keywords than the file may contain, if so.
+    pub fn file_problem(&self) -> Option<FileProblem> {
+        check_file(&self.paths.vocabulary_file(), find_problem)
+    }
+
     /// Load only the normalized keyword strings.
     pub fn load_keywords(&self) -> Vec<String> {
         self.load_state().keywords()
@@ -382,7 +406,7 @@ impl VocabularyStore {
 
     /// Normalize and persist keywords atomically (`0600` on Unix), preserving unknown
     /// top-level JSON keys and skipping disk writes when on-disk data and permissions
-    /// already match.
+    /// already match. A damaged file is backed up first; if that fails, nothing is saved.
     pub fn save_state<S: AsRef<str>>(
         &self,
         keywords: &[S],
@@ -399,22 +423,23 @@ impl VocabularyStore {
             .collect();
         let analysis = analyze_cleaned_keywords(cleaned, 0);
 
-        let (existing_sig, existing_owner_only, existing_object) = match File::open(&vocab_file) {
-            Ok(mut file) => {
-                let meta = file.metadata()?;
-                let sig = file_signature_from_metadata(&meta);
-                let owner_only = is_owner_only_file_mode(&meta);
-                let mut raw_bytes = Vec::new();
-                file.read_to_end(&mut raw_bytes)?;
-                let parsed = String::from_utf8(raw_bytes)
-                    .ok()
-                    .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
-                    .and_then(|val| val.as_object().cloned());
-                (Some(sig), owner_only, parsed)
-            }
-            Err(err) if err.kind() == io::ErrorKind::NotFound => (None, false, None),
-            Err(err) => return Err(VocabularyError::Io(err)),
-        };
+        let (existing_sig, existing_owner_only, existing_object, damaged) =
+            match File::open(&vocab_file) {
+                Ok(mut file) => {
+                    let meta = file.metadata()?;
+                    let sig = file_signature_from_metadata(&meta);
+                    let owner_only = is_owner_only_file_mode(&meta);
+                    let mut raw_bytes = Vec::new();
+                    file.read_to_end(&mut raw_bytes)?;
+                    let parsed = serde_json::from_slice::<Value>(&raw_bytes)
+                        .ok()
+                        .and_then(|val| val.as_object().cloned());
+                    let damaged = find_problem(&raw_bytes).map(|_| raw_bytes);
+                    (Some(sig), owner_only, parsed, damaged)
+                }
+                Err(err) if err.kind() == io::ErrorKind::NotFound => (None, false, None, None),
+                Err(err) => return Err(read_error(&vocab_file, &err).into()),
+            };
 
         let mut data = existing_object.clone().unwrap_or_default();
         data.insert(
@@ -440,6 +465,9 @@ impl VocabularyStore {
         }
 
         let serialized = serde_json::to_string_pretty(&data)?;
+        if let Some(raw) = damaged {
+            back_up(&vocab_file, &raw)?;
+        }
         write_text_atomic_restricted(&vocab_file, &serialized)?;
         self.invalidate_cache();
 
@@ -545,6 +573,26 @@ mod tests {
                 expected_issues.iter().map(|s| (*s).to_string()).collect();
             assert_eq!(actual_data, expected_data, "case '{name}'");
             assert_eq!(actual_issues, expected_issues, "case '{name}'");
+        }
+    }
+
+    #[test]
+    fn find_problem_locates_syntax_errors_and_wrong_keywords() {
+        let wrong_keywords = Some(FileProblem::Structure {
+            entry: "keywords".to_string(),
+        });
+        for (raw, expected) in [
+            (r#"{"keywords": ["A"], "extra": 1}"#, None),
+            (r#"{"extra": 1}"#, None),
+            (
+                "{\n  \"keywords\": [\n    \"A\"\n    \"B\"\n  ]\n}",
+                Some(FileProblem::Syntax { line: 4 }),
+            ),
+            (r#"["A"]"#, wrong_keywords.clone()),
+            (r#"{"keywords": "A"}"#, wrong_keywords.clone()),
+            (r#"{"keywords": ["A", 42]}"#, wrong_keywords),
+        ] {
+            assert_eq!(find_problem(raw.as_bytes()), expected, "{raw}");
         }
     }
 

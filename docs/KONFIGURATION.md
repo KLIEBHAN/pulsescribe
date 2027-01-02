@@ -254,6 +254,8 @@ Vorhandene Hugging-Face-Hub-Snapshots (`~/.cache/huggingface/hub/`, inkl. `HF_HU
 | `~/.pulsescribe/libs/`                | Optionale `sherpa-onnx`-`2.0.x`-Bibliotheken (Quellcode-Builds)       |
 | `~/.pulsescribe/logs/pulsescribe.log` | Rotierende Haupt-Logdatei (max. 5 MiB → `pulsescribe.log.1`)          |
 
+**Defekte Dateien:** Enthält `prompts.toml` oder `vocabulary.json` einen Syntaxfehler oder einen Eintrag in der falschen Form, läuft das Diktieren mit den eingebauten Prompts bzw. ohne die nicht lesbaren Begriffe weiter, und die Einstellungen zeigen, was nicht stimmt. Bevor PulseScribe eine solche Datei speichert oder zurücksetzt, kopiert es sie im selben Ordner nach `prompts.backup-JJJJMMTT-HHMMSS.toml` bzw. `vocabulary.backup-JJJJMMTT-HHMMSS.json`. Schlägt die Kopie fehl oder ist die Datei gar nicht lesbar, bleibt sie unverändert und es erscheint ein Fehler. PulseScribe löscht diese Sicherungen nie.
+
 ---
 
 ## Custom Vocabulary
@@ -296,7 +298,7 @@ Eigener Chat-Kontext-Prompt...
 MeineIDE = "code"
 ```
 
-Fehlende oder ungültige TOML-Einträge fallen automatisch auf die eingebauten Defaults zurück.
+Fehlende oder ungültige TOML-Einträge fallen automatisch auf die eingebauten Defaults zurück (siehe [defekte Dateien](#dateipfade)).
 
 ---
 

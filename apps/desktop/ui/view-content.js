@@ -14,6 +14,58 @@ import {
   showToast,
 } from "./ui-kit.js";
 
+function renderFileProblem(file, problem) {
+  if (!problem) return null;
+  return el("div", { className: "notice", role: "alert" }, [
+    icon("ic-alert"),
+    el("div", { className: "row-copy" }, [
+      el("div", { className: "row-title", text: t(`fileProblem.${problem.kind}`, { file, ...problem }) }),
+      el("div", {
+        className: "row-sub",
+        text: t(problem.kind === "unreadable" ? "fileProblem.blocked" : "fileProblem.backup", {
+          backup: file.replace(".", ".backup-*."),
+        }),
+      }),
+    ]),
+    el("button", {
+      type: "button",
+      className: "btn",
+      onClick: () => runSafe(() => invoke("open_config_dir")),
+    }, [icon("ic-folder", "ic ic-sm"), el("span", { text: t("action.configFolder") })]),
+  ]);
+}
+
+// Takes over the loaded prompts. Only edited sections keep their draft, because the other drafts
+// are defaults if the file was damaged and has been repaired since. All drafts stay if it is
+// damaged now.
+export function adoptPrompts(prompts) {
+  const before = state.prompts;
+  const drafts = { ...prompts.drafts };
+  if (state.dirtyPrompts && before) {
+    for (const [key, draft] of Object.entries(state.promptDrafts)) {
+      if (prompts.problem || draft !== before.drafts[key]) drafts[key] = draft;
+    }
+  }
+  state.prompts = prompts;
+  state.promptDrafts = drafts;
+}
+
+// Takes over the loaded keywords and applies the unsaved additions and removals to them.
+// The edited list stays if the file is damaged now.
+export function adoptVocabulary(vocabulary) {
+  let { keywords } = vocabulary;
+  if (state.dirtyVocab && vocabulary.problem) {
+    keywords = state.vocabKeywords;
+  } else if (state.dirtyVocab) {
+    const before = new Set(state.vocabulary?.keywords);
+    const edited = new Set(state.vocabKeywords);
+    const added = state.vocabKeywords.filter((term) => !before.has(term) && !keywords.includes(term));
+    keywords = keywords.filter((term) => edited.has(term) || !before.has(term)).concat(added);
+  }
+  state.vocabulary = vocabulary;
+  state.vocabKeywords = [...keywords];
+}
+
 export function setPromptDraft(key, value) {
   state.promptDrafts[key] = value;
   state.promptsRev += 1;
@@ -29,9 +81,11 @@ export function discardPrompts() {
 
 export async function savePromptsAction() {
   clearError();
-  const saveRev = state.promptsRev;
-  const submittedDrafts = { ...state.promptDrafts };
   await runSafe(async () => {
+    // The user may have repaired the file while its defaults were shown.
+    if (state.prompts.problem) adoptPrompts(await invoke("get_prompts"));
+    const saveRev = state.promptsRev;
+    const submittedDrafts = { ...state.promptDrafts };
     const saved = await invoke("save_prompts", { drafts: submittedDrafts });
     state.prompts = saved;
     if (state.promptsRev === saveRev) {
@@ -94,6 +148,7 @@ export function renderPromptsView() {
       });
 
   return el("div", { className: "page-stack fill-page" }, [
+    renderFileProblem("prompts.toml", data.problem),
     el("section", { className: "section" }, [
       renderTabs(),
       el("div", {
@@ -141,9 +196,11 @@ export function discardVocabulary() {
 
 export async function saveVocabularyAction() {
   clearError();
-  const saveRev = state.vocabRev;
-  const submittedText = state.vocabKeywords.join("\n");
   await runSafe(async () => {
+    // The user may have repaired the file while an empty list was shown.
+    if (state.vocabulary.problem) adoptVocabulary(await invoke("get_vocabulary"));
+    const saveRev = state.vocabRev;
+    const submittedText = state.vocabKeywords.join("\n");
     const saved = await invoke("save_vocabulary", { rawText: submittedText });
     state.vocabulary = saved;
     if (state.vocabRev === saveRev) {
@@ -242,6 +299,7 @@ export function renderVocabularyView() {
   refreshVocabDom();
 
   return el("div", { className: "page-stack" }, [
+    renderFileProblem("vocabulary.json", data.problem),
     el("section", { className: "section" }, [
       el("div", { className: "section-head" }, [
         el("h2", { className: "section-title", text: t("vocab.sectionTitle") }),

@@ -1,0 +1,110 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import { localizeFileError, setUiLanguagePref } from "../ui/i18n.js";
+import { dom, state } from "../ui/ui-state.js";
+import {
+  adoptPrompts,
+  adoptVocabulary,
+  savePromptsAction,
+  saveVocabularyAction,
+} from "../ui/view-content.js";
+
+const problem = { kind: "syntax", line: 3 };
+const prompts = (drafts, rest = {}) => ({ contexts: [], defaults: {}, drafts, problem: null, ...rest });
+const vocabulary = (keywords, rest = {}) => ({ keywords, problem: null, ...rest });
+
+// Runs `save` against a backend whose file is `onDisk` and returns what it was asked to store.
+async function submitted(save, onDisk) {
+  const prevDom = { ...dom };
+  const calls = [];
+  Object.assign(dom, { errorBanner: {}, errorBannerText: {} });
+  globalThis.window = { __TAURI__: { core: { invoke: async (cmd, args) => {
+    calls.push([cmd, args]);
+    if (cmd.startsWith("get_")) return onDisk;
+    throw new Error("stop");
+  } } } };
+  try {
+    await save();
+    return calls;
+  } finally {
+    delete globalThis.window;
+    Object.assign(dom, prevDom);
+  }
+}
+
+test("saving after the damaged file was repaired keeps its entries", async () => {
+  const prev = { ...state };
+  try {
+    Object.assign(state, {
+      prompts: prompts({ email: "default", chat: "default" }, { problem }),
+      promptDrafts: { email: "default", chat: "edited" },
+      dirtyPrompts: true,
+      vocabulary: vocabulary([], { problem }),
+      vocabKeywords: ["New"],
+      dirtyVocab: true,
+    });
+    assert.deepEqual(
+      await submitted(savePromptsAction, prompts({ email: "mine", chat: "mine" })),
+      [["get_prompts", undefined], ["save_prompts", { drafts: { email: "mine", chat: "edited" } }]],
+    );
+    assert.deepEqual(
+      await submitted(saveVocabularyAction, vocabulary(["Kliebhan", "Deepgram"])),
+      [["get_vocabulary", undefined], ["save_vocabulary", { rawText: "Kliebhan\nDeepgram\nNew" }]],
+    );
+  } finally {
+    Object.assign(state, prev);
+  }
+});
+
+test("reloading keeps unsaved edits and takes over everything else", () => {
+  const prev = { ...state };
+  try {
+    Object.assign(state, {
+      prompts: prompts({ email: "mine", chat: "mine" }),
+      promptDrafts: { email: "mine", chat: "edited" },
+      dirtyPrompts: true,
+      vocabulary: vocabulary(["A", "B"]),
+      vocabKeywords: ["B", "C"],
+      dirtyVocab: true,
+    });
+    // The file broke while the page had edits: the drafts are the last readable state.
+    adoptPrompts(prompts({ email: "default", chat: "default" }, { problem }));
+    assert.deepEqual(state.promptDrafts, { email: "mine", chat: "edited" });
+    adoptVocabulary(vocabulary([], { problem }));
+    assert.deepEqual(state.vocabKeywords, ["B", "C"]);
+
+    state.vocabulary = vocabulary(["A", "B"]);
+    adoptVocabulary(vocabulary(["A", "B", "D"]));
+    assert.deepEqual(state.vocabKeywords, ["B", "D", "C"]);
+
+    state.dirtyPrompts = false;
+    state.dirtyVocab = false;
+    adoptPrompts(prompts({ email: "new", chat: "new" }));
+    assert.deepEqual(state.promptDrafts, { email: "new", chat: "new" });
+    adoptVocabulary(vocabulary(["E"]));
+    assert.deepEqual(state.vocabKeywords, ["E"]);
+  } finally {
+    Object.assign(state, prev);
+  }
+});
+
+test("file errors from the backend are shown in German", () => {
+  globalThis.document = { documentElement: {} };
+  const messages = [
+    "I/O error: Could not back up prompts.toml, so nothing was changed: No space left on device (os error 28)",
+    "I/O error: Could not read vocabulary.json, so nothing was changed: Permission denied (os error 13)",
+  ];
+  try {
+    setUiLanguagePref("de");
+    assert.deepEqual(messages.map(localizeFileError), [
+      "prompts.toml ließ sich nicht sichern und wurde deshalb nicht geändert: No space left on device (os error 28)",
+      "vocabulary.json ist nicht lesbar und wurde deshalb nicht geändert: Permission denied (os error 13)",
+    ]);
+    assert.equal(localizeFileError("Something else"), "Something else");
+    setUiLanguagePref("en");
+    assert.deepEqual(messages.map(localizeFileError), messages);
+  } finally {
+    delete globalThis.document;
+  }
+});
