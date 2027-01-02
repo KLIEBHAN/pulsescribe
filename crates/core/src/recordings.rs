@@ -59,6 +59,12 @@ pub fn keep_recording(path: &Path, kept_dir: &Path) -> io::Result<PathBuf> {
         return Err(err);
     }
     let _ = fs::remove_file(path);
+    // Both take over the permissions of the source. The folder itself is private in any case.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&target, fs::Permissions::from_mode(0o600));
+    }
     Ok(target)
 }
 

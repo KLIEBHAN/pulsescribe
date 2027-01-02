@@ -54,6 +54,11 @@ impl TempRecordingGuard {
     pub(crate) fn path(&self) -> &Path {
         &self.wav_path
     }
+
+    /// Return the WAV path and leave the file in place.
+    pub(crate) fn into_path(self) -> PathBuf {
+        std::mem::ManuallyDrop::new(self).wav_path.clone()
+    }
 }
 
 #[cfg(unix)]

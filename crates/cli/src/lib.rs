@@ -97,10 +97,10 @@ pub async fn run_cli(
     );
 
     if source == AudioSource::Record {
-        check_transcription_backend(&resolved, args.response_format)?;
         if let Some(paths) = AppPaths::default_user() {
             recordings::delete_expired_recordings(&paths.kept_recordings_dir());
         }
+        check_transcription_backend(&resolved, args.response_format)?;
     }
 
     let (audio_path, temp_guard) = resolve_audio_source(source).await?;
@@ -227,7 +227,7 @@ async fn transcribe_and_maybe_refine(
         .await?;
         if result.is_err() && is_recording {
             match write_private_wav(&samples_16k) {
-                Ok(recording) => keep_recording(&recording, stderr),
+                Ok(recording) => keep_recording(recording, stderr),
                 Err(err) => tracing::error!(error = %err, "could not keep the recording"),
             }
         }
@@ -262,12 +262,12 @@ async fn transcribe_and_maybe_refine(
         }
 
         let transcription_result = provider.transcribe(&request).await;
-        if let (Err(_), Some(recording)) = (&transcription_result, &temp_guard) {
-            keep_recording(recording, stderr);
-        }
         // Drop temporary files immediately after transcription, preserving the primary error.
         drop(transcoded_guard);
-        drop(temp_guard);
+        match temp_guard {
+            Some(recording) if transcription_result.is_err() => keep_recording(recording, stderr),
+            _ => drop(temp_guard),
+        }
         (transcription_result?, Some(http_client))
     };
 
@@ -323,7 +323,7 @@ async fn transcribe_and_maybe_refine(
 
 /// Keep a `--record` recording whose transcription failed for 7 days, so nothing has to be said
 /// twice.
-fn keep_recording(recording: &TempRecordingGuard, stderr: &mut dyn Write) {
+fn keep_recording(recording: TempRecordingGuard, stderr: &mut dyn Write) {
     let kept = AppPaths::default_user()
         .ok_or_else(|| std::io::Error::other("home directory not found"))
         .and_then(|paths| {
@@ -335,7 +335,11 @@ fn keep_recording(recording: &TempRecordingGuard, stderr: &mut dyn Write) {
             "Die Aufnahme bleibt 7 Tage erhalten: {}",
             path.display()
         ),
-        Err(err) => writeln!(stderr, "Die Aufnahme ließ sich nicht aufbewahren: {err}"),
+        Err(err) => writeln!(
+            stderr,
+            "Die Aufnahme ließ sich nicht verschieben ({err}) und liegt noch hier: {}",
+            recording.into_path().display()
+        ),
     };
 }
 
@@ -430,8 +434,26 @@ mod tests {
             assert_eq!(files.len(), 1, "{mode}");
             assert!(stderr.contains(&files[0].display().to_string()), "{stderr}");
             assert_eq!(decode_file_to_mono_16k(&files[0]).unwrap().len(), 1_600);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let mode = std::fs::metadata(&files[0]).unwrap().permissions().mode();
+                assert_eq!(mode & 0o777, 0o600, "{mode:o}");
+            }
             std::fs::remove_file(&files[0]).unwrap();
         }
+
+        // Not even the folder for kept recordings is usable: the temporary file stays.
+        std::fs::remove_dir(&kept_dir).unwrap();
+        std::fs::write(&kept_dir, "not a directory").unwrap();
+        let (_, stderr) = transcribe("local", true).await;
+        let (_, path) = stderr.trim_end().rsplit_once("hier: ").expect(&stderr);
+        assert_eq!(
+            decode_file_to_mono_16k(Path::new(path)).unwrap().len(),
+            1_600
+        );
+        std::fs::remove_dir_all(Path::new(path).parent().unwrap()).unwrap();
+        std::fs::remove_file(&kept_dir).unwrap();
 
         let (base_url, _request) = pulsescribe_providers::test_support::spawn_http_mock(
             pulsescribe_providers::test_support::MockHttpResponse::ok_json(r#"{"text":"Hallo"}"#),
