@@ -535,7 +535,8 @@ mod tests {
             StubPasteKeys(Ok(())),
             ClipboardPastePolicy {
                 restore_clipboard: true,
-                restore_delay: Duration::from_millis(80),
+                // Long enough that a stalled CI runner still pastes twice before the first restore.
+                restore_delay: Duration::from_millis(500),
             },
         );
 
