@@ -516,6 +516,17 @@ mod tests {
         assert_eq!(lock_unpoisoned(&clipboard.text).as_deref(), Some("same"));
     }
 
+    fn wait_for_text(clipboard: &StubClipboard, expected: &str) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while lock_unpoisoned(&clipboard.text).as_deref() != Some(expected) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "clipboard never became {expected:?}"
+            );
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
     #[test]
     fn rapid_back_to_back_pastes_restore_original_pre_dictation_clipboard() {
         let clipboard = Arc::new(StubClipboard::with_text("pre-dictation"));
@@ -541,21 +552,13 @@ mod tests {
             Some("second dictation")
         );
 
-        thread::sleep(Duration::from_millis(140));
-        assert_eq!(
-            lock_unpoisoned(&clipboard.text).as_deref(),
-            Some("pre-dictation")
-        );
+        wait_for_text(&clipboard, "pre-dictation");
 
         // If the user copies something else between two rapid dictations, restore the user's copy.
         assert!(adapter.paste_transcript("third dictation"));
         clipboard.write_text("user-copied").unwrap();
         assert!(adapter.paste_transcript("fourth dictation"));
-        thread::sleep(Duration::from_millis(140));
-        assert_eq!(
-            lock_unpoisoned(&clipboard.text).as_deref(),
-            Some("user-copied")
-        );
+        wait_for_text(&clipboard, "user-copied");
     }
 
     #[test]

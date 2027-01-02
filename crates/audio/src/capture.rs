@@ -425,7 +425,9 @@ impl AudioRecorder {
     }
 
     /// Stop recording, drain all remaining samples, and return a validated mono `AudioBuffer`.
-    pub fn stop(&mut self) -> Result<AudioBuffer, AudioError> {
+    ///
+    /// If the microphone failed, the audio captured until then is returned with the error.
+    pub fn stop(&mut self) -> Result<(AudioBuffer, Option<AudioError>), AudioError> {
         let active = self
             .active
             .take()
@@ -447,27 +449,37 @@ impl AudioRecorder {
                 "audio discontinuities observed during recording"
             );
         }
-        if let Some(err) = stream_err {
-            return Err(AudioError::Capture(err));
-        }
-        if samples.is_empty() {
-            return Err(AudioError::EmptyAudio);
-        }
-
-        AudioBuffer::new(samples, sample_rate, 1)
+        finish_recording(samples, sample_rate, stream_err)
     }
 
     /// Stop recording and write the captured mono audio as a 16-bit PCM WAV file.
-    pub fn stop_to_wav(&mut self, output_path: &Path) -> Result<AudioBuffer, AudioError> {
-        let buffer = self.stop()?;
+    ///
+    /// Returns the same as [`Self::stop`].
+    pub fn stop_to_wav(
+        &mut self,
+        output_path: &Path,
+    ) -> Result<(AudioBuffer, Option<AudioError>), AudioError> {
+        let (buffer, interruption) = self.stop()?;
         write_wav_i16(
             output_path,
             buffer.samples(),
             buffer.sample_rate(),
             buffer.channels(),
         )?;
-        Ok(buffer)
+        Ok((buffer, interruption))
     }
+}
+
+fn finish_recording(
+    samples: Vec<f32>,
+    sample_rate: u32,
+    stream_err: Option<String>,
+) -> Result<(AudioBuffer, Option<AudioError>), AudioError> {
+    let interruption = stream_err.map(AudioError::Capture);
+    if samples.is_empty() {
+        return Err(interruption.unwrap_or(AudioError::EmptyAudio));
+    }
+    Ok((AudioBuffer::new(samples, sample_rate, 1)?, interruption))
 }
 
 impl Drop for AudioRecorder {
@@ -483,6 +495,27 @@ impl Drop for AudioRecorder {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_microphone_failure_keeps_the_audio_recorded_before_it() {
+        let failure = || Some("device unplugged".to_string());
+
+        let (buffer, interruption) = finish_recording(vec![0.1; 160], 16_000, failure()).unwrap();
+        assert_eq!(buffer.samples().len(), 160);
+        assert!(matches!(interruption, Some(AudioError::Capture(_))));
+
+        let (_, interruption) = finish_recording(vec![0.1; 160], 16_000, None).unwrap();
+        assert!(interruption.is_none());
+
+        assert!(matches!(
+            finish_recording(Vec::new(), 16_000, failure()),
+            Err(AudioError::Capture(_))
+        ));
+        assert!(matches!(
+            finish_recording(Vec::new(), 16_000, None),
+            Err(AudioError::EmptyAudio)
+        ));
+    }
 
     #[test]
     fn ring_capacity_clamps_to_bounds() {

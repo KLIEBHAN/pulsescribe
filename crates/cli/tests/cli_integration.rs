@@ -98,8 +98,7 @@ fn argument_validation_rejects_missing_conflicting_and_nonexistent_audio() {
     assert!(String::from_utf8_lossy(&missing.stderr).contains("Datei nicht gefunden"));
 }
 
-/// A recording is deleted when transcription fails, so an unusable configuration must be reported
-/// before the user starts speaking.
+/// An unusable configuration must be reported before the user starts speaking.
 #[test]
 fn record_reports_unusable_configuration_before_prompting() {
     let tmp = tempfile::tempdir().unwrap();
