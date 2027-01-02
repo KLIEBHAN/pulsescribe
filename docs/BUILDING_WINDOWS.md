@@ -51,7 +51,7 @@ Existing assets are not overwritten by default. For an intentional replacement, 
 
 ## Configuration & Troubleshooting
 
-Configuration and local data are stored under `%USERPROFILE%\.pulsescribe\` (`.env`, `preferences.json`, `vocabulary.json`, `prompts.toml`, `history.jsonl`, `models\`, `libs\`, and `logs\pulsescribe.log`).
+Configuration and local data are stored under `%USERPROFILE%\.pulsescribe\` (`.env`, `preferences.json`, `vocabulary.json`, `prompts.toml`, `history.jsonl`, `kept-recordings\`, `models\`, `libs\`, and `logs\pulsescribe.log`).
 
 | Problem | Solution |
 |---------|----------|

@@ -2,19 +2,24 @@
 //!
 //! Creates owner-only (`0700` dir / `0600` file on Unix) timestamped `.wav` files scoped per
 //! `config_dir` so recordings can stream directly to disk, be pasted into AI chats as real files,
-//! and be cleaned up cleanly once the OS clipboard moves on.
+//! and be cleaned up cleanly once the OS clipboard moves on. Recordings that could not be copied
+//! move to the config directory and stay there for 7 days.
 
 use std::fs::{self, OpenOptions};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use chrono::Local;
 use pulsescribe_audio::{AudioError, WavI16StreamWriter, TARGET_CHANNELS, TARGET_SAMPLE_RATE};
-use pulsescribe_core::paths::ensure_private_dir;
+use pulsescribe_core::paths::{ensure_private_dir, AppPaths};
 
 const CLIPBOARD_AUDIO_DIR_NAME: &str = "pulsescribe-clipboard";
 const FILE_PREFIX: &str = "pulsescribe-";
 const FILE_EXTENSION: &str = "wav";
+/// Folder inside the temporary audio directory for recordings that cannot be moved to
+/// [`AppPaths::kept_recordings_dir`]. The cleanup of orphaned files skips it.
+const KEPT_FALLBACK_DIR_NAME: &str = "kept";
+const KEPT_RECORDING_MAX_AGE: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
 /// Base per-user temporary directory holding active clipboard audio subdirectories.
 pub fn default_clipboard_audio_dir() -> PathBuf {
@@ -116,6 +121,70 @@ pub(crate) fn remove_clipboard_audio_file(path: &Path) {
     remove_file_with_retry(path);
 }
 
+/// Keep a recording that could not be copied to the clipboard for 7 days and log where it is.
+pub(crate) fn keep_recording(path: &Path, kept_dir: &Path) {
+    let fallback_dir = path.with_file_name(KEPT_FALLBACK_DIR_NAME);
+    for dir in [kept_dir, &fallback_dir] {
+        match move_recording(path, dir) {
+            Ok(kept) => {
+                tracing::warn!(path = %kept.display(), "recording kept on disk for 7 days");
+                return;
+            }
+            Err(err) => tracing::warn!(
+                dir = %dir.display(),
+                error = %err,
+                "could not move recording"
+            ),
+        }
+    }
+    tracing::error!(
+        path = %path.display(),
+        "recording stays in the temporary folder; the next app start deletes it"
+    );
+}
+
+fn move_recording(path: &Path, dir: &Path) -> Result<PathBuf, AudioError> {
+    if dir.is_symlink() {
+        return Err(AudioError::Io(std::io::Error::other(
+            "folder is a symbolic link",
+        )));
+    }
+    // The new empty file reserves a free name, so no kept recording is ever overwritten.
+    let (target, placeholder) = open_unique_wav_file(dir)?;
+    drop(placeholder);
+    // Renaming fails across volumes.
+    if let Err(err) = fs::rename(path, &target).or_else(|_| fs::copy(path, &target).map(drop)) {
+        remove_clipboard_audio_file(&target);
+        return Err(AudioError::Io(err));
+    }
+    remove_clipboard_audio_file(path);
+    Ok(target)
+}
+
+/// Delete recordings kept by [`keep_recording`] for more than 7 days.
+pub(crate) fn delete_expired_kept_recordings(paths: &AppPaths) {
+    let fallback_dir =
+        clipboard_audio_dir_for_config(paths.config_dir()).join(KEPT_FALLBACK_DIR_NAME);
+    for dir in [paths.kept_recordings_dir(), fallback_dir] {
+        if dir.is_symlink() {
+            continue;
+        }
+        let removed = remove_recordings(&dir, |entry| {
+            entry
+                .metadata()
+                .and_then(|meta| meta.modified())
+                .is_ok_and(|modified| {
+                    SystemTime::now()
+                        .duration_since(modified)
+                        .is_ok_and(|age| age > KEPT_RECORDING_MAX_AGE)
+                })
+        });
+        if removed > 0 {
+            tracing::info!(removed, dir = %dir.display(), "deleted recordings kept for 7 days");
+        }
+    }
+}
+
 fn paths_match(a: &Path, b: &Path) -> bool {
     if a == b {
         return true;
@@ -144,6 +213,14 @@ pub fn is_clipboard_audio_file_in_dir(dir: &Path, candidate: &Path) -> bool {
 /// process, excluding `preserve_path` (for example a file still referenced by the OS clipboard).
 /// Never follows symlinks.
 pub fn cleanup_orphaned_clipboard_audio_files(dir: &Path, preserve_path: Option<&Path>) -> usize {
+    remove_recordings(dir, |entry| {
+        !preserve_path.is_some_and(|keep| paths_match(&entry.path(), keep))
+    })
+}
+
+/// Remove the `pulsescribe-*.wav` regular files directly inside `dir` that `should_remove` selects.
+/// Never follows symlinks.
+fn remove_recordings(dir: &Path, should_remove: impl Fn(&fs::DirEntry) -> bool) -> usize {
     let Ok(entries) = fs::read_dir(dir) else {
         return 0;
     };
@@ -159,14 +236,12 @@ pub fn cleanup_orphaned_clipboard_audio_files(dir: &Path, preserve_path: Option<
         let Some(name_str) = name.to_str() else {
             continue;
         };
-        if name_str.starts_with(FILE_PREFIX) && name_str.ends_with(".wav") {
-            let path = entry.path();
-            if preserve_path.is_some_and(|keep| paths_match(&path, keep)) {
-                continue;
-            }
-            if fs::remove_file(&path).is_ok() {
-                removed += 1;
-            }
+        if name_str.starts_with(FILE_PREFIX)
+            && name_str.ends_with(".wav")
+            && should_remove(&entry)
+            && fs::remove_file(entry.path()).is_ok()
+        {
+            removed += 1;
         }
     }
     removed

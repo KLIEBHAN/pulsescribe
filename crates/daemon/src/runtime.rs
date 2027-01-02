@@ -23,7 +23,8 @@ use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 
 use crate::clipboard_audio::{
-    clipboard_audio_dir_for_config, is_clipboard_audio_file_in_dir, remove_clipboard_audio_file,
+    clipboard_audio_dir_for_config, delete_expired_kept_recordings, is_clipboard_audio_file_in_dir,
+    keep_recording, remove_clipboard_audio_file,
 };
 use crate::config::{DaemonConfig, RecordingMode, ReloadTracker};
 use crate::events::{DaemonEvent, DaemonEventBus};
@@ -577,6 +578,8 @@ impl DaemonRuntime {
             shutting_down: false,
         };
 
+        let paths = actor.store.paths().clone();
+        let _ = tokio::task::spawn_blocking(move || delete_expired_kept_recordings(&paths)).await;
         actor.adopt_existing_clipboard_audio().await;
         if !actor.hotkeys_deferred {
             actor.register_hotkeys().await;
@@ -1134,6 +1137,7 @@ impl DaemonActor {
                     // and after a failed refinement the user expects text.
                     let audio_auto_paste = self.config.audio_auto_paste && fallback.is_none();
                     let is_macos = self.platform.platform_kind.is_macos();
+                    let kept_dir = self.store.paths().kept_recordings_dir();
                     let cmd_tx = self.cmd_tx.clone();
                     let handle = tokio::task::spawn_blocking(move || {
                         if cancel_flag.load(Ordering::Acquire) {
@@ -1144,6 +1148,17 @@ impl DaemonActor {
                             target_app.or_else(|| app_detector.frontmost_app_label())
                         } else {
                             None
+                        };
+                        let copy_failed = |err: &str| {
+                            tracing::warn!(
+                                error = err,
+                                "failed to copy recorded audio file to clipboard"
+                            );
+                            keep_recording(&path, &kept_dir);
+                            DeliveryOutcome {
+                                ok: false,
+                                feedback: AUDIO_COPY_FAILED.to_owned(),
+                            }
                         };
                         let (outcome, file_on_clipboard, change_token) = if audio_auto_paste {
                             let paste_result = {
@@ -1193,21 +1208,7 @@ impl DaemonActor {
                                     true,
                                     change_token,
                                 ),
-                                Err(err) => {
-                                    tracing::warn!(
-                                        path = %path.display(),
-                                        error = %err,
-                                        "failed to copy recorded audio file to clipboard; preserving recording on disk"
-                                    );
-                                    (
-                                        DeliveryOutcome {
-                                            ok: false,
-                                            feedback: AUDIO_COPY_FAILED.to_owned(),
-                                        },
-                                        false,
-                                        None,
-                                    )
-                                }
+                                Err(err) => (copy_failed(&err), false, None),
                             }
                         } else {
                             let copy_result = {
@@ -1233,21 +1234,7 @@ impl DaemonActor {
                                     true,
                                     token,
                                 ),
-                                Err(err) => {
-                                    tracing::warn!(
-                                        path = %path.display(),
-                                        error = %err,
-                                        "failed to copy recorded audio file to clipboard; preserving recording on disk"
-                                    );
-                                    (
-                                        DeliveryOutcome {
-                                            ok: false,
-                                            feedback: AUDIO_COPY_FAILED.to_owned(),
-                                        },
-                                        false,
-                                        None,
-                                    )
-                                }
+                                Err(err) => (copy_failed(&err), false, None),
                             }
                         };
                         let _ = cmd_tx.send(RuntimeCommand::AudioDeliveryFinished {

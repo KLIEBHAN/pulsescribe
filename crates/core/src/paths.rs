@@ -192,6 +192,11 @@ impl AppPaths {
         self.config_dir.join("prompts.toml")
     }
 
+    /// Recordings that could not be copied to the clipboard, deleted after 7 days.
+    pub fn kept_recordings_dir(&self) -> PathBuf {
+        self.config_dir.join("kept-recordings")
+    }
+
     pub fn logs_dir(&self) -> PathBuf {
         self.config_dir.join("logs")
     }

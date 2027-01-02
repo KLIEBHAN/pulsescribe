@@ -265,7 +265,7 @@ fn delivery_hint(state: AppState, detail: Option<&str>) -> Option<&'static str> 
     } else if raw == COPY_FAILED {
         Some("Im Menü „Letztes Transkript kopieren“ wählen, um es erneut zu versuchen.")
     } else if raw == AUDIO_COPY_FAILED {
-        Some("Die Aufnahme liegt noch auf der Festplatte; den Dateipfad nennt das Log.")
+        Some("Die Aufnahme bleibt bis zu 7 Tage auf der Festplatte; den Pfad nennt das Log.")
     } else if raw == AUDIO_INTERRUPTED || raw == TRANSCRIPT_INTERRUPTED {
         Some("Alles bis zur Unterbrechung liegt in der Zwischenablage; manuell einfügen.")
     } else {
@@ -408,7 +408,7 @@ mod tests {
     fn failed_audio_copy_hint_says_that_the_recording_was_kept() {
         assert_eq!(
             hint(AppState::Error, Some(AUDIO_COPY_FAILED), None),
-            "Die Aufnahme liegt noch auf der Festplatte; den Dateipfad nennt das Log."
+            "Die Aufnahme bleibt bis zu 7 Tage auf der Festplatte; den Pfad nennt das Log."
         );
     }
 

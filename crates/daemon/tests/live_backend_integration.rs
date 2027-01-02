@@ -13,6 +13,7 @@ use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
 use pulsescribe_audio::AudioError;
+use pulsescribe_core::paths::AppPaths;
 use pulsescribe_core::transcript_delivery::RefineFailure;
 use pulsescribe_core::{
     AppState, DaemonErrorCode, DaemonStatusError, FilePasteResult, HistoryStore, PreferencesStore,
@@ -2112,13 +2113,20 @@ async fn audio_clipboard_mode_skips_transcription_copies_wav_and_deletes_on_clip
 }
 
 #[tokio::test]
-async fn audio_clipboard_mode_preserves_wav_file_when_clipboard_write_fails() {
-    for audio_auto_paste in [false, true] {
+async fn audio_clipboard_mode_keeps_recording_when_clipboard_write_fails() {
+    for (audio_auto_paste, config_dir_blocked) in [(false, false), (true, false), (false, true)] {
+        let case = format!("auto_paste={audio_auto_paste}, blocked={config_dir_blocked}");
+        let config_dir = tempfile::tempdir().unwrap();
+        let mut kept_dir = AppPaths::new(config_dir.path()).kept_recordings_dir();
+        if config_dir_blocked {
+            fs::write(&kept_dir, "not a directory").unwrap();
+        }
         let mut harness = LiveTestHarness::builder(DaemonConfig {
             recording_mode: RecordingMode::AudioClipboard,
             audio_auto_paste,
             ..DaemonConfig::default()
         })
+        .config_dir(config_dir)
         .with_clipboard_audio_dir()
         .clipboard(TestClipboardHandle::new().fail_copy_file())
         .audio(Arc::new(FakeAudioFactory::speech(16_000, 1_600, 1)))
@@ -2138,26 +2146,102 @@ async fn audio_clipboard_mode_preserves_wav_file_when_clipboard_write_fails() {
             Some(pulsescribe_core::transcript_delivery::AUDIO_COPY_FAILED)
         );
 
-        let remaining: Vec<PathBuf> = fs::read_dir(&clip_dir)
+        harness.shutdown().await;
+        // The next start of the desktop app deletes leftover clipboard files.
+        let removed = pulsescribe_daemon::cleanup_orphaned_clipboard_audio_files(&clip_dir, None);
+        assert_eq!(removed, 0, "{case}");
+
+        if config_dir_blocked {
+            kept_dir = clip_dir.join("kept");
+        }
+        let kept: Vec<PathBuf> = fs::read_dir(&kept_dir)
             .unwrap()
             .flatten()
             .map(|entry| entry.path())
             .collect();
-        assert_eq!(
-            remaining.len(),
-            1,
-            "failed clipboard copy (auto_paste={audio_auto_paste}) must preserve recorded WAV file: {remaining:?}"
-        );
-        let decoded =
-            pulsescribe_audio::read_wav(&remaining[0]).expect("preserved WAV must be readable");
+        assert_eq!(kept.len(), 1, "{case}: {kept:?}");
+        let decoded = pulsescribe_audio::read_wav(&kept[0]).expect("kept WAV must be readable");
         assert!(!decoded.samples().is_empty());
-
-        harness.shutdown().await;
-        assert!(
-            remaining[0].exists(),
-            "preserved WAV must survive daemon shutdown (auto_paste={audio_auto_paste})"
-        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+            assert_eq!((mode(&kept_dir), mode(&kept[0])), (0o700, 0o600), "{case}");
+        }
     }
+}
+
+#[tokio::test]
+async fn daemon_start_deletes_only_expired_kept_recordings() {
+    let config_dir = tempfile::tempdir().unwrap();
+    let kept_dir = AppPaths::new(config_dir.path()).kept_recordings_dir();
+    // Used when a recording cannot be moved into the config directory.
+    let clip_dir = pulsescribe_daemon::clipboard_audio_dir_for_config(config_dir.path());
+    let fallback_dir = clip_dir.join("kept");
+    let outside = tempfile::tempdir().unwrap();
+    let days_ago = |path: PathBuf, days: u64| {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let file = fs::File::create(&path).unwrap();
+        file.set_modified(std::time::SystemTime::now() - Duration::from_secs(days * 86_400))
+            .unwrap();
+        path
+    };
+
+    let expired = [
+        days_ago(kept_dir.join("pulsescribe-old.wav"), 8),
+        days_ago(fallback_dir.join("pulsescribe-old.wav"), 8),
+    ];
+    let untouched = [
+        days_ago(kept_dir.join("pulsescribe-recent.wav"), 6),
+        days_ago(kept_dir.join("interview.wav"), 30),
+        days_ago(kept_dir.join("pulsescribe-notes.txt"), 30),
+        days_ago(kept_dir.join("sub").join("pulsescribe-old.wav"), 30),
+        days_ago(config_dir.path().join("pulsescribe-old.wav"), 30),
+        days_ago(outside.path().join("pulsescribe-old.wav"), 30),
+    ];
+    #[cfg(unix)]
+    let link = {
+        let link = kept_dir.join("pulsescribe-link.wav");
+        std::os::unix::fs::symlink(&untouched[5], &link).unwrap();
+        link
+    };
+
+    let mut harness = LiveTestHarness::builder(DaemonConfig::default())
+        .config_dir(config_dir)
+        .spawn()
+        .await;
+    for path in &expired {
+        assert!(!path.exists(), "{path:?} is older than 7 days");
+    }
+    for path in &untouched {
+        assert!(path.exists(), "{path:?} must be kept");
+    }
+    #[cfg(unix)]
+    assert!(link.is_symlink());
+
+    harness.shutdown().await;
+    let _ = fs::remove_dir_all(&clip_dir);
+}
+
+/// A kept-recordings folder replaced by a symlink must not make cleanup delete files elsewhere.
+#[cfg(unix)]
+#[tokio::test]
+async fn daemon_start_does_not_follow_a_symlinked_kept_recordings_folder() {
+    let config_dir = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let foreign = outside.path().join("pulsescribe-old.wav");
+    let file = fs::File::create(&foreign).unwrap();
+    file.set_modified(std::time::SystemTime::now() - Duration::from_secs(30 * 86_400))
+        .unwrap();
+    let kept_dir = AppPaths::new(config_dir.path()).kept_recordings_dir();
+    std::os::unix::fs::symlink(outside.path(), kept_dir).unwrap();
+
+    let mut harness = LiveTestHarness::builder(DaemonConfig::default())
+        .config_dir(config_dir)
+        .spawn()
+        .await;
+    assert!(foreign.exists());
+    harness.shutdown().await;
 }
 
 #[tokio::test]
