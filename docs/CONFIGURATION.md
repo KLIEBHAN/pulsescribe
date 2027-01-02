@@ -220,7 +220,7 @@ Only evaluated when neither `PULSESCRIBE_TOGGLE_HOTKEY` nor `PULSESCRIBE_HOLD_HO
 | `PULSESCRIBE_DEBUG`                | `true`, `false`    | `false`           | CLI (`pulsescribe`): enable verbose debug logging                                                     |
 | `PULSESCRIBE_CONFIG_DIR`           | Directory path     | `~/.pulsescribe`  | Desktop app only: override config base directory (headless `pulsescribe-daemon` accepts `--config-dir`) |
 
-> For transcript auto-paste (`PULSESCRIBE_AUTO_PASTE`), the desktop app automatically restores the previous clipboard contents (pass `--no-clipboard-restore` to `pulsescribe-daemon` to disable). Audio auto-paste (`PULSESCRIBE_AUDIO_AUTO_PASTE`) does not restore the clipboard so target apps can read the WAV file; the temporary file is deleted automatically about 5 minutes after the clipboard changes (or when PulseScribe quits), so uploads of an already pasted file can finish.
+> For transcript auto-paste (`PULSESCRIBE_AUTO_PASTE`), the desktop app automatically restores the previous clipboard contents (pass `--no-clipboard-restore` to `pulsescribe-daemon` to disable). If the microphone fails during a dictation, the speech recorded so far is transcribed and only copied: it is not pasted, and the previous clipboard contents are not restored. Audio auto-paste (`PULSESCRIBE_AUDIO_AUTO_PASTE`) does not restore the clipboard so target apps can read the WAV file; the temporary file is deleted automatically about 5 minutes after the clipboard changes (or when PulseScribe quits), so uploads of an already pasted file can finish.
 
 ---
 

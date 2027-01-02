@@ -43,6 +43,8 @@ pub struct ActiveRun {
     pub refine_failure: Option<RefineFailure>,
     /// Set when text refinement failed and the original transcript is delivered instead.
     pub text_refinement_failed: bool,
+    /// Microphone error that ended the recording early; the speech before it is transcribed.
+    pub interruption: Option<DaemonStatusError>,
 }
 
 impl ActiveRun {
@@ -92,6 +94,8 @@ pub enum DaemonAction {
         text: String,
         target_app: Option<String>,
         duration_secs: Option<f64>,
+        /// The microphone failed during the recording: copy the text, never paste it.
+        interrupted: bool,
     },
     DeliverAudioFile {
         run_id: u64,
@@ -403,26 +407,48 @@ impl DaemonStateMachine {
     /// Transition `Listening`/`Recording` -> `Transcribing` when batch capture stops automatically
     /// at the maximum recording duration so the captured audio is transcribed instead of wedged.
     pub fn on_capture_limit_reached(&mut self, run_id: u64) -> Vec<DaemonAction> {
-        if !self.is_capturing() {
-            return Vec::new();
-        }
         let Some(run) = self.active_run.as_ref() else {
             return Vec::new();
         };
         if run.run_id != run_id || run.delivering {
             return Vec::new();
         }
+        self.transcribe_ended_capture(Some("Recording limit reached (10 min)".to_owned()))
+    }
 
+    /// Transcribe the speech recorded before the microphone failed with `err`.
+    ///
+    /// The text is copied but never pasted. If there is none in the end, the run still fails with
+    /// `err`. Test dictations fail right away.
+    pub fn on_capture_interrupted(
+        &mut self,
+        run_id: u64,
+        err: DaemonStatusError,
+    ) -> Vec<DaemonAction> {
+        let Some(run) = self.active_run.as_mut() else {
+            return Vec::new();
+        };
+        if run.run_id != run_id || run.delivering {
+            return Vec::new();
+        }
+        if run.is_test() {
+            return self.on_run_failed(run_id, err);
+        }
+        run.interruption = Some(err);
+        self.transcribe_ended_capture(None)
+    }
+
+    /// Transition to `Transcribing` after capture ended without a user stop. Does nothing if the
+    /// user stopped at the same moment.
+    fn transcribe_ended_capture(&mut self, detail: Option<String>) -> Vec<DaemonAction> {
+        if !self.is_capturing() {
+            return Vec::new();
+        }
         self.hold_state.reset();
 
         let mut actions = Vec::new();
         actions.push(DaemonAction::PlaySound(SoundName::Stop));
-        self.transition_to(
-            AppState::Transcribing,
-            Some("Recording limit reached (10 min)".to_owned()),
-            None,
-            &mut actions,
-        );
+        self.transition_to(AppState::Transcribing, detail, None, &mut actions);
         self.replace_watchdog(self.timings.transcribing_timeout, &mut actions);
         actions
     }
@@ -573,9 +599,14 @@ impl DaemonStateMachine {
             return Vec::new();
         }
 
-        let mut actions = vec![DaemonAction::CancelWatchdog];
         let trimmed = text.trim();
+        if trimmed.is_empty() {
+            if let Some(err) = run.interruption.clone() {
+                return self.on_run_failed(run_id, err);
+            }
+        }
 
+        let mut actions = vec![DaemonAction::CancelWatchdog];
         if trimmed.is_empty() {
             let run = self.active_run.take().expect("checked above");
             self.hold_state.reset();
@@ -625,6 +656,7 @@ impl DaemonStateMachine {
         let run = self.active_run.as_mut().expect("checked above");
         run.delivering = true;
         let target_app = run.target_app.clone();
+        let interrupted = run.interruption.is_some();
         let transcript = trimmed.to_owned();
         actions.push(DaemonAction::SaveHistory {
             text: transcript.clone(),
@@ -635,6 +667,7 @@ impl DaemonStateMachine {
             text: transcript,
             target_app,
             duration_secs,
+            interrupted,
         });
         actions
     }
@@ -799,6 +832,8 @@ impl DaemonStateMachine {
     }
 
     /// Handle any runtime/provider/capture error for `run_id`.
+    ///
+    /// After an interrupted recording, the microphone error is reported instead of `err`.
     pub fn on_run_failed(&mut self, run_id: u64, err: DaemonStatusError) -> Vec<DaemonAction> {
         let Some(run) = self.active_run.as_ref() else {
             return Vec::new();
@@ -806,8 +841,15 @@ impl DaemonStateMachine {
         if run.run_id != run_id {
             return Vec::new();
         }
-        let run = self.active_run.take().expect("checked above");
+        let mut run = self.active_run.take().expect("checked above");
         self.hold_state.reset();
+        let err = match run.interruption.take() {
+            Some(microphone_err) => {
+                tracing::warn!(error = %err, "interrupted recording could not be transcribed");
+                microphone_err
+            }
+            None => err,
+        };
 
         let mut actions = vec![
             DaemonAction::CancelCapture { run_id },
@@ -923,6 +965,7 @@ impl DaemonStateMachine {
             watchdog_token: 0,
             refine_failure: None,
             text_refinement_failed: false,
+            interruption: None,
         });
 
         let mut actions = Vec::new();
@@ -1058,6 +1101,7 @@ mod tests {
             text: "Hallo Welt".into(),
             target_app: Some("Mail".into()),
             duration_secs: Some(0.8),
+            interrupted: false,
         }));
 
         let delivered = sm.on_delivery_finished(
@@ -1206,7 +1250,56 @@ mod tests {
             text: "Zehn Minuten Diktat".into(),
             target_app: Some("Mail".into()),
             duration_secs: Some(1.5),
+            interrupted: false,
         }));
+    }
+
+    #[test]
+    fn interrupted_recording_keeps_the_microphone_error_until_text_is_delivered() {
+        let microphone_err =
+            || DaemonStatusError::new(DaemonErrorCode::MicrophoneUnavailable, Some("gone".into()));
+        let start = |stop_first: bool| {
+            let mut sm = DaemonStateMachine::default();
+            let _ = sm.on_start_recording(None);
+            let run_id = sm.active_run().unwrap().run_id;
+            let _ = sm.on_capture_started(run_id);
+            let _ = sm.on_speech_detected(run_id);
+            if stop_first {
+                let _ = sm.on_stop_recording();
+            }
+            assert!(sm
+                .on_capture_interrupted(run_id + 1, microphone_err())
+                .is_empty());
+            let _ = sm.on_capture_interrupted(run_id, microphone_err());
+            assert_eq!(sm.state(), AppState::Transcribing);
+            (sm, run_id)
+        };
+
+        // The microphone may also fail just after the user stopped.
+        for stop_first in [false, true] {
+            let (mut sm, run_id) = start(stop_first);
+            let ready = sm.on_transcript_ready(run_id, "Hallo".into(), None);
+            assert!(ready.iter().any(|a| matches!(
+                a,
+                DaemonAction::DeliverTranscript {
+                    interrupted: true,
+                    ..
+                }
+            )));
+        }
+
+        // A hanging transcription reports the microphone error, not a timeout.
+        let (mut sm, run_id) = start(false);
+        let token = sm.active_run().unwrap().watchdog_token;
+        let failed = sm.on_watchdog_timeout(run_id, token);
+        assert!(failed.iter().any(|a| matches!(
+            a,
+            DaemonAction::PublishEvent(DaemonEvent::StateChanged {
+                state: AppState::Error,
+                error: Some(err),
+                ..
+            }) if *err == microphone_err()
+        )));
     }
 
     #[test]

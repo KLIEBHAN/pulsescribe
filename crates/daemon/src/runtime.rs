@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use pulsescribe_core::transcript_delivery::{
     audio_paste_failed_message, RefineFailure, AUDIO_COPIED, AUDIO_COPY_FAILED, AUDIO_PASTED,
+    TRANSCRIPT_INTERRUPTED,
 };
 use pulsescribe_core::{
     lock_unpoisoned, AppState, DaemonStatusError, DeliveryOutcome, FilePasteResult, HistoryStore,
@@ -49,6 +50,8 @@ pub enum PipelineEvent {
     SpeechDetected,
     /// Batch capture reached the maximum buffer duration and stopped automatically to transcribe.
     CaptureLimitReached,
+    /// The microphone failed with this error after speech was recorded, which is now transcribed.
+    CaptureInterrupted(DaemonStatusError),
     InterimText(String),
     /// Emitted periodically while downloading a missing local model on demand during `Transcribing`
     /// so the stall watchdog refreshes as long as bytes are actively streaming and the overlay can
@@ -919,6 +922,9 @@ impl DaemonActor {
             PipelineEvent::CaptureLimitReached => {
                 self.state_machine.on_capture_limit_reached(run_id)
             }
+            PipelineEvent::CaptureInterrupted(err) => {
+                self.state_machine.on_capture_interrupted(run_id, err)
+            }
             PipelineEvent::InterimText(text) => self.state_machine.on_interim_text(run_id, text),
             PipelineEvent::ModelDownloadProgress {
                 detail,
@@ -1067,6 +1073,7 @@ impl DaemonActor {
                     text,
                     target_app,
                     duration_secs,
+                    interrupted,
                 } => {
                     let cancel_flag = Arc::new(AtomicBool::new(false));
                     self.delivery_cancels
@@ -1074,7 +1081,8 @@ impl DaemonActor {
                     let delivery = Arc::clone(&self.delivery);
                     let clipboard = Arc::clone(&self.platform.clipboard);
                     let app_detector = Arc::clone(&self.platform.app_detector);
-                    let auto_paste = self.config.auto_paste;
+                    // Never paste after an interruption: the recording ended without user action.
+                    let auto_paste = self.config.auto_paste && !interrupted;
                     let cmd_tx = self.cmd_tx.clone();
                     let handle = tokio::task::spawn_blocking(move || {
                         if cancel_flag.load(Ordering::Acquire) {
@@ -1083,7 +1091,7 @@ impl DaemonActor {
                         // Resolve human-readable target app label off the Tokio worker thread
                         // right at delivery time (matching Python `_done_status`).
                         let display_app = target_app.or_else(|| app_detector.frontmost_app_label());
-                        let outcome = {
+                        let mut outcome = {
                             let mut d = lock_unpoisoned(&delivery);
                             let mut c = lock_unpoisoned(clipboard.as_ref());
                             // Re-check after acquiring both locks so a cancellation that raced
@@ -1094,6 +1102,12 @@ impl DaemonActor {
                             let mut backend_ref = DynClipboardRef(&mut *c);
                             d.deliver(&text, auto_paste, &mut backend_ref)
                         };
+                        if interrupted && outcome.ok {
+                            outcome = DeliveryOutcome {
+                                ok: false,
+                                feedback: TRANSCRIPT_INTERRUPTED.to_owned(),
+                            };
+                        }
                         let _ = cmd_tx.send(RuntimeCommand::DeliveryFinished {
                             run_id,
                             text,

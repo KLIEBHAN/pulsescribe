@@ -48,6 +48,7 @@ type SharedClipboard = Arc<Mutex<dyn TranscriptClipboardBackend + Send>>;
 #[derive(Clone)]
 struct TestClipboardHandle {
     pasted: Arc<Mutex<Vec<String>>>,
+    copied: Arc<Mutex<Vec<String>>>,
     copied_files: Arc<Mutex<Vec<PathBuf>>>,
     pasted_files: Arc<Mutex<Vec<PathBuf>>>,
     change_token: Arc<AtomicU64>,
@@ -59,6 +60,7 @@ impl TestClipboardHandle {
     fn new() -> Self {
         Self {
             pasted: Arc::new(Mutex::new(Vec::new())),
+            copied: Arc::new(Mutex::new(Vec::new())),
             copied_files: Arc::new(Mutex::new(Vec::new())),
             pasted_files: Arc::new(Mutex::new(Vec::new())),
             change_token: Arc::new(AtomicU64::new(1)),
@@ -95,6 +97,10 @@ impl TestClipboardHandle {
         self.pasted.lock().unwrap().clone()
     }
 
+    fn copied(&self) -> Vec<String> {
+        self.copied.lock().unwrap().clone()
+    }
+
     fn copied_files(&self) -> Vec<PathBuf> {
         self.copied_files.lock().unwrap().clone()
     }
@@ -115,7 +121,8 @@ impl TranscriptClipboardBackend for TestClipboardHandle {
         true
     }
 
-    fn copy_transcript(&mut self, _text: &str) -> bool {
+    fn copy_transcript(&mut self, text: &str) -> bool {
+        self.copied.lock().unwrap().push(text.to_owned());
         self.change_token.fetch_add(1, Ordering::SeqCst);
         true
     }
@@ -357,12 +364,15 @@ impl FakeAudioFactory {
     }
 
     fn disconnect_after(sample_rate: u32, samples_per_chunk: usize, error: &str) -> Self {
-        let mut chunks = VecDeque::with_capacity(1);
-        chunks.push_back((0.25_f32, samples_per_chunk));
+        Self::disconnect_after_chunk(sample_rate, (0.25, samples_per_chunk), error)
+    }
+
+    /// `chunk` is the amplitude and length of the only audio delivered before the failure.
+    fn disconnect_after_chunk(sample_rate: u32, chunk: (f32, usize), error: &str) -> Self {
         Self::from_pattern(
             sample_rate,
             AudioPattern::FiniteChunks {
-                chunks,
+                chunks: VecDeque::from([chunk]),
                 disconnect_error: Some(error.to_owned()),
             },
         )
@@ -2388,6 +2398,204 @@ async fn audio_clipboard_keeps_recording_when_microphone_disconnects() {
     assert!(path.exists());
     harness.shutdown().await;
     assert!(!path.exists());
+}
+
+/// Dictate until the microphone fails on its own and expect `expected` to be copied, not pasted.
+async fn assert_interrupted_dictation_is_copied(builder: LiveTestBuilder, expected: &str) {
+    let mut harness = builder
+        .audio(Arc::new(FakeAudioFactory::disconnect_after(
+            16_000,
+            1_600,
+            "device disconnected",
+        )))
+        .spawn()
+        .await;
+
+    harness.handle.start_recording();
+    let (detail, error) = harness.wait_error().await;
+    assert_eq!(
+        detail.as_deref(),
+        Some(pulsescribe_core::transcript_delivery::TRANSCRIPT_INTERRUPTED)
+    );
+    assert_eq!(error, None);
+    // Only pasting restores the previous clipboard, so the copied text stays there.
+    assert!(harness.clipboard.pasted().is_empty());
+    assert_eq!(harness.clipboard.copied(), [expected]);
+
+    harness.shutdown().await;
+    let history = harness.history(5);
+    assert_eq!(history.len(), 1);
+    assert_eq!(history[0].text, expected);
+}
+
+fn local_config() -> DaemonConfig {
+    DaemonConfig {
+        mode: DaemonMode::Local,
+        streaming: false,
+        ..DaemonConfig::default()
+    }
+}
+
+#[tokio::test]
+async fn local_dictation_is_transcribed_and_copied_when_microphone_disconnects() {
+    let local = Arc::new(FakeLocalEngine::fixed("Lokales Transkript"));
+    let builder = LiveTestHarness::builder(local_config())
+        .local(Arc::clone(&local) as Arc<dyn LocalTranscriber>);
+    assert_interrupted_dictation_is_copied(builder, "Lokales Transkript").await;
+    assert_eq!(local.seen_sample_counts(), [1_600]);
+}
+
+#[tokio::test]
+async fn cloud_dictation_is_refined_and_copied_when_microphone_disconnects() {
+    let (openai_url, _openai_req) =
+        spawn_http_mock(MockHttpResponse::ok_json(r#"{"text":"ähm hallo welt"}"#)).await;
+    let (refine_url, _refine_req) = spawn_http_mock(MockHttpResponse::ok_json(
+        r#"{"choices":[{"message":{"content":"Hallo Welt."}}]}"#,
+    ))
+    .await;
+    let config = DaemonConfig {
+        mode: DaemonMode::OpenAi,
+        streaming: false,
+        refine: true,
+        refine_provider: Some("groq".to_owned()),
+        ..DaemonConfig::default()
+    }
+    .with_provider_env("OPENAI_API_KEY", "sk-mock-openai")
+    .with_provider_env("GROQ_API_KEY", "gsk-mock-groq");
+    let builder = LiveTestHarness::builder(config).endpoints(ProviderEndpoints {
+        openai_base_url: Some(openai_url),
+        refine_base_url: Some(refine_url),
+        ..ProviderEndpoints::default()
+    });
+    assert_interrupted_dictation_is_copied(builder, "Hallo Welt.").await;
+}
+
+/// Deepgram stand-in for one connection that answers `Finalize` with `transcript`.
+async fn spawn_deepgram_mock(transcript: &'static str) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let ws_url = format!("ws://{}/v1/listen", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.unwrap();
+        let mut ws = accept_async(stream).await.unwrap();
+        while let Some(Ok(msg)) = ws.next().await {
+            let Message::Text(txt) = msg else { continue };
+            if txt.contains("Finalize") {
+                let final_msg = serde_json::json!({
+                    "type": "Results",
+                    "is_final": true,
+                    "from_finalize": true,
+                    "channel": { "alternatives": [{ "transcript": transcript }] }
+                });
+                let _ = ws.send(Message::Text(final_msg.to_string().into())).await;
+            } else if txt.contains("CloseStream") {
+                let _ = ws.close(None).await;
+                break;
+            }
+        }
+    });
+    ws_url
+}
+
+async fn streaming_builder(transcript: &'static str) -> LiveTestBuilder {
+    let config = DaemonConfig {
+        mode: DaemonMode::Deepgram,
+        streaming: true,
+        deepgram_warm_websocket: false,
+        ..DaemonConfig::default()
+    }
+    .with_provider_env("DEEPGRAM_API_KEY", "dg-mock")
+    .with_provider_env("PULSESCRIBE_DEEPGRAM_TAIL_PADDING_SECONDS", "0");
+    LiveTestHarness::builder(config).endpoints(ProviderEndpoints {
+        deepgram_ws_url: Some(spawn_deepgram_mock(transcript).await),
+        ..ProviderEndpoints::default()
+    })
+}
+
+#[tokio::test]
+async fn streaming_dictation_is_copied_when_microphone_disconnects() {
+    let builder = streaming_builder("Gestreamtes Transkript").await;
+    assert_interrupted_dictation_is_copied(builder, "Gestreamtes Transkript").await;
+}
+
+#[tokio::test]
+async fn microphone_error_remains_when_nothing_can_be_rescued() {
+    let silence = (0.0, 1_600);
+    let speech = (0.25, 1_600);
+    let (rejecting_url, _req) = spawn_http_mock(MockHttpResponse::error(401, "{}")).await;
+    let rejecting_cloud = LiveTestHarness::builder(
+        DaemonConfig {
+            mode: DaemonMode::OpenAi,
+            streaming: false,
+            ..DaemonConfig::default()
+        }
+        .with_provider_env("OPENAI_API_KEY", "sk-mock-openai"),
+    )
+    .endpoints(ProviderEndpoints {
+        openai_base_url: Some(rejecting_url),
+        ..ProviderEndpoints::default()
+    });
+    let local = |text: &str| {
+        LiveTestHarness::builder(local_config()).local(Arc::new(FakeLocalEngine::fixed(text)))
+    };
+
+    for (case, chunk, builder) in [
+        ("local silence", silence, local("unused")),
+        (
+            "streamed silence",
+            silence,
+            streaming_builder("unused").await,
+        ),
+        ("empty transcript", speech, local("")),
+        ("failed transcription", speech, rejecting_cloud),
+    ] {
+        let mut harness = builder
+            .audio(Arc::new(FakeAudioFactory::disconnect_after_chunk(
+                16_000,
+                chunk,
+                "device disconnected",
+            )))
+            .spawn()
+            .await;
+        harness.handle.start_recording();
+        let (_, error) = harness.wait_error().await;
+        assert_eq!(
+            error.map(|err| err.code),
+            Some(DaemonErrorCode::MicrophoneUnavailable),
+            "{case}"
+        );
+        assert!(harness.clipboard.copied().is_empty(), "{case}");
+        harness.shutdown().await;
+        assert!(harness.history(5).is_empty(), "{case}");
+    }
+}
+
+#[tokio::test]
+async fn test_dictation_still_fails_when_microphone_disconnects() {
+    let mut harness = LiveTestHarness::builder(local_config())
+        .local(Arc::new(FakeLocalEngine::fixed("unused")))
+        .audio(Arc::new(FakeAudioFactory::disconnect_after(
+            16_000,
+            1_600,
+            "device disconnected",
+        )))
+        .spawn()
+        .await;
+
+    harness.handle.start_test();
+    let result = harness
+        .wait_until(Duration::from_secs(5), |e| {
+            matches!(e, DaemonEvent::TestTranscript { .. })
+        })
+        .await;
+    let DaemonEvent::TestTranscript { text, error, .. } = result else {
+        unreachable!("filtered above");
+    };
+    assert!(text.is_empty());
+    assert!(error.is_some());
+    let (_, error) = harness.wait_error().await;
+    assert_eq!(error.unwrap().code, DaemonErrorCode::MicrophoneUnavailable);
+    assert!(harness.clipboard.copied().is_empty());
+    harness.shutdown().await;
 }
 
 /// Clipboard contents, files, and history after one audio-clipboard run with `audio_refine`.

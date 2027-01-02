@@ -220,7 +220,7 @@ Wird nur ausgewertet, wenn weder `PULSESCRIBE_TOGGLE_HOTKEY` noch `PULSESCRIBE_H
 | `PULSESCRIBE_DEBUG`                | `true`, `false`    | `false`           | CLI (`pulsescribe`): ausführliches Debug-Logging aktivieren                                           |
 | `PULSESCRIBE_CONFIG_DIR`           | Verzeichnispfad    | `~/.pulsescribe`  | Nur Desktop-App: Basisverzeichnis überschreiben (der Headless-Daemon `pulsescribe-daemon` nutzt `--config-dir`) |
 
-> Beim automatischen Einfügen von Transkripten (`PULSESCRIBE_AUTO_PASTE`) stellt die Desktop-App den vorherigen Inhalt der Zwischenablage selbstständig wieder her (beim Headless-Daemon `pulsescribe-daemon` deaktiviert `--no-clipboard-restore` dies). Bei `PULSESCRIBE_AUDIO_AUTO_PASTE` bleibt die WAV-Datei in der Zwischenablage, damit Ziel-Apps sie lesen können; sie wird rund 5 Minuten nach dem nächsten Clipboard-Wechsel (oder beim Beenden von PulseScribe) automatisch gelöscht, damit Uploads bereits eingefügter Dateien fertig werden.
+> Beim automatischen Einfügen von Transkripten (`PULSESCRIBE_AUTO_PASTE`) stellt die Desktop-App den vorherigen Inhalt der Zwischenablage selbstständig wieder her (beim Headless-Daemon `pulsescribe-daemon` deaktiviert `--no-clipboard-restore` dies). Fällt das Mikrofon während eines Diktats aus, wird das bis dahin Gesprochene transkribiert und nur kopiert: Es wird nicht eingefügt, und der vorherige Inhalt der Zwischenablage wird nicht wiederhergestellt. Bei `PULSESCRIBE_AUDIO_AUTO_PASTE` bleibt die WAV-Datei in der Zwischenablage, damit Ziel-Apps sie lesen können; sie wird rund 5 Minuten nach dem nächsten Clipboard-Wechsel (oder beim Beenden von PulseScribe) automatisch gelöscht, damit Uploads bereits eingefügter Dateien fertig werden.
 
 ---
 

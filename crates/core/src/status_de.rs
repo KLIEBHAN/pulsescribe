@@ -9,7 +9,7 @@ use crate::state::{AppState, DaemonErrorCode, DaemonStatusError};
 use crate::transcript_delivery::{
     RefineFailure, AUDIO_COPIED, AUDIO_COPY_FAILED, AUDIO_INTERRUPTED, AUDIO_PASTED,
     AUDIO_PASTE_FAILED_MACOS, AUDIO_PASTE_FAILED_OTHER, COPIED, COPY_FAILED, PASTE_FAILED_MACOS,
-    PASTE_FAILED_OTHER, TEST_COMPLETE,
+    PASTE_FAILED_OTHER, TEST_COMPLETE, TRANSCRIPT_INTERRUPTED,
 };
 
 fn resolved_error_code(
@@ -230,6 +230,8 @@ pub(crate) fn delivery_label(state: AppState, detail: Option<&str>) -> Option<&'
                 Some("Audiodatei konnte nicht kopiert werden")
             } else if raw == AUDIO_INTERRUPTED {
                 Some("Aufnahme unterbrochen — Audio kopiert")
+            } else if raw == TRANSCRIPT_INTERRUPTED {
+                Some("Aufnahme unterbrochen — Text kopiert")
             } else {
                 None
             }
@@ -264,7 +266,7 @@ fn delivery_hint(state: AppState, detail: Option<&str>) -> Option<&'static str> 
         Some("Im Menü „Letztes Transkript kopieren“ wählen, um es erneut zu versuchen.")
     } else if raw == AUDIO_COPY_FAILED {
         Some("Die Aufnahme liegt noch auf der Festplatte; den Dateipfad nennt das Log.")
-    } else if raw == AUDIO_INTERRUPTED {
+    } else if raw == AUDIO_INTERRUPTED || raw == TRANSCRIPT_INTERRUPTED {
         Some("Alles bis zur Unterbrechung liegt in der Zwischenablage; manuell einfügen.")
     } else {
         None

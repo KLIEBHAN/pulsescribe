@@ -189,7 +189,7 @@ pub(super) fn capture_audio_clipboard_loop(
 ) -> Result<Option<ClipboardCapture>, AudioError> {
     let mut writer_slot: Option<(PathBuf, pulsescribe_audio::WavI16StreamWriter)> = None;
     let mut write_err: Option<AudioError> = None;
-    let mut heard_speech = false;
+    let mut had_speech = false;
 
     let loop_res = capture_audio_loop(
         factory,
@@ -198,6 +198,7 @@ pub(super) fn capture_audio_clipboard_loop(
         run_id,
         event_tx,
         None,
+        &mut had_speech,
         |chunk_16k, _disarm| {
             if writer_slot.is_none() {
                 match create_clipboard_audio_wav_writer(output_dir) {
@@ -222,14 +223,13 @@ pub(super) fn capture_audio_clipboard_loop(
                 write_err = Some(err);
                 return false;
             }
-            heard_speech = heard_speech || rms_f32(chunk_16k) > SPEECH_VAD_THRESHOLD_RMS;
             true
         },
     );
 
-    let (stopped_at, had_speech, interruption) = match (write_err, loop_res) {
-        (None, Ok((stopped_at, had_speech))) => (stopped_at, had_speech, None),
-        (Some(err), _) | (None, Err(err)) => (Instant::now(), heard_speech, Some(err)),
+    let (stopped_at, interruption) = match (write_err, loop_res) {
+        (None, Ok(stopped_at)) => (stopped_at, None),
+        (Some(err), _) | (None, Err(err)) => (Instant::now(), Some(err)),
     };
 
     let Some((path, writer)) = writer_slot.take() else {
@@ -260,6 +260,24 @@ pub(super) fn capture_audio_clipboard_loop(
     }))
 }
 
+/// Treat a capture error as an interruption when speech was recorded before it, so that speech is
+/// still transcribed.
+fn interrupted_after_speech(
+    loop_res: Result<Instant, AudioError>,
+    had_speech: bool,
+) -> Result<(Instant, Option<AudioError>), AudioError> {
+    match loop_res {
+        Ok(stopped_at) => Ok((stopped_at, None)),
+        Err(err) if had_speech => {
+            tracing::warn!(error = %err, "recording interrupted; transcribing audio captured so far");
+            Ok((Instant::now(), Some(err)))
+        }
+        Err(err) => Err(err),
+    }
+}
+
+/// Stream microphone audio into `audio_tx`. Returns when capture ended and, if it failed after
+/// speech was recorded, the error that interrupted it.
 pub(super) fn capture_streaming_loop(
     factory: &dyn AudioSourceFactory,
     device_name: Option<&str>,
@@ -268,22 +286,24 @@ pub(super) fn capture_streaming_loop(
     event_tx: &mpsc::UnboundedSender<(u64, PipelineEvent)>,
     ready_tx: oneshot::Sender<Result<(), AudioError>>,
     audio_tx: mpsc::Sender<Bytes>,
-) -> Result<Instant, AudioError> {
+) -> Result<(Instant, Option<AudioError>), AudioError> {
     let mut pcm_buf = Vec::with_capacity(4096);
-    let (stopped_at, _had_speech) = capture_audio_loop(
+    let mut had_speech = false;
+    let loop_res = capture_audio_loop(
         factory,
         device_name,
         control,
         run_id,
         event_tx,
         Some(ready_tx),
+        &mut had_speech,
         |samples_16k, disarm| {
             pcm_buf.clear();
             f32_to_pcm16_le_into(samples_16k, &mut pcm_buf);
             send_pcm_chunk(Bytes::copy_from_slice(&pcm_buf), &audio_tx, control, disarm)
         },
-    )?;
-    Ok(stopped_at)
+    );
+    interrupted_after_speech(loop_res, had_speech)
 }
 
 /// Completed batch recording buffer and capture metadata.
@@ -293,6 +313,8 @@ pub(super) struct BatchCapture {
     pub(super) stopped_at: Instant,
     /// Capture stopped automatically because the maximum batch duration was reached.
     pub(super) reached_limit: bool,
+    /// Capture failed (device lost) after speech was recorded.
+    pub(super) interruption: Option<AudioError>,
 }
 
 pub(super) fn capture_batch_loop(
@@ -329,13 +351,15 @@ pub(super) fn capture_batch_loop_with_limit(
 ) -> Result<BatchCapture, AudioError> {
     let mut samples_16k = Vec::with_capacity((TARGET_SAMPLE_RATE as usize * 4).min(max_samples));
     let mut reached_limit = false;
-    let (stopped_at, had_speech) = capture_audio_loop(
+    let mut had_speech = false;
+    let loop_res = capture_audio_loop(
         factory,
         device_name,
         control,
         run_id,
         event_tx,
         None,
+        &mut had_speech,
         |chunk_16k, _disarm| {
             let remaining = max_samples.saturating_sub(samples_16k.len());
             let take = chunk_16k.len().min(remaining);
@@ -371,13 +395,15 @@ pub(super) fn capture_batch_loop_with_limit(
             }
             true
         },
-    )?;
+    );
+    let (stopped_at, interruption) = interrupted_after_speech(loop_res, had_speech)?;
     if control.is_cancelled() {
         return Ok(BatchCapture {
             samples_16k: Vec::new(),
             had_speech: false,
             stopped_at,
             reached_limit: false,
+            interruption: None,
         });
     }
     Ok(BatchCapture {
@@ -385,9 +411,14 @@ pub(super) fn capture_batch_loop_with_limit(
         had_speech,
         stopped_at,
         reached_limit,
+        interruption,
     })
 }
 
+/// Feed 16 kHz microphone audio to `on_samples_16k` until stop, cancel, or an error.
+///
+/// Sets `had_speech` once speech was heard, also when capture fails afterwards.
+#[allow(clippy::too_many_arguments)]
 fn capture_audio_loop<F>(
     factory: &dyn AudioSourceFactory,
     device_name: Option<&str>,
@@ -395,8 +426,9 @@ fn capture_audio_loop<F>(
     run_id: u64,
     event_tx: &mpsc::UnboundedSender<(u64, PipelineEvent)>,
     ready_tx: Option<oneshot::Sender<Result<(), AudioError>>>,
+    had_speech: &mut bool,
     mut on_samples_16k: F,
-) -> Result<(Instant, bool), AudioError>
+) -> Result<Instant, AudioError>
 where
     F: FnMut(&[f32], &mut dyn FnMut()) -> bool,
 {
@@ -432,7 +464,6 @@ where
 
     let mut raw_buf = Vec::with_capacity(4096);
     let mut resampled_buf = Vec::with_capacity(2048);
-    let mut speech_emitted = false;
     let mut disarmed = false;
     let mut stopped_at: Option<Instant> = None;
     let mut last_level_at = Instant::now()
@@ -452,7 +483,7 @@ where
             if !disarmed {
                 source.disarm();
             }
-            return Ok((Instant::now(), speech_emitted));
+            return Ok(Instant::now());
         }
 
         if stopped {
@@ -464,13 +495,7 @@ where
             raw_buf.clear();
             if source.drain_into(&mut raw_buf) > 0 {
                 let rms = effective_rms(source.latest_rms(), &raw_buf);
-                maybe_emit_level_and_vad(
-                    run_id,
-                    rms,
-                    &mut speech_emitted,
-                    &mut last_level_at,
-                    event_tx,
-                );
+                maybe_emit_level_and_vad(run_id, rms, had_speech, &mut last_level_at, event_tx);
                 resampled_buf.clear();
                 resampler.push(&raw_buf, &mut resampled_buf)?;
                 if !resampled_buf.is_empty() {
@@ -486,20 +511,14 @@ where
                     let _ = on_samples_16k(&resampled_buf, &mut noop);
                 }
             }
-            return Ok((stop_ts, speech_emitted));
+            return Ok(stop_ts);
         }
 
         raw_buf.clear();
         let drained = source.drain_into(&mut raw_buf);
         if drained > 0 {
             let rms = effective_rms(source.latest_rms(), &raw_buf);
-            maybe_emit_level_and_vad(
-                run_id,
-                rms,
-                &mut speech_emitted,
-                &mut last_level_at,
-                event_tx,
-            );
+            maybe_emit_level_and_vad(run_id, rms, had_speech, &mut last_level_at, event_tx);
 
             resampled_buf.clear();
             resampler.push(&raw_buf, &mut resampled_buf)?;
@@ -516,7 +535,7 @@ where
                     if !disarmed {
                         source.disarm();
                     }
-                    return Ok((stopped_at.unwrap_or_else(Instant::now), speech_emitted));
+                    return Ok(stopped_at.unwrap_or_else(Instant::now));
                 }
             }
         }
@@ -527,7 +546,7 @@ where
                 if !disarmed {
                     source.disarm();
                 }
-                return Ok((Instant::now(), speech_emitted));
+                return Ok(Instant::now());
             }
         }
     }
@@ -581,12 +600,12 @@ fn effective_rms(reported_rms: f32, chunk: &[f32]) -> f32 {
 fn maybe_emit_level_and_vad(
     run_id: u64,
     rms: f32,
-    speech_emitted: &mut bool,
+    had_speech: &mut bool,
     last_level_at: &mut Instant,
     event_tx: &mpsc::UnboundedSender<(u64, PipelineEvent)>,
 ) {
-    if !*speech_emitted && rms > SPEECH_VAD_THRESHOLD_RMS {
-        *speech_emitted = true;
+    if !*had_speech && rms > SPEECH_VAD_THRESHOLD_RMS {
+        *had_speech = true;
         let _ = event_tx.send((run_id, PipelineEvent::SpeechDetected));
     }
 
