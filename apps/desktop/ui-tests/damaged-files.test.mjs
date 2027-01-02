@@ -94,12 +94,14 @@ test("file errors from the backend are shown in German", () => {
   const messages = [
     "I/O error: Could not back up prompts.toml, so nothing was changed: No space left on device (os error 28)",
     "I/O error: Could not read vocabulary.json, so nothing was changed: Permission denied (os error 13)",
+    'Unknown context "emial" for Mail. Use default, email, chat, or code.',
   ];
   try {
     setUiLanguagePref("de");
     assert.deepEqual(messages.map(localizeFileError), [
       "prompts.toml ließ sich nicht sichern und wurde deshalb nicht geändert: No space left on device (os error 28)",
       "vocabulary.json ist nicht lesbar und wurde deshalb nicht geändert: Permission denied (os error 13)",
+      "Unbekannter Kontext „emial“ für Mail. Möglich sind default, email, chat und code.",
     ]);
     assert.equal(localizeFileError("Something else"), "Something else");
     setUiLanguagePref("en");

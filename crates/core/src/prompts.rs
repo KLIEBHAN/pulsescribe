@@ -263,6 +263,18 @@ impl PromptsConfig {
             }
             PromptEditorContext::AppMappings => {
                 next.app_contexts = parse_app_mappings(text);
+                // A typo in the context must not delete the mapping.
+                for (app, _) in unknown_app_contexts(text) {
+                    let same_app = |name: &String| name.eq_ignore_ascii_case(&app);
+                    if next.app_contexts.keys().any(same_app) {
+                        continue;
+                    }
+                    if let Some((name, ctx)) =
+                        self.app_contexts.iter().find(|(name, _)| same_app(name))
+                    {
+                        next.app_contexts.insert(name.clone(), ctx.clone());
+                    }
+                }
             }
             other => {
                 next.prompts
@@ -509,23 +521,31 @@ fn split_app_mapping_line(line: &str) -> Option<(String, &str)> {
     Some((raw_app.trim().trim_matches('"').to_string(), raw_ctx))
 }
 
-/// Parse editor text into validated `AppName -> context` mappings.
-pub fn parse_app_mappings(text: &str) -> BTreeMap<String, String> {
-    let mut result = BTreeMap::new();
-    for raw_line in text.trim().split('\n') {
+/// Split editor text into `(app, context)` pairs without validating them.
+fn app_mapping_entries(text: &str) -> impl Iterator<Item = (String, &str)> {
+    text.lines().filter_map(|raw_line| {
         let line = raw_line.trim();
         if line.is_empty() || line.starts_with('#') {
-            continue;
+            return None;
         }
-        let Some((app_candidate, raw_ctx)) = split_app_mapping_line(line) else {
-            continue;
-        };
-        let ctx_candidate = raw_ctx.split_once('#').map_or(raw_ctx, |(left, _)| left);
-        if let Some((app, ctx)) = normalize_app_context_entry(&app_candidate, ctx_candidate) {
-            result.insert(app, ctx.to_string());
-        }
-    }
-    result
+        let (app, raw_ctx) = split_app_mapping_line(line)?;
+        let ctx = raw_ctx.split_once('#').map_or(raw_ctx, |(left, _)| left);
+        Some((app, ctx.trim()))
+    })
+}
+
+/// Parse editor text into validated `AppName -> context` mappings.
+pub fn parse_app_mappings(text: &str) -> BTreeMap<String, String> {
+    app_mapping_entries(text)
+        .filter_map(|(app, ctx)| normalize_app_context_entry(&app, ctx))
+        .map(|(app, ctx)| (app, ctx.to_string()))
+        .collect()
+}
+
+/// Editor entries whose context does not exist, as `(app, context)`.
+pub fn unknown_app_contexts(text: &str) -> impl Iterator<Item = (String, &str)> {
+    app_mapping_entries(text)
+        .filter(|(_, ctx)| !ctx.is_empty() && normalize_context_name(ctx).is_none())
 }
 
 /// Parse a `prompts.toml` document and merge valid sections with hardcoded defaults.
@@ -1078,6 +1098,31 @@ mod tests {
         assert!(formatted.contains("Slack = chat"));
         assert!(formatted.contains("\"Build=Agent\" = code"));
         assert_eq!(parse_app_mappings(&formatted), special);
+    }
+
+    #[test]
+    fn unknown_context_keeps_the_existing_app_mapping() {
+        let save = |existing: &PromptsConfig, text: &str| {
+            let drafts = BTreeMap::from([("app_mappings".to_string(), text.to_string())]);
+            build_prompt_overrides_from_editor_state(existing, &drafts, None, None)
+                .merge_with_defaults()
+        };
+        let defaults = PromptsConfig::defaults();
+
+        let typo = save(&defaults, "mail = emial\nSlack = chat\nGhost = nope\n");
+        assert_eq!(
+            typo.app_contexts.get("Mail").map(String::as_str),
+            Some("email")
+        );
+        assert!(!typo.app_contexts.contains_key("Ghost"));
+        // Removed lines and empty contexts still delete a mapping.
+        assert!(!typo.app_contexts.contains_key("Outlook"));
+        assert!(!save(&defaults, "Mail =\n")
+            .app_contexts
+            .contains_key("Mail"));
+
+        let custom = save(&defaults, "Mail = chat\n");
+        assert_eq!(save(&custom, "Mail = caht\n").app_contexts["Mail"], "chat");
     }
 
     #[test]

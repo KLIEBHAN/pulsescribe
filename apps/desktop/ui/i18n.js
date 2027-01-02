@@ -968,10 +968,11 @@ export function localizeHotkeyMessage(message) {
   return pattern ? message.replace(pattern[0], pattern[1]) : message;
 }
 
-// Mirrors the messages in `crates/core/src/user_file.rs`.
+// Mirrors the messages in `crates/core/src/user_file.rs` and `commands/content.rs`.
 const DE_FILE_PATTERNS = [
   [/^I\/O error: Could not back up (\S+), so nothing was changed: (.*)$/, "$1 ließ sich nicht sichern und wurde deshalb nicht geändert: $2"],
   [/^I\/O error: Could not read (\S+), so nothing was changed: (.*)$/, "$1 ist nicht lesbar und wurde deshalb nicht geändert: $2"],
+  [/^Unknown context "(.*)" for (.*)\. Use default, email, chat, or code\.$/, "Unbekannter Kontext „$1“ für $2. Möglich sind default, email, chat und code."],
 ];
 
 export function localizeFileError(message) {

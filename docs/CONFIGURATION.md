@@ -298,7 +298,7 @@ Custom chat context prompt...
 CustomIDE = "code"
 ```
 
-Missing or invalid TOML entries fall back automatically to the built-in defaults (see [damaged files](#file-paths)).
+Missing or invalid TOML entries fall back automatically to the built-in defaults (see [damaged files](#file-paths)). App mappings accept the contexts `default`, `email`, `chat`, and `code`; the settings reject any other context when saving.
 
 ---
 

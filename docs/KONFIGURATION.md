@@ -298,7 +298,7 @@ Eigener Chat-Kontext-Prompt...
 MeineIDE = "code"
 ```
 
-Fehlende oder ungültige TOML-Einträge fallen automatisch auf die eingebauten Defaults zurück (siehe [defekte Dateien](#dateipfade)).
+Fehlende oder ungültige TOML-Einträge fallen automatisch auf die eingebauten Defaults zurück (siehe [defekte Dateien](#dateipfade)). App-Zuordnungen kennen die Kontexte `default`, `email`, `chat` und `code`; andere Kontexte lehnen die Einstellungen beim Speichern ab.
 
 ---
 

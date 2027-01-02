@@ -2,7 +2,8 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use pulsescribe_core::prompts::{
-    build_prompt_overrides_from_editor_state, PromptEditorContext, PromptsConfig,
+    build_prompt_overrides_from_editor_state, unknown_app_contexts, PromptEditorContext,
+    PromptsConfig,
 };
 use pulsescribe_core::user_file::FileProblem;
 use pulsescribe_core::vocabulary::{
@@ -81,6 +82,16 @@ fn build_prompts_payload(config: &PromptsConfig, problem: Option<FileProblem>) -
         drafts,
         defaults,
         problem,
+    }
+}
+
+pub(super) fn check_app_mappings(drafts: &BTreeMap<String, String>) -> Result<(), String> {
+    let text = drafts.get(PromptEditorContext::AppMappings.as_str());
+    match text.and_then(|text| unknown_app_contexts(text).next()) {
+        Some((app, context)) => Err(format!(
+            "Unknown context \"{context}\" for {app}. Use default, email, chat, or code."
+        )),
+        None => Ok(()),
     }
 }
 
@@ -181,6 +192,7 @@ pub async fn save_prompts(
     state: State<'_, DesktopState>,
     drafts: BTreeMap<String, String>,
 ) -> Result<PromptsPayload, String> {
+    check_app_mappings(&drafts)?;
     let prompts = Arc::clone(&state.prompts);
     tokio::task::spawn_blocking(move || {
         let existing = prompts.load();
