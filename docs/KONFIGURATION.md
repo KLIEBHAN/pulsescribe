@@ -131,7 +131,7 @@ PULSESCRIBE_REFINE_MODEL=gpt-6.3-astra
 
 | Provider       | Standardmodell           | Weitere gängige Modelle                                |
 | -------------- | ------------------------ | ------------------------------------------------------ |
-| **Groq**       | `openai/gpt-oss-120b`    | `qwen/qwen3.6-27b`                                     |
+| **Groq**       | `openai/gpt-oss-120b`    | `openai/gpt-oss-20b`                                   |
 | **OpenAI**     | `gpt-6-luna`             | `gpt-6.1-terra` (nutzt die OpenAI Responses API; OpenAI schaltet `gpt-4o` und `gpt-4o-mini` am 14.01.2027 ab) |
 | **OpenRouter** | `openai/gpt-oss-120b`    | `openai/gpt-6-luna`, `anthropic/claude-haiku-5.5`         |
 | **Gemini**     | `gemini-3-flash-preview` | `gemini-3.1-pro-preview`                               |
