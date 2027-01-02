@@ -6,6 +6,7 @@
 use std::collections::BTreeMap;
 use std::io;
 use std::process::ExitCode;
+use std::time::Duration;
 
 use clap::Parser;
 use pulsescribe_cli::{maybe_run_clipboard_daemon, resolve_cli_options, run_cli, CliArgs};
@@ -41,8 +42,9 @@ fn main() -> ExitCode {
     let mut stderr = io::stderr();
 
     let result = runtime.block_on(run_cli(&args, &env_map, &mut stdout, &mut stderr));
-    // Do not wait for a blocking audio conversion that Ctrl+C left behind.
-    runtime.shutdown_background();
+    // After Ctrl+C, a local transcription gets a moment to stop. Do not wait for it or for a
+    // blocking audio conversion any longer.
+    runtime.shutdown_timeout(Duration::from_secs(2));
 
     match result {
         Ok(_) => ExitCode::SUCCESS,

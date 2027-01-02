@@ -191,7 +191,7 @@ export PULSESCRIBE_REFINE=true
 | `0` | Success |
 | `1` | Runtime error (missing file, audio/decode error, provider/API error, local ASR error) |
 | `2` | Invalid CLI arguments (including closed `stdin` during `--record`) |
-| `130` | Interrupted with Ctrl+C during cloud transcription or refinement (temporary audio is deleted) |
+| `130` | Interrupted with Ctrl+C during cloud transcription or refinement, or while a `--record` recording is transcribed locally (temporary audio is deleted) |
 
 ## Examples
 

@@ -10,6 +10,8 @@ mod record;
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::Instant;
 
 use pulsescribe_audio::{
@@ -104,13 +106,12 @@ pub async fn run_cli(
     }
 
     let (audio_path, temp_guard) = resolve_audio_source(source).await?;
-    // Dropping the pipeline on Ctrl+C removes temporary audio during cloud uploads, which the
-    // default signal handler would leave behind. Recording and local inference (no temporary files)
-    // keep the default handler.
-    let is_cloud = resolved.mode != TranscriptionMode::Local;
+    // Dropping the pipeline on Ctrl+C removes temporary audio (recordings and converted files),
+    // which the default signal handler would leave behind. Without any, it stays in place.
+    let has_temp_audio = temp_guard.is_some() || resolved.mode != TranscriptionMode::Local;
     let transcript = tokio::select! {
         res = transcribe_and_maybe_refine(audio_path, temp_guard, args, resolved, stderr) => res?,
-        Ok(()) = tokio::signal::ctrl_c(), if is_cloud => return Err(CliError::Interrupted),
+        Ok(()) = tokio::signal::ctrl_c(), if has_temp_audio => return Err(CliError::Interrupted),
     };
 
     writeln!(stdout, "{transcript}")?;
@@ -207,69 +208,28 @@ async fn transcribe_and_maybe_refine(
         .map(|store| store.load_keywords())
         .unwrap_or_default();
 
-    let (transcript, existing_http_client) = if resolved.mode == TranscriptionMode::Local {
-        let decode_result = run_blocking(move || decode_file_to_mono_16k(&audio_path)).await?;
-        // Drop temporary recording immediately after decoding into memory.
-        let is_recording = temp_guard.is_some();
-        drop(temp_guard);
-        let samples_16k = decode_result?;
-
-        let manager = local_asr_manager()?;
-        let model = resolved.model;
-        let request = LocalAsrRequest::new(samples_16k)
-            .with_language(resolved.language)
-            .with_keywords(keywords.clone());
-
-        let (result, samples_16k) = run_blocking(move || {
-            let result = manager.transcribe(model.as_deref(), &request);
-            (result, request.samples_16k)
-        })
-        .await?;
-        if result.is_err() && is_recording {
-            match write_private_wav(&samples_16k) {
-                Ok(recording) => keep_recording(recording, stderr),
-                Err(err) => tracing::error!(error = %err, "could not keep the recording"),
-            }
-        }
-        (result?, None)
+    let (result, existing_http_client) = if resolved.mode == TranscriptionMode::Local {
+        let result = transcribe_locally(audio_path, &resolved, keywords.clone()).await;
+        (result, None)
     } else {
         let http_client = build_http_client()?;
         let provider = CloudProvider::from_mode_env(resolved.mode.as_str(), http_client.clone())?;
-
-        let ext = audio_path.extension().and_then(|e| e.to_str());
-        let (upload_path, transcoded_guard) = if provider.accepts_extension_directly(ext) {
-            (audio_path, None)
-        } else {
-            tracing::debug!(
-                provider = provider.name(),
-                ext = ext.unwrap_or("<none>"),
-                "transcoding audio locally to 16 kHz mono WAV before cloud upload"
-            );
-            let decode_path = audio_path;
-            let guard = run_blocking(move || transcode_to_private_wav(&decode_path)).await??;
-            let path = guard.path().to_path_buf();
-            (path, Some(guard))
-        };
-
-        let mut request = TranscriptionRequest::new(upload_path)
-            .with_response_format(args.response_format)
-            .with_keywords(keywords.clone());
-        if let Some(model) = resolved.model {
-            request = request.with_model(model);
-        }
-        if let Some(language) = resolved.language {
-            request = request.with_language(language);
-        }
-
-        let transcription_result = provider.transcribe(&request).await;
-        // Drop temporary files immediately after transcription, preserving the primary error.
-        drop(transcoded_guard);
-        match temp_guard {
-            Some(recording) if transcription_result.is_err() => keep_recording(recording, stderr),
-            _ => drop(temp_guard),
-        }
-        (transcription_result?, Some(http_client))
+        let result = transcribe_in_cloud(
+            provider,
+            audio_path,
+            &resolved,
+            args.response_format,
+            keywords.clone(),
+        )
+        .await;
+        (result, Some(http_client))
     };
+    // Drop a temporary recording immediately after transcription.
+    match temp_guard {
+        Some(recording) if result.is_err() => keep_recording(recording, stderr),
+        _ => drop(temp_guard),
+    }
+    let transcript = result?;
 
     if should_skip_refine_for_format(resolved.mode, args.response_format) {
         if resolved.refine {
@@ -321,6 +281,65 @@ async fn transcribe_and_maybe_refine(
     Ok(maybe_refine(refine_provider.as_ref(), &refine_req, &prompts, true).await)
 }
 
+async fn transcribe_locally(
+    audio_path: PathBuf,
+    resolved: &ResolvedCliOptions,
+    keywords: Vec<String>,
+) -> Result<String, CliError> {
+    /// Ends the transcription when Ctrl+C drops the pipeline.
+    struct CancelOnDrop(Arc<AtomicBool>);
+
+    impl Drop for CancelOnDrop {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::Release);
+        }
+    }
+
+    let samples_16k = run_blocking(move || decode_file_to_mono_16k(&audio_path)).await??;
+    let manager = local_asr_manager()?;
+    let model = resolved.model.clone();
+    let request = LocalAsrRequest::new(samples_16k)
+        .with_language(resolved.language.clone())
+        .with_keywords(keywords);
+
+    let _cancel = CancelOnDrop(Arc::clone(&request.cancel_flag));
+    Ok(run_blocking(move || manager.transcribe(model.as_deref(), &request)).await??)
+}
+
+async fn transcribe_in_cloud(
+    provider: CloudProvider,
+    audio_path: PathBuf,
+    resolved: &ResolvedCliOptions,
+    response_format: ResponseFormat,
+    keywords: Vec<String>,
+) -> Result<String, CliError> {
+    let ext = audio_path.extension().and_then(|e| e.to_str());
+    // The guard removes the converted file after the upload.
+    let (upload_path, _transcoded_guard) = if provider.accepts_extension_directly(ext) {
+        (audio_path, None)
+    } else {
+        tracing::debug!(
+            provider = provider.name(),
+            ext = ext.unwrap_or("<none>"),
+            "transcoding audio locally to 16 kHz mono WAV before cloud upload"
+        );
+        let guard = run_blocking(move || transcode_to_private_wav(&audio_path)).await??;
+        let path = guard.path().to_path_buf();
+        (path, Some(guard))
+    };
+
+    let mut request = TranscriptionRequest::new(upload_path)
+        .with_response_format(response_format)
+        .with_keywords(keywords);
+    if let Some(model) = &resolved.model {
+        request = request.with_model(model.clone());
+    }
+    if let Some(language) = &resolved.language {
+        request = request.with_language(language.clone());
+    }
+    Ok(provider.transcribe(&request).await?)
+}
+
 /// Keep a `--record` recording whose transcription failed for 7 days, so nothing has to be said
 /// twice.
 fn keep_recording(recording: TempRecordingGuard, stderr: &mut dyn Write) {
@@ -346,14 +365,11 @@ fn keep_recording(recording: TempRecordingGuard, stderr: &mut dyn Write) {
 /// Decode any supported audio container into a 16 kHz mono PCM16 WAV inside an owner-only
 /// temporary directory so cloud providers without native container support can transcribe it.
 fn transcode_to_private_wav(source_path: &Path) -> Result<TempRecordingGuard, CliError> {
-    write_private_wav(&decode_file_to_mono_16k(source_path)?)
-}
-
-fn write_private_wav(samples_16k: &[f32]) -> Result<TempRecordingGuard, CliError> {
+    let samples_16k = decode_file_to_mono_16k(source_path)?;
     let guard = TempRecordingGuard::create_private()?;
     write_wav_i16(
         guard.path(),
-        samples_16k,
+        &samples_16k,
         TARGET_SAMPLE_RATE,
         TARGET_CHANNELS,
     )?;
@@ -397,7 +413,8 @@ mod tests {
                 "no-such-model",
             ]);
             let resolved = resolve_cli_options(&args, &BTreeMap::new()).unwrap();
-            let recording = write_private_wav(&vec![0.1; 1_600]).unwrap();
+            let recording = TempRecordingGuard::create_private().unwrap();
+            write_wav_i16(recording.path(), &vec![0.1; 1_600], 16_000, 1).unwrap();
             let path = recording.path().to_path_buf();
             let (guard, _file) = if is_recording {
                 (Some(recording), None)
