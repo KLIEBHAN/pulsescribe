@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { localizeFileError, setUiLanguagePref } from "../ui/i18n.js";
-import { dom, state } from "../ui/ui-state.js";
+import { configureAppCallbacks, dom, state } from "../ui/ui-state.js";
 import {
   adoptPrompts,
   adoptVocabulary,
@@ -15,10 +15,12 @@ const prompts = (drafts, rest = {}) => ({ contexts: [], defaults: {}, drafts, pr
 const vocabulary = (keywords, rest = {}) => ({ keywords, problem: null, ...rest });
 
 // Runs `save` against a backend whose file is `onDisk` and returns what it was asked to store.
+// The save fails, so the page has to show the repaired entries before.
 async function submitted(save, onDisk) {
   const prevDom = { ...dom };
   const calls = [];
   Object.assign(dom, { errorBanner: {}, errorBannerText: {} });
+  configureAppCallbacks({ render: () => calls.push(["render"]) });
   globalThis.window = { __TAURI__: { core: { invoke: async (cmd, args) => {
     calls.push([cmd, args]);
     if (cmd.startsWith("get_")) return onDisk;
@@ -29,6 +31,7 @@ async function submitted(save, onDisk) {
     return calls;
   } finally {
     delete globalThis.window;
+    configureAppCallbacks({ render: () => {} });
     Object.assign(dom, prevDom);
   }
 }
@@ -46,11 +49,11 @@ test("saving after the damaged file was repaired keeps its entries", async () =>
     });
     assert.deepEqual(
       await submitted(savePromptsAction, prompts({ email: "mine", chat: "mine" })),
-      [["get_prompts", undefined], ["save_prompts", { drafts: { email: "mine", chat: "edited" } }]],
+      [["get_prompts", undefined], ["render"], ["save_prompts", { drafts: { email: "mine", chat: "edited" } }]],
     );
     assert.deepEqual(
       await submitted(saveVocabularyAction, vocabulary(["Kliebhan", "Deepgram"])),
-      [["get_vocabulary", undefined], ["save_vocabulary", { rawText: "Kliebhan\nDeepgram\nNew" }]],
+      [["get_vocabulary", undefined], ["render"], ["save_vocabulary", { rawText: "Kliebhan\nDeepgram\nNew" }]],
     );
   } finally {
     Object.assign(state, prev);

@@ -83,7 +83,10 @@ export async function savePromptsAction() {
   clearError();
   await runSafe(async () => {
     // The user may have repaired the file while its defaults were shown.
-    if (state.prompts.problem) adoptPrompts(await invoke("get_prompts"));
+    if (state.prompts.problem) {
+      adoptPrompts(await invoke("get_prompts"));
+      appCallbacks.render();
+    }
     const saveRev = state.promptsRev;
     const submittedDrafts = { ...state.promptDrafts };
     const saved = await invoke("save_prompts", { drafts: submittedDrafts });
@@ -198,7 +201,10 @@ export async function saveVocabularyAction() {
   clearError();
   await runSafe(async () => {
     // The user may have repaired the file while an empty list was shown.
-    if (state.vocabulary.problem) adoptVocabulary(await invoke("get_vocabulary"));
+    if (state.vocabulary.problem) {
+      adoptVocabulary(await invoke("get_vocabulary"));
+      appCallbacks.render();
+    }
     const saveRev = state.vocabRev;
     const submittedText = state.vocabKeywords.join("\n");
     const saved = await invoke("save_vocabulary", { rawText: submittedText });
