@@ -57,7 +57,7 @@ Bei `PULSESCRIBE_LANGUAGE=auto` oder ungesetzter Sprache aktivieren Deepgram-RES
 | Provider           | Standardmodell      | Gängige Modelle                                                                                        |
 | ------------------ | ------------------- | ------------------------------------------------------------------------------------------------------ |
 | **Deepgram**       | `nova-3`            | `nova-3`, `nova-2`                                                                                     |
-| **OpenAI**         | `gpt-4o-transcribe` | `gpt-4o-transcribe`, `gpt-4o-mini-transcribe`, `whisper-1` (nötig für SRT/VTT)                         |
+| **OpenAI**         | `gpt-transcribe`    | `gpt-transcribe`, `whisper-1` (nötig für SRT/VTT; OpenAI schaltet es, `gpt-4o-transcribe` und `gpt-4o-mini-transcribe` am 26.02.2027 ab) |
 | **Groq**           | `whisper-large-v3`  | `whisper-large-v3`, `whisper-large-v3-turbo`                                                       |
 | **Lokal**          | `large-v3-turbo`    | `parakeet-ultra`, `parakeet-v3`, `large-v3-turbo`, `large-v3-turbo-q5_0`, `large-v3-turbo-german`, `canary-1b-v2`, `cohere-transcribe`, `qwen3-asr-0.6b`, `large-v3`, `medium`, `small`, `base`, `tiny` ([Lokale Backends](LOKALE_BACKENDS.md)) |
 | **Eigener Server** | `whisper-1`         | Serverabhängig, z. B. `whisper-1`, `large-v3-turbo`, `parakeet-ultra`                                  |
@@ -131,10 +131,10 @@ PULSESCRIBE_REFINE_MODEL=gpt-6.3-astra
 
 | Provider       | Standardmodell           | Weitere gängige Modelle                                |
 | -------------- | ------------------------ | ------------------------------------------------------ |
-| **Groq**       | `openai/gpt-oss-120b`    | `llama-3.3-70b-versatile`                              |
-| **OpenAI**     | `gpt-4o-mini`            | `gpt-4o` (nutzt die OpenAI Responses API)              |
-| **OpenRouter** | `openai/gpt-oss-120b`    | `openai/gpt-4o`, `anthropic/claude-3.5-sonnet`         |
-| **Gemini**     | `gemini-3-flash-preview` | `gemini-3-pro-preview`, `gemini-2.5-flash`             |
+| **Groq**       | `openai/gpt-oss-120b`    | `openai/gpt-oss-20b`                                   |
+| **OpenAI**     | `gpt-6-luna`             | `gpt-6.1-terra` (nutzt die OpenAI Responses API; OpenAI schaltet `gpt-4o` und `gpt-4o-mini` am 14.01.2027 ab) |
+| **OpenRouter** | `openai/gpt-oss-120b`    | `openai/gpt-6-luna`, `anthropic/claude-haiku-5.5`         |
+| **Gemini**     | `gemini-3-flash-preview` | `gemini-3.1-pro-preview`                               |
 | **OpenAI-kompatibel** | keins, muss gesetzt werden | Beliebiges Chat-Modell deines Servers, z. B. `gpt-6.3-astra` |
 
 ### Gemini Thinking-Optimierung
@@ -330,7 +330,7 @@ PULSESCRIBE_LOCAL_PREVIEW=true
 OPENAI_API_KEY=dein_key
 
 PULSESCRIBE_MODE=openai
-PULSESCRIBE_MODEL=gpt-4o-transcribe
+PULSESCRIBE_MODEL=gpt-transcribe
 PULSESCRIBE_REFINE=true
 PULSESCRIBE_REFINE_PROVIDER=openai
 ```

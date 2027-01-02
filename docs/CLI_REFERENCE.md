@@ -58,11 +58,8 @@ pulsescribe meeting.m4a --mode deepgram --language de --refine
 ### OpenAI
 
 ```bash
-# Default model (gpt-4o-transcribe)
+# Default model (gpt-transcribe)
 pulsescribe audio.mp3 --mode openai
-
-# Faster model
-pulsescribe audio.mp3 --mode openai --model gpt-4o-mini-transcribe
 ```
 
 ### Groq
@@ -109,7 +106,7 @@ pulsescribe audio.wav --mode local --model /path/to/ggml-model.bin
 | `vtt` | WebVTT subtitles | `--model whisper-1` |
 
 ```bash
-# Generate SRT subtitles (requires --mode openai --model whisper-1)
+# Generate SRT subtitles (requires --mode openai --model whisper-1, which OpenAI retires on Feb 26, 2027)
 pulsescribe video.mp4 --mode openai --model whisper-1 --format srt > subtitles.srt
 
 # Pretty-printed JSON response
@@ -132,7 +129,7 @@ pulsescribe audio.mp3 --mode openai --format json
 pulsescribe --record --refine
 
 # Explicit provider and model
-pulsescribe --record --refine --refine-provider openai --refine-model gpt-4o
+pulsescribe --record --refine --refine-provider openai --refine-model gpt-6.1-terra
 
 # Own OpenAI-compatible server (requires PULSESCRIBE_REFINE_BASE_URL and --refine-model / PULSESCRIBE_REFINE_MODEL;
 # optional: PULSESCRIBE_REFINE_API_KEY and PULSESCRIBE_REFINE_REASONING_EFFORT)
