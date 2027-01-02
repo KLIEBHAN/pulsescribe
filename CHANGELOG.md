@@ -7,6 +7,45 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.16.5] - 2027-01-02
+
+### Changed
+
+- **New OpenAI default models** – OpenAI shuts down `gpt-4o-mini` on 2027-01-14 and `gpt-4o-transcribe`,
+  `gpt-4o-mini-transcribe`, and `whisper-1` on 2027-02-26. Refinement now defaults to `gpt-6-luna`
+  (without reasoning, to keep dictation fast) and transcription to `gpt-transcribe`. Models set by the
+  user stay unchanged and have to be switched by hand (#365).
+- **Recordings that could not be copied** – Audio-to-Clipboard recordings that cannot be copied move to
+  `~/.pulsescribe/kept-recordings/` and are deleted on the first start after 7 days. Before, the next
+  start of the desktop app deleted them (#366).
+
+### Fixed
+
+- **Microphone failures** – If the microphone fails during a dictation, the speech recorded so far is
+  transcribed and copied to the clipboard, but not pasted (#366).
+- **Damaged `prompts.toml` and `vocabulary.json`** – The settings show where the problem is, and the file
+  is copied to a timestamped backup in the same folder before saving or resetting. If that fails, nothing
+  is changed. Saving an unknown app mapping context such as `Mail = emial` now shows an error instead of
+  deleting the built-in mapping (#367).
+- **Lost dictations** – The 45 s watchdog no longer discards long recordings, speech spoken while Deepgram
+  connects slowly is kept, unloading a local model while it loads no longer ends in "no speech", and
+  history marks a transcript as refined only if refinement succeeded (#361).
+- **Cloud providers** – A Deepgram connection lost before all audio is sent reports an error, and an unconfirmed
+  last sentence is kept. Refinement keeps the original text if OpenRouter or Gemini stop mid-answer.
+  `gpt-transcribe` is supported, and surrounding whitespace in Whisper transcripts is trimmed (#364).
+- **CLI** – `pulsescribe` uses `OPENAI_COMPATIBLE_MODEL`, checks the setup before `--record` starts, and on
+  Ctrl+C deletes its temporary audio and exits with code 130 (#364).
+- **Vocabulary, settings, and Setup Wizard** – Vocabulary correction keeps word endings and capitals at the
+  start of a sentence. Saving settings no longer reverts changes made in the wizard or in `.env`, fields
+  keep their focus, and leaving the wizard while it saves no longer leaves test mode on. Model aliases,
+  model paths, and other languages from `.env` are shown, and the last of duplicate `.env` keys wins.
+  History refreshes after a file transcription, and a cancelled model download is no longer shown as an
+  error (#362).
+- **macOS hotkeys and overlay** – Pressing another modifier such as Cmd+Tab no longer ends a hold
+  recording, `cmd+fn` can be recorded with Cmd pressed first, and toggle hotkeys recover after a busy start.
+  Fn and Caps Lock toggles with modifiers ask for Input Monitoring. Settings hidden with Cmd+H stay hidden,
+  and opening the settings from an error no longer hides the overlay of a new recording (#363).
+
 ## [2.16.4] - 2026-12-26
 
 ### Fixed
