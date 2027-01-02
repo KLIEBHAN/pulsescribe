@@ -66,8 +66,11 @@ Keep a backup of the `.p12` and its password. Signing a release with a new certi
 
 ### First Installation (Quarantine Note)
 
-Because the self-signed certificate is not Apple-notarized, macOS Gatekeeper may block the first launch on a new machine. Verify that the DMG matches `SHA256SUMS.txt` from the official GitHub Release (`shasum -a 256 PulseScribe-<version>-macOS-arm64-*.dmg`), copy `PulseScribe.app` to `/Applications`, and clear the quarantine flag if needed:
+Because the self-signed certificate is not Apple-notarized, macOS Gatekeeper may block the first launch on a new machine. Verify that the DMG matches `SHA256SUMS.txt` from the official GitHub Release (`shasum -a 256 PulseScribe-<version>-macOS-arm64-*.dmg`), copy `PulseScribe.app` to `/Applications`, and clear the quarantine flag if needed. The command does so only if the app is signed with the pinned PulseScribe certificate:
 
 ```bash
-xattr -dr com.apple.quarantine /Applications/PulseScribe.app
+codesign --verify --deep --strict \
+  -R '=identifier "com.kliebhan.pulsescribe" and certificate leaf = H"7241eb994e2f876853beee24d56ef802f9ae2ab0"' \
+  /Applications/PulseScribe.app && \
+  xattr -dr com.apple.quarantine /Applications/PulseScribe.app
 ```
