@@ -14,6 +14,66 @@ import {
   showToast,
 } from "./ui-kit.js";
 
+function renderFileProblem(file, problem) {
+  if (!problem) return null;
+  return el("div", { className: "notice", role: "alert" }, [
+    icon("ic-alert"),
+    el("div", { className: "row-copy" }, [
+      el("div", { className: "row-title", text: t(`fileProblem.${problem.kind}`, { file, ...problem }) }),
+      el("div", {
+        className: "row-sub",
+        text: t(problem.kind === "unreadable" ? "fileProblem.blocked" : "fileProblem.backup", {
+          backup: file.replace(".", ".backup-*."),
+        }),
+      }),
+    ]),
+    el("button", {
+      type: "button",
+      className: "btn",
+      onClick: () => runSafe(() => invoke("open_config_dir")),
+    }, [icon("ic-folder", "ic ic-sm"), el("span", { text: t("action.configFolder") })]),
+  ]);
+}
+
+// Takes over the loaded prompts. Only edited sections keep their draft, because the other drafts
+// are defaults if the file was damaged and has been repaired since. All drafts stay if it is
+// damaged now; `editedFrom` then remembers what they were edited from until it is repaired.
+export function adoptPrompts(prompts) {
+  const drafts = { ...prompts.drafts };
+  let editedFrom = null;
+  if (state.dirtyPrompts && state.prompts) {
+    const before = state.prompts.editedFrom ?? state.prompts.drafts;
+    for (const [key, draft] of Object.entries(state.promptDrafts)) {
+      if (prompts.problem || draft !== before[key]) drafts[key] = draft;
+    }
+    if (prompts.problem) editedFrom = before;
+  }
+  state.prompts = { ...prompts, editedFrom };
+  state.promptDrafts = drafts;
+}
+
+// Takes over the loaded keywords and applies the unsaved additions and removals to them.
+// The edited list stays if the file is damaged now; for `editedFrom` see `adoptPrompts`.
+export function adoptVocabulary(vocabulary) {
+  let { keywords } = vocabulary;
+  let editedFrom = null;
+  if (state.dirtyVocab && state.vocabulary) {
+    const before = state.vocabulary.editedFrom ?? state.vocabulary.keywords;
+    if (vocabulary.problem) {
+      keywords = state.vocabKeywords;
+      editedFrom = before;
+    } else {
+      const edited = state.vocabKeywords;
+      const added = edited.filter((term) => !before.includes(term) && !keywords.includes(term));
+      keywords = keywords
+        .filter((term) => edited.includes(term) || !before.includes(term))
+        .concat(added);
+    }
+  }
+  state.vocabulary = { ...vocabulary, editedFrom };
+  state.vocabKeywords = [...keywords];
+}
+
 export function setPromptDraft(key, value) {
   state.promptDrafts[key] = value;
   state.promptsRev += 1;
@@ -22,6 +82,7 @@ export function setPromptDraft(key, value) {
 }
 
 export function discardPrompts() {
+  state.prompts.editedFrom = null;
   state.promptDrafts = { ...state.prompts.drafts };
   state.promptsRev += 1;
   state.dirtyPrompts = false;
@@ -29,9 +90,14 @@ export function discardPrompts() {
 
 export async function savePromptsAction() {
   clearError();
-  const saveRev = state.promptsRev;
-  const submittedDrafts = { ...state.promptDrafts };
   await runSafe(async () => {
+    // The user may have repaired the file while its defaults were shown.
+    if (state.prompts.problem) {
+      adoptPrompts(await invoke("get_prompts"));
+      appCallbacks.render();
+    }
+    const saveRev = state.promptsRev;
+    const submittedDrafts = { ...state.promptDrafts };
     const saved = await invoke("save_prompts", { drafts: submittedDrafts });
     state.prompts = saved;
     if (state.promptsRev === saveRev) {
@@ -94,6 +160,7 @@ export function renderPromptsView() {
       });
 
   return el("div", { className: "page-stack fill-page" }, [
+    renderFileProblem("prompts.toml", data.problem),
     el("section", { className: "section" }, [
       renderTabs(),
       el("div", {
@@ -134,6 +201,7 @@ export function markVocabularyChanged() {
 }
 
 export function discardVocabulary() {
+  state.vocabulary.editedFrom = null;
   state.vocabKeywords = [...state.vocabulary.keywords];
   state.vocabRev += 1;
   state.dirtyVocab = false;
@@ -141,9 +209,14 @@ export function discardVocabulary() {
 
 export async function saveVocabularyAction() {
   clearError();
-  const saveRev = state.vocabRev;
-  const submittedText = state.vocabKeywords.join("\n");
   await runSafe(async () => {
+    // The user may have repaired the file while an empty list was shown.
+    if (state.vocabulary.problem) {
+      adoptVocabulary(await invoke("get_vocabulary"));
+      appCallbacks.render();
+    }
+    const saveRev = state.vocabRev;
+    const submittedText = state.vocabKeywords.join("\n");
     const saved = await invoke("save_vocabulary", { rawText: submittedText });
     state.vocabulary = saved;
     if (state.vocabRev === saveRev) {
@@ -242,6 +315,7 @@ export function renderVocabularyView() {
   refreshVocabDom();
 
   return el("div", { className: "page-stack" }, [
+    renderFileProblem("vocabulary.json", data.problem),
     el("section", { className: "section" }, [
       el("div", { className: "section-head" }, [
         el("h2", { className: "section-title", text: t("vocab.sectionTitle") }),

@@ -45,21 +45,25 @@ pub fn write_text_atomic_restricted(path: &Path, content: &str) -> io::Result<()
     Ok(())
 }
 
+/// Create `path` with owner-only (`0600`) permissions on Unix, failing if it already exists.
+pub(crate) fn create_new_private_file(path: &Path) -> io::Result<File> {
+    let mut opts = OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    opts.open(path)
+}
+
 fn create_unique_temp_file(parent: &Path, file_name: &str) -> io::Result<(File, PathBuf)> {
     let pid = std::process::id();
     for _ in 0..MAX_TEMP_ATTEMPTS {
         let seq = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
         let candidate = parent.join(format!(".{file_name}.{pid}.{seq}.tmp"));
 
-        let mut opts = OpenOptions::new();
-        opts.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            opts.mode(0o600);
-        }
-
-        match opts.open(&candidate) {
+        match create_new_private_file(&candidate) {
             Ok(file) => return Ok((file, candidate)),
             Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
             Err(err) => return Err(err),

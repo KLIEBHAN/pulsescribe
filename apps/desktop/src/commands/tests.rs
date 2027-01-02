@@ -456,3 +456,20 @@ fn cancelled_model_downloads_carry_no_error_message() {
     let failed = LocalAsrError::Io(std::io::Error::other("disk full"));
     assert!(download_error(&failed).contains("disk full"));
 }
+
+#[test]
+fn unknown_app_mapping_contexts_are_rejected_before_saving() {
+    let check = |text: &str| {
+        content::check_app_mappings(&BTreeMap::from([(
+            "app_mappings".to_owned(),
+            text.to_owned(),
+        )]))
+    };
+    assert_eq!(check("# note\nMail = email # work\nSlack =\n"), Ok(()));
+    assert_eq!(content::check_app_mappings(&BTreeMap::new()), Ok(()));
+    // `localizeFileError` in `ui/i18n.js` mirrors this text.
+    assert_eq!(
+        check("Slack = chat\nMail = emial\n"),
+        Err("Unknown context \"emial\" for Mail. Use default, email, chat, or code.".to_owned())
+    );
+}

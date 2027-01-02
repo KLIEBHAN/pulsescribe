@@ -22,6 +22,7 @@ pub mod status_de;
 pub mod sync;
 pub mod transcript_delivery;
 pub mod ui_language;
+pub mod user_file;
 pub mod vocabulary;
 pub mod vocabulary_correction;
 

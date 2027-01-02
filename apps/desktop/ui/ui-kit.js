@@ -1,6 +1,6 @@
 // DOM creation, notification, dialog, theme, and formatting primitives for the Settings UI.
 
-import { t } from "./i18n.js";
+import { localizeFileError, t } from "./i18n.js";
 import { dom, state } from "./ui-state.js";
 
 export function el(tag, attrs = {}, children = []) {
@@ -82,7 +82,7 @@ export function renderTabBar({ idPrefix, ariaLabel, items, selected, panelId, on
 }
 
 export function showError(message) {
-  dom.errorBannerText.textContent = String(message?.message || message);
+  dom.errorBannerText.textContent = localizeFileError(String(message?.message || message));
   dom.errorBanner.hidden = false;
 }
 
