@@ -11,6 +11,7 @@ Dieses Dokument beschreibt, wie PulseScribe mit Audio, Transkripten, Zugangsdate
 | Aspekt | Verhalten |
 |--------|-----------|
 | **Dauerhafte Speicherung** | Audio wird von PulseScribe **niemals dauerhaft gespeichert** |
+| **Nicht kopierbare Aufnahmen** | Scheitert im Modus `audio_clipboard` das Kopieren einer Aufnahme in die Zwischenablage, verschieben Desktop-App und Daemon die WAV-Datei nach `~/.pulsescribe/kept-recordings/` (Unix-Rechte: Ordner `0700`, Datei `0600`) und löschen sie beim ersten Start nach Ablauf von 7 Tagen. Den Dateipfad nennt das Log. Scheitert das Verschieben, bleibt die Datei nach denselben Regeln im Ordner `kept` innerhalb des temporären Audio-Ordners von PulseScribe |
 | **Arbeitsspeicher vs. Temp-Dateien** | Deepgram-Streaming und lokale ASR halten erfasstes Audio im Arbeitsspeicher; Cloud-REST-Uploads (`openai`, `groq`, `deepgram` REST, `openai_compatible`) sowie CLI-`--record`/Transcodierung schreiben kurzlebige temporäre WAV-Dateien (Diktate in Desktop/Daemon für `openai`, `groq` und PulseScribe Pro: Ogg Opus, bei einem Kodierfehler WAV) mit eingeschränkten Unix-Rechten (`0600`-Datei in Desktop/Daemon; `0700`-Temp-Verzeichnis in der CLI) und löschen sie unmittelbar nach der Verarbeitung |
 | **Übertragung** | Direkt an den konfigurierten Anbieter (`deepgram`, `openai`, `groq` oder `openai_compatible`) |
 | **Offline-Modus** | Mit `PULSESCRIBE_MODE=local`, `PULSESCRIBE_REFINE=false` und `PULSESCRIBE_AUDIO_REFINE=false` bleiben sowohl Audio als auch Transkripte ausschließlich auf deinem Gerät |
@@ -55,7 +56,7 @@ PULSESCRIBE_REFINE_API_KEY=...  # optional; Server für `openai_compatible`-Refi
 
 ### Unix-Dateiberechtigungen & Empfehlungen
 
-Von PulseScribe angelegte bzw. aktualisierte Verzeichnisse (`~/.pulsescribe/` und `~/.pulsescribe/logs/`) erhalten Benutzer-exklusive Rechte (`0700` unter Unix), und alle verwalteten Nutzerdateien (`.env`, `preferences.json`, `prompts.toml`, `history.jsonl`, `vocabulary.json`, `logs/pulsescribe.log` und `diagnostics-*.json`) werden atomar bzw. mit restriktiven Rechten (`0600` unter Unix) angelegt (bestehende Verzeichnisse und Dateien mit offeneren Rechten werden beim nächsten Schreibvorgang verengt).
+Von PulseScribe angelegte bzw. aktualisierte Verzeichnisse (`~/.pulsescribe/` samt `logs/` und `kept-recordings/`) erhalten Benutzer-exklusive Rechte (`0700` unter Unix), und alle verwalteten Nutzerdateien (`.env`, `preferences.json`, `prompts.toml`, `history.jsonl`, `vocabulary.json`, `logs/pulsescribe.log` und `diagnostics-*.json`) werden atomar bzw. mit restriktiven Rechten (`0600` unter Unix) angelegt (bestehende Verzeichnisse und Dateien mit offeneren Rechten werden beim nächsten Schreibvorgang verengt).
 
 1. **Manuell angelegte `.env`-Dateien absichern:** Wenn du `~/.pulsescribe/.env` selbst anlegst, setze Benutzer-exklusive Rechte:
    ```bash

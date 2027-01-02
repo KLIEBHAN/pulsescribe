@@ -17,7 +17,7 @@ use crate::runtime::PipelineEvent;
 
 use super::audio_io::{capture_streaming_loop, CaptureControl};
 use super::refine::{map_audio_error, map_provider_error, safe_provider_error_summary};
-use super::session::{is_cancelled, wait_cancelled, AbortOnDrop};
+use super::session::{emit_if_active, is_cancelled, wait_cancelled, AbortOnDrop};
 use super::{LiveBackendState, LiveDictationBackend};
 
 /// PCM chunks (about 20 ms each, so about 20 s) buffered while Deepgram connects or a send stalls.
@@ -293,6 +293,7 @@ pub(super) async fn run_streaming_session(
 
     let mut capture_done = false;
     let mut capture_result: Option<Result<Instant, AudioError>> = None;
+    let mut interrupted = false;
 
     let stream_result = loop {
         tokio::select! {
@@ -309,7 +310,18 @@ pub(super) async fn run_streaming_session(
             res = &mut capture_handle, if !capture_done => {
                 capture_done = true;
                 match res {
-                    Ok(Ok(stopped_at)) => capture_result = Some(Ok(stopped_at)),
+                    Ok(Ok((stopped_at, interruption))) => {
+                        capture_result = Some(Ok(stopped_at));
+                        if let Some(audio_err) = interruption {
+                            interrupted = true;
+                            emit_if_active(
+                                event_tx,
+                                cancelled_rx,
+                                run_id,
+                                PipelineEvent::CaptureInterrupted(map_audio_error(&audio_err)),
+                            );
+                        }
+                    }
                     Ok(Err(audio_err)) => {
                         capture_result = Some(Err(audio_err));
                     }
@@ -330,7 +342,7 @@ pub(super) async fn run_streaming_session(
     };
 
     let was_cancelled = control.is_cancelled() || is_cancelled(cancelled_rx);
-    let ended_before_stop = !control.is_stopped() && !was_cancelled;
+    let ended_before_stop = !control.is_stopped() && !was_cancelled && !interrupted;
     if !capture_done {
         // Stream ended before user stopped capture (e.g., server closed or auth failure).
         control.signal_cancel();

@@ -17,7 +17,7 @@ use crate::status_de;
 use crate::transcript_delivery::{
     RefineFailure, AUDIO_COPIED, AUDIO_INTERRUPTED, AUDIO_PASTED, AUDIO_PASTE_FAILED_MACOS,
     AUDIO_PASTE_FAILED_OTHER, COPIED, COPY_FAILED, PASTED, PASTE_FAILED_MACOS, PASTE_FAILED_OTHER,
-    TEST_COMPLETE,
+    TEST_COMPLETE, TRANSCRIPT_INTERRUPTED,
 };
 use crate::ui_language::UiLanguage;
 
@@ -397,7 +397,7 @@ fn error_content(detail: &str, max_chars: usize, lang: UiLanguage) -> OverlayCon
     {
         return warning(copy.not_pasted, delivery_text());
     }
-    if detail == AUDIO_INTERRUPTED {
+    if detail == AUDIO_INTERRUPTED || detail == TRANSCRIPT_INTERRUPTED {
         return warning(copy.interrupted, delivery_text());
     }
     let button_title = |action: Option<OverlayAction>| match action {
@@ -638,6 +638,13 @@ mod tests {
             ),
             (
                 AppState::Error,
+                Some(TRANSCRIPT_INTERRUPTED),
+                "Unterbrochen",
+                "Aufnahme unterbrochen — Text kopiert",
+                "",
+            ),
+            (
+                AppState::Error,
                 Some("DEEPGRAM_API_KEY missing"),
                 "Fehler",
                 "API-Schlüssel fehlt",
@@ -800,10 +807,12 @@ mod tests {
         assert!(audio_paste_fail.dismissible);
         assert_eq!(audio_paste_fail.action, None);
 
-        let interrupted = describe_overlay_content(AppState::Error, Some(AUDIO_INTERRUPTED), 72);
-        assert_eq!(interrupted.badge, "Interrupted");
-        assert_eq!(interrupted.text, AUDIO_INTERRUPTED);
-        assert_eq!(interrupted.tone, Some(OverlayTone::Warn));
+        for detail in [AUDIO_INTERRUPTED, TRANSCRIPT_INTERRUPTED] {
+            let interrupted = describe_overlay_content(AppState::Error, Some(detail), 72);
+            assert_eq!(interrupted.badge, "Interrupted");
+            assert_eq!(interrupted.text, detail);
+            assert_eq!(interrupted.tone, Some(OverlayTone::Warn));
+        }
 
         for failure in RefineFailure::ALL {
             let copied = failure.audio_copied_status();

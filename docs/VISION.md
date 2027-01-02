@@ -110,6 +110,7 @@ Nutzerspezifische Daten liegen unter `~/.pulsescribe/` (zusätzlich lädt die CL
 ├── vocabulary.json         # Custom Vocabulary (Korrekturen & Prompt-Biasing)
 ├── prompts.toml            # Eigene Refine-Prompts
 ├── history.jsonl           # Transkript-Verlauf (rotiert bei 10 MB)
+├── kept-recordings/        # Nicht kopierbare Aufnahmen (7 Tage)
 ├── models/                 # Heruntergeladene lokale ASR-Modelle
 ├── libs/                   # Plattform-Bibliotheken für lokale ASR-Backends
 └── logs/pulsescribe.log    # Rotierendes Anwendungslog

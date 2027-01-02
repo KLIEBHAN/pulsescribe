@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use pulsescribe_core::transcript_delivery::{
     audio_paste_failed_message, RefineFailure, AUDIO_COPIED, AUDIO_COPY_FAILED, AUDIO_PASTED,
+    TRANSCRIPT_INTERRUPTED,
 };
 use pulsescribe_core::{
     lock_unpoisoned, AppState, DaemonStatusError, DeliveryOutcome, FilePasteResult, HistoryStore,
@@ -22,7 +23,8 @@ use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 
 use crate::clipboard_audio::{
-    clipboard_audio_dir_for_config, is_clipboard_audio_file_in_dir, remove_clipboard_audio_file,
+    clipboard_audio_dir_for_config, delete_expired_kept_recordings, is_clipboard_audio_file_in_dir,
+    keep_recording, remove_clipboard_audio_file,
 };
 use crate::config::{DaemonConfig, RecordingMode, ReloadTracker};
 use crate::events::{DaemonEvent, DaemonEventBus};
@@ -49,6 +51,8 @@ pub enum PipelineEvent {
     SpeechDetected,
     /// Batch capture reached the maximum buffer duration and stopped automatically to transcribe.
     CaptureLimitReached,
+    /// The microphone failed with this error after speech was recorded, which is now transcribed.
+    CaptureInterrupted(DaemonStatusError),
     InterimText(String),
     /// Emitted periodically while downloading a missing local model on demand during `Transcribing`
     /// so the stall watchdog refreshes as long as bytes are actively streaming and the overlay can
@@ -574,6 +578,8 @@ impl DaemonRuntime {
             shutting_down: false,
         };
 
+        let paths = actor.store.paths().clone();
+        let _ = tokio::task::spawn_blocking(move || delete_expired_kept_recordings(&paths)).await;
         actor.adopt_existing_clipboard_audio().await;
         if !actor.hotkeys_deferred {
             actor.register_hotkeys().await;
@@ -919,6 +925,9 @@ impl DaemonActor {
             PipelineEvent::CaptureLimitReached => {
                 self.state_machine.on_capture_limit_reached(run_id)
             }
+            PipelineEvent::CaptureInterrupted(err) => {
+                self.state_machine.on_capture_interrupted(run_id, err)
+            }
             PipelineEvent::InterimText(text) => self.state_machine.on_interim_text(run_id, text),
             PipelineEvent::ModelDownloadProgress {
                 detail,
@@ -1067,6 +1076,7 @@ impl DaemonActor {
                     text,
                     target_app,
                     duration_secs,
+                    interrupted,
                 } => {
                     let cancel_flag = Arc::new(AtomicBool::new(false));
                     self.delivery_cancels
@@ -1074,7 +1084,8 @@ impl DaemonActor {
                     let delivery = Arc::clone(&self.delivery);
                     let clipboard = Arc::clone(&self.platform.clipboard);
                     let app_detector = Arc::clone(&self.platform.app_detector);
-                    let auto_paste = self.config.auto_paste;
+                    // Never paste after an interruption: the recording ended without user action.
+                    let auto_paste = self.config.auto_paste && !interrupted;
                     let cmd_tx = self.cmd_tx.clone();
                     let handle = tokio::task::spawn_blocking(move || {
                         if cancel_flag.load(Ordering::Acquire) {
@@ -1083,7 +1094,7 @@ impl DaemonActor {
                         // Resolve human-readable target app label off the Tokio worker thread
                         // right at delivery time (matching Python `_done_status`).
                         let display_app = target_app.or_else(|| app_detector.frontmost_app_label());
-                        let outcome = {
+                        let mut outcome = {
                             let mut d = lock_unpoisoned(&delivery);
                             let mut c = lock_unpoisoned(clipboard.as_ref());
                             // Re-check after acquiring both locks so a cancellation that raced
@@ -1094,6 +1105,12 @@ impl DaemonActor {
                             let mut backend_ref = DynClipboardRef(&mut *c);
                             d.deliver(&text, auto_paste, &mut backend_ref)
                         };
+                        if interrupted && outcome.ok {
+                            outcome = DeliveryOutcome {
+                                ok: false,
+                                feedback: TRANSCRIPT_INTERRUPTED.to_owned(),
+                            };
+                        }
                         let _ = cmd_tx.send(RuntimeCommand::DeliveryFinished {
                             run_id,
                             text,
@@ -1120,6 +1137,7 @@ impl DaemonActor {
                     // and after a failed refinement the user expects text.
                     let audio_auto_paste = self.config.audio_auto_paste && fallback.is_none();
                     let is_macos = self.platform.platform_kind.is_macos();
+                    let kept_dir = self.store.paths().kept_recordings_dir();
                     let cmd_tx = self.cmd_tx.clone();
                     let handle = tokio::task::spawn_blocking(move || {
                         if cancel_flag.load(Ordering::Acquire) {
@@ -1130,6 +1148,17 @@ impl DaemonActor {
                             target_app.or_else(|| app_detector.frontmost_app_label())
                         } else {
                             None
+                        };
+                        let copy_failed = |err: &str| {
+                            tracing::warn!(
+                                error = err,
+                                "failed to copy recorded audio file to clipboard"
+                            );
+                            keep_recording(&path, &kept_dir);
+                            DeliveryOutcome {
+                                ok: false,
+                                feedback: AUDIO_COPY_FAILED.to_owned(),
+                            }
                         };
                         let (outcome, file_on_clipboard, change_token) = if audio_auto_paste {
                             let paste_result = {
@@ -1179,21 +1208,7 @@ impl DaemonActor {
                                     true,
                                     change_token,
                                 ),
-                                Err(err) => {
-                                    tracing::warn!(
-                                        path = %path.display(),
-                                        error = %err,
-                                        "failed to copy recorded audio file to clipboard; preserving recording on disk"
-                                    );
-                                    (
-                                        DeliveryOutcome {
-                                            ok: false,
-                                            feedback: AUDIO_COPY_FAILED.to_owned(),
-                                        },
-                                        false,
-                                        None,
-                                    )
-                                }
+                                Err(err) => (copy_failed(&err), false, None),
                             }
                         } else {
                             let copy_result = {
@@ -1219,21 +1234,7 @@ impl DaemonActor {
                                     true,
                                     token,
                                 ),
-                                Err(err) => {
-                                    tracing::warn!(
-                                        path = %path.display(),
-                                        error = %err,
-                                        "failed to copy recorded audio file to clipboard; preserving recording on disk"
-                                    );
-                                    (
-                                        DeliveryOutcome {
-                                            ok: false,
-                                            feedback: AUDIO_COPY_FAILED.to_owned(),
-                                        },
-                                        false,
-                                        None,
-                                    )
-                                }
+                                Err(err) => (copy_failed(&err), false, None),
                             }
                         };
                         let _ = cmd_tx.send(RuntimeCommand::AudioDeliveryFinished {

@@ -23,6 +23,8 @@ pub const COPY_FAILED: &str = "Copy failed — use Copy Last Transcript";
 pub const AUDIO_COPY_FAILED: &str = "Could not copy audio file";
 /// ERROR payload when capture ended unexpectedly but the audio so far was copied.
 pub const AUDIO_INTERRUPTED: &str = "Recording interrupted — audio copied";
+/// ERROR payload when the microphone failed but the speech so far was transcribed and copied.
+pub const TRANSCRIPT_INTERRUPTED: &str = "Recording interrupted — text copied";
 
 pub const PASTE_FAILED_HINT: &str =
     "Paste manually, or choose Copy Last Transcript to copy it again.";
@@ -30,8 +32,9 @@ pub const AUDIO_PASTE_FAILED_HINT: &str =
     "Paste manually into the target app; the audio stays on the clipboard.";
 pub const COPY_FAILED_HINT: &str = "Choose Copy Last Transcript in the menu to try copying again.";
 pub const AUDIO_COPY_FAILED_HINT: &str =
-    "The recording was kept on disk; see the log for its file path.";
-pub const AUDIO_INTERRUPTED_HINT: &str =
+    "The recording stays on disk for up to 7 days; the log names its file path.";
+/// Hint for [`AUDIO_INTERRUPTED`] and [`TRANSCRIPT_INTERRUPTED`].
+pub const INTERRUPTED_HINT: &str =
     "Everything recorded before the interruption is on the clipboard; paste it manually.";
 
 /// DONE payload prefix, followed by a [`RefineFailure::reason`].
@@ -151,8 +154,8 @@ pub fn delivery_hint(feedback: &str) -> Option<&'static str> {
         Some(COPY_FAILED_HINT)
     } else if feedback == AUDIO_COPY_FAILED {
         Some(AUDIO_COPY_FAILED_HINT)
-    } else if feedback == AUDIO_INTERRUPTED {
-        Some(AUDIO_INTERRUPTED_HINT)
+    } else if feedback == AUDIO_INTERRUPTED || feedback == TRANSCRIPT_INTERRUPTED {
+        Some(INTERRUPTED_HINT)
     } else {
         RefineFailure::from_audio_copied_status(feedback).map(RefineFailure::hint)
     }

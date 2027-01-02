@@ -257,6 +257,7 @@ pub(super) async fn run_batch_session(
         had_speech,
         stopped_at: post_stop_started,
         reached_limit,
+        interruption,
     } = match captured {
         Ok(Ok(batch)) => batch,
         Ok(Err(audio_err)) => return Err(map_audio_error(&audio_err)),
@@ -278,6 +279,14 @@ pub(super) async fn run_batch_session(
             cancelled_rx,
             run_id,
             PipelineEvent::CaptureLimitReached,
+        );
+    }
+    if let Some(audio_err) = interruption {
+        emit_if_active(
+            event_tx,
+            cancelled_rx,
+            run_id,
+            PipelineEvent::CaptureInterrupted(map_audio_error(&audio_err)),
         );
     }
 

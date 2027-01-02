@@ -11,6 +11,7 @@ This document describes how PulseScribe handles your audio, transcripts, credent
 | Aspect | Behavior |
 |--------|----------|
 | **Permanent storage** | Audio is **never permanently stored** by PulseScribe |
+| **Recordings that could not be copied** | If copying a recording to the clipboard fails in `audio_clipboard` mode, the desktop app and daemon move the WAV file to `~/.pulsescribe/kept-recordings/` (Unix modes: folder `0700`, file `0600`) and delete it on the first start after 7 days. The log names the file path. If the move fails, the file stays in a `kept` folder inside PulseScribe's temporary audio folder under the same rules |
 | **In-memory vs. temp files** | Deepgram streaming and local ASR keep captured audio in memory; cloud REST uploads (`openai`, `groq`, `deepgram` REST, `openai_compatible`) and CLI `--record` / transcoding write a short-lived temporary WAV (desktop/daemon dictations for `openai`, `groq`, and PulseScribe Pro: Ogg Opus, or WAV if encoding fails) with owner-only Unix permissions (`0600` file in desktop/daemon; `0700` temp directory in CLI) and delete it immediately after use |
 | **Transmission** | Sent directly to your configured provider (`deepgram`, `openai`, `groq`, or `openai_compatible`) |
 | **Offline mode** | With `PULSESCRIBE_MODE=local`, `PULSESCRIBE_REFINE=false`, and `PULSESCRIBE_AUDIO_REFINE=false`, both audio and transcripts stay strictly on your device |
@@ -55,7 +56,7 @@ PULSESCRIBE_REFINE_API_KEY=...  # optional; server for `openai_compatible` refin
 
 ### Unix File Permissions & Recommendations
 
-When created or updated by PulseScribe, `~/.pulsescribe/` (and `~/.pulsescribe/logs/`) is enforced as owner-only (`0700` on Unix) and all managed user files (`.env`, `preferences.json`, `prompts.toml`, `history.jsonl`, `vocabulary.json`, `logs/pulsescribe.log`, and `diagnostics-*.json`) are created atomically or opened with owner-only permissions (`0600` on Unix; pre-existing directories and files with looser permissions are tightened on the next write).
+When created or updated by PulseScribe, `~/.pulsescribe/` (and its `logs/` and `kept-recordings/` folders) is enforced as owner-only (`0700` on Unix) and all managed user files (`.env`, `preferences.json`, `prompts.toml`, `history.jsonl`, `vocabulary.json`, `logs/pulsescribe.log`, and `diagnostics-*.json`) are created atomically or opened with owner-only permissions (`0600` on Unix; pre-existing directories and files with looser permissions are tightened on the next write).
 
 1. **Restrict manually created `.env` files:** If you create `~/.pulsescribe/.env` manually, set owner-only permissions:
    ```bash
