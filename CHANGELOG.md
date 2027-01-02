@@ -12,8 +12,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - **CLI recordings** – If the transcription of a `--record` recording fails, the recording is kept in
-  `~/.pulsescribe/kept-recordings/` for 7 days and its path is printed. If the microphone fails, the audio
-  recorded until then is transcribed (#369).
+  `~/.pulsescribe/kept-recordings/` and its path is printed. After 7 days, the next `--record` or start of
+  the app deletes it. If the microphone fails, the audio recorded until then is transcribed (#369).
 - **Canary and Cohere with the language set to `auto`** – Both local models use the language from the macOS
   or Windows settings if no `LANG` variable is set. Before, apps started from Finder, the Dock, or Explorer
   fell back to English (#370).
