@@ -23,7 +23,7 @@ use std::time::Duration;
 use reqwest::Client;
 use thiserror::Error;
 
-pub const DEFAULT_OPENAI_MODEL: &str = "gpt-4o-transcribe";
+pub const DEFAULT_OPENAI_MODEL: &str = "gpt-transcribe";
 pub const DEFAULT_GROQ_MODEL: &str = "whisper-large-v3";
 pub const DEFAULT_DEEPGRAM_MODEL: &str = "nova-3";
 pub const DEFAULT_OPENAI_COMPATIBLE_MODEL: &str = "whisper-1";

@@ -29,7 +29,7 @@ use crate::{ProviderError, GROQ_API_BASE_URL, OPENAI_API_BASE_URL};
 
 pub const DEFAULT_REFINE_PROVIDER: RefineProviderKind = RefineProviderKind::Groq;
 const DEFAULT_REFINE_MODEL: &str = "openai/gpt-oss-120b";
-const DEFAULT_OPENAI_REFINE_MODEL: &str = "gpt-4o-mini";
+const DEFAULT_OPENAI_REFINE_MODEL: &str = "gpt-6-luna";
 const DEFAULT_GEMINI_REFINE_MODEL: &str = "gemini-3-flash-preview";
 
 const OPENROUTER_API_BASE_URL: &str = "https://openrouter.ai/api/v1";
@@ -611,11 +611,15 @@ fn encode_base64(bytes: &[u8]) -> String {
     out
 }
 
-/// Only the original GPT-5 family (`gpt-5`, `gpt-5-mini`, `gpt-5-nano`, `gpt-5-2025-*`) accepts
+/// Turn reasoning off or down for models whose default effort would delay the text.
+///
+/// `gpt-6-luna` accepts `"none"` and defaults to `"medium"`. Only the original GPT-5 family (`gpt-5`, `gpt-5-mini`, `gpt-5-nano`, `gpt-5-2025-*`) accepts
 /// `reasoning.effort = "minimal"`; newer `gpt-5.1`/`gpt-5.2` models reject `"minimal"`.
 fn openai_reasoning_effort(model: &str) -> Option<&'static str> {
     let lower = model.trim().to_ascii_lowercase();
-    if lower == "gpt-5" || lower.starts_with("gpt-5-") {
+    if lower.starts_with("gpt-6-luna") {
+        Some("none")
+    } else if lower == "gpt-5" || lower.starts_with("gpt-5-") {
         Some("minimal")
     } else {
         None

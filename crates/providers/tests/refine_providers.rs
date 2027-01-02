@@ -115,6 +115,25 @@ async fn openai_gpt5_uses_responses_api_with_minimal_reasoning() {
     let body_51: Value = serde_json::from_str(&rx_51.await.unwrap().body_text()).unwrap();
     assert_eq!(body_51["model"], "gpt-5.1");
     assert!(body_51.get("reasoning").is_none());
+
+    // The default model reasons unless told otherwise.
+    let (default_url, default_rx) =
+        spawn_http_mock(MockHttpResponse::ok_json(r#"{"output_text":"Bereit."}"#)).await;
+    let default_provider = LlmRefineProvider::with_base_url(
+        build_http_client().unwrap(),
+        RefineProviderKind::OpenAi,
+        default_url,
+        "sk-test",
+    )
+    .unwrap();
+    let default_req = RefineRequest::new("roh").with_prompt("Nur korrigieren");
+    default_provider
+        .refine(&default_req, &prompts)
+        .await
+        .unwrap();
+    let default_body: Value = serde_json::from_str(&default_rx.await.unwrap().body_text()).unwrap();
+    assert_eq!(default_body["model"], "gpt-6-luna");
+    assert_eq!(default_body["reasoning"]["effort"], "none");
 }
 
 #[tokio::test]

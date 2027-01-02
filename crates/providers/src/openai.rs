@@ -1,5 +1,5 @@
-//! OpenAI Audio Transcriptions REST provider (`gpt-4o-transcribe`, `gpt-4o-mini-transcribe`, `whisper-1`),
-//! including JSON-only response-format mapping for `gpt-4o-*` models.
+//! OpenAI Audio Transcriptions REST provider (`gpt-transcribe`, `gpt-4o-transcribe`, `whisper-1`),
+//! including JSON-only response-format mapping for all models but Whisper.
 
 use std::fmt;
 

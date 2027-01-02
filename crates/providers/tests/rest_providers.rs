@@ -28,7 +28,9 @@ async fn openai_gpt4o_requests_json_and_extracts_plain_text() {
     let client = build_http_client().unwrap();
     let provider = OpenAiProvider::with_base_url(client, base_url, "sk-test-123").unwrap();
 
-    let request = TranscriptionRequest::new(&audio_path).with_language("de");
+    let request = TranscriptionRequest::new(&audio_path)
+        .with_model("gpt-4o-transcribe")
+        .with_language("de");
     let transcript = provider.transcribe(&request).await.unwrap();
     assert_eq!(transcript, "Hallo aus OpenAI");
 
@@ -54,7 +56,7 @@ async fn openai_and_groq_forward_vocabulary_prompt_and_respect_diarize_exclusion
         "Kliebhan".to_string(),
     ];
 
-    // OpenAI gpt-4o-transcribe receives comma-separated prompt.
+    // The default OpenAI model receives a comma-separated prompt.
     let (openai_url, openai_rx) =
         spawn_http_mock(MockHttpResponse::ok_json(r#"{"text":"PulseScribe"}"#)).await;
     let openai = OpenAiProvider::with_base_url(client.clone(), openai_url, "sk-test").unwrap();
@@ -136,12 +138,12 @@ async fn openai_gpt_transcribe_requests_json_and_sends_languages_array() {
     let provider =
         OpenAiProvider::with_base_url(build_http_client().unwrap(), base_url, "sk-test").unwrap();
 
-    let request = TranscriptionRequest::new(&audio_path)
-        .with_model("gpt-transcribe")
-        .with_language("de");
+    // `gpt-transcribe` is the default model.
+    let request = TranscriptionRequest::new(&audio_path).with_language("de");
     assert_eq!(provider.transcribe(&request).await.unwrap(), "Hallo");
 
     let body = req_rx.await.unwrap().body_text();
+    assert!(body.contains("name=\"model\"\r\n\r\ngpt-transcribe\r\n"));
     assert!(body.contains("name=\"response_format\"\r\n\r\njson"));
     assert!(body.contains("name=\"languages[]\"\r\n\r\nde"));
     assert!(!body.contains("name=\"language\""));
