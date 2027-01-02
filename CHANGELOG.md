@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.16.6] - 2027-01-02
+
+### Fixed
+
+- **CLI recordings** – If the transcription of a `--record` recording fails, the recording is kept in
+  `~/.pulsescribe/kept-recordings/` for 7 days and its path is printed. If the microphone fails, the audio
+  recorded until then is transcribed (#369).
+- **Canary and Cohere with the language set to `auto`** – Both local models use the language from the macOS
+  or Windows settings if no `LANG` variable is set. Before, apps started from Finder, the Dock, or Explorer
+  fell back to English (#370).
+- **Setup Wizard** – A test dictation without recognized speech now says so (#370).
+- **Damaged `preferences.json`** – The file is copied to a timestamped backup in the same folder before it
+  is replaced (#370).
+- **Source builds on macOS** – CLI and daemon builds with CoreML start again (#370).
+
 ## [2.16.5] - 2027-01-02
 
 ### Changed
