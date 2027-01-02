@@ -607,7 +607,7 @@ fn find_problem(raw: &[u8]) -> Option<FileProblem> {
     }
 }
 
-/// Name the first known entry that `merge_toml_table_with_defaults` ignores because of its type.
+/// Name the first known entry that `merge_toml_table_with_defaults` ignores because of its value.
 fn find_misshapen_entry(user: &toml::Table) -> Option<String> {
     let lacks_text = |section: &toml::Value, key: &str| {
         !section
@@ -638,7 +638,11 @@ fn find_misshapen_entry(user: &toml::Table) -> Option<String> {
     match user.get("app_contexts") {
         Some(toml::Value::Table(apps)) => apps
             .iter()
-            .find(|(_, context)| !context.is_str())
+            .find(|(_, context)| {
+                !context.as_str().is_some_and(|name| {
+                    name.trim().is_empty() || normalize_context_name(name).is_some()
+                })
+            })
             .map(|(app, _)| format!("app_contexts.{app}")),
         Some(_) => Some("app_contexts".to_string()),
         None => None,
@@ -1013,9 +1017,12 @@ mod tests {
                 entry: entry.to_string(),
             })
         };
-        let cases: [(&[u8], Option<FileProblem>); 8] = [
+        let cases: [(&[u8], Option<FileProblem>); 9] = [
             (b"", None),
-            (b"future = 1\n[app_contexts]\nMail = \"emial\"\n", None),
+            (
+                b"future = 1\n[prompts.email]\n[app_contexts]\nMail = \"\"\nSlack = \"Chat\"\n",
+                None,
+            ),
             (
                 b"[prompts.chat]\nprompt = \"ok\"\n\n[prompts.email\nprompt = \"x\"\n",
                 Some(FileProblem::Syntax { line: 4 }),
@@ -1032,6 +1039,10 @@ mod tests {
             ),
             (
                 b"[app_contexts]\nMail = 1\n",
+                structure("app_contexts.Mail"),
+            ),
+            (
+                b"[app_contexts]\nMail = \"emial\"\n",
                 structure("app_contexts.Mail"),
             ),
         ];

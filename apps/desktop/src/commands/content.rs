@@ -150,12 +150,14 @@ pub async fn copy_text_to_clipboard(text: String) -> Result<(), String> {
 
 #[tauri::command]
 pub fn get_vocabulary(state: State<'_, DesktopState>) -> VocabularyPayload {
+    // Checked first: if the file is repaired in between, saving still reads it again.
+    let problem = state.vocabulary.file_problem();
     let loaded = state.vocabulary.load_state();
     VocabularyPayload {
         keywords: loaded.keywords(),
         local_limit: LOCAL_KEYWORD_LIMIT,
         deepgram_limit: DEEPGRAM_KEYWORD_LIMIT,
-        problem: state.vocabulary.file_problem(),
+        problem,
     }
 }
 
@@ -183,8 +185,9 @@ pub async fn save_vocabulary(
 
 #[tauri::command]
 pub fn get_prompts(state: State<'_, DesktopState>) -> PromptsPayload {
-    let cfg = state.prompts.load();
-    build_prompts_payload(&cfg, state.prompts.file_problem())
+    // Checked first: if the file is repaired in between, saving still reads it again.
+    let problem = state.prompts.file_problem();
+    build_prompts_payload(&state.prompts.load(), problem)
 }
 
 #[tauri::command]

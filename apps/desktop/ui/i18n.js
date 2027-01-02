@@ -257,7 +257,7 @@ const STRINGS = {
 
     "fileProblem.unreadable": "{file} can't be read: {message}",
     "fileProblem.syntax": "{file} can't be read: syntax error near line {line}",
-    "fileProblem.structure": "{file} can't be read completely: “{entry}” has the wrong form",
+    "fileProblem.structure": "{file} can't be read completely: “{entry}” is invalid",
     "fileProblem.backup": "Dictation uses the entries shown below. When you save, PulseScribe first backs up the file in the same folder ({backup}).",
     "fileProblem.blocked": "Dictation uses the entries shown below. Saving is not possible until the file can be read again.",
 
@@ -687,7 +687,7 @@ const STRINGS = {
 
     "fileProblem.unreadable": "{file} ist nicht lesbar: {message}",
     "fileProblem.syntax": "{file} ist nicht lesbar: Syntaxfehler bei Zeile {line}",
-    "fileProblem.structure": "{file} ist nicht vollständig lesbar: „{entry}“ hat die falsche Form",
+    "fileProblem.structure": "{file} ist nicht vollständig lesbar: „{entry}“ ist ungültig",
     "fileProblem.backup": "Beim Diktieren gelten die Einträge unten. Wenn du speicherst, legt PulseScribe zuerst im selben Ordner eine Sicherung der Datei an ({backup}).",
     "fileProblem.blocked": "Beim Diktieren gelten die Einträge unten. Speichern geht erst, wenn die Datei wieder lesbar ist.",
 
